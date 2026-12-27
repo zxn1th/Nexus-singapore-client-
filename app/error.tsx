@@ -1,0 +1,3 @@
+"use client";
+import { Control, NexusMark } from "@/components/nexus/Primitives";
+export default function ErrorPage({ reset }: { reset: () => void }) { return <main className="auth-space"><section className="auth-surface auth-recovery"><NexusMark size={30} /><h1>Your connection needs a moment.</h1><p className="auth-message">NEXUS could not load your profile. Authentication may be temporarily unavailable.</p><Control onClick={reset}>Try again</Control><a className="auth-links" href="/login">Return to sign in</a><Control onClick={async () => { const response = await fetch("/api/auth/session", { method: "DELETE" }); if (response.ok) window.location.replace("/login"); }}>Sign out</Control></section></main>; }

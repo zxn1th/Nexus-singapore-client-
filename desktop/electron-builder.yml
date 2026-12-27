@@ -1,0 +1,90 @@
+# electron-builder configuration for the NEXUS AI OS desktop shell.
+# Invoked with:  electron-builder --projectDir desktop --<platform> ...
+# The Next.js standalone server (built by `npm run build` + desktop/scripts/prepare-standalone.mjs)
+# is copied into the packed app as resources/nexus-app by scripts/after-pack.cjs (electron-builder's
+# extraResources copier always drops a root node_modules folder). Nothing from .env is ever copied:
+# the prepare script deletes .env*, prisma/*.db*, data/ and public/artifacts/ from the standalone
+# output and the hook refuses to package them a second time.
+
+appId: space.nexusaios.desktop
+productName: NEXUS AI OS
+copyright: Copyright © 2026 Karthik
+electronVersion: 45.0.0
+npmRebuild: false
+nodeGypRebuild: false
+asar: true
+compression: normal
+# Update feed. A build only WRITES the feed files (latest.yml, the .blockmap, and app-update.yml
+# inside the app); the npm scripts pass --publish never, so a build never uploads anything.
+# The installed app reads updates from this public repository over HTTPS (desktop/lib/updater.js
+# has the same owner/repo). Every Windows release must upload latest.yml and the .blockmap next
+# to the installer: see desktop/docs/RELEASE-STEPS.md.
+publish:
+  provider: github
+  owner: karthikpandiyan10-ai
+  repo: nexus-ai-os-releases
+  releaseType: release
+
+directories:
+  buildResources: build
+  output: ../dist/windows
+
+files:
+  - main.js
+  - preload.js
+  - preload-license.js
+  - package.json
+  - lib/**/*
+  - ui/**/*
+  - build/icon.png
+
+afterPack: desktop/scripts/after-pack.cjs  # resolved from the repository root (npm scripts run there)
+
+win:
+  icon: build/icon.png
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+  artifactName: NEXUS-AI-OS-${version}-win-${arch}.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  deleteAppDataOnUninstall: false
+  shortcutName: NEXUS AI OS
+  artifactName: NEXUS-AI-OS-Setup-${version}-win-${arch}.${ext}
+
+portable:
+  artifactName: NEXUS-AI-OS-Portable-${version}-win-${arch}.${ext}
+
+mac:
+  icon: build/icon.png
+  category: public.app-category.productivity
+  identity: null
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  target:
+    - target: dmg
+      arch: [x64, arm64]
+    - target: zip
+      arch: [x64, arm64]
+  artifactName: NEXUS-AI-OS-${version}-mac-${arch}.${ext}
+
+dmg:
+  sign: false
+
+linux:
+  icon: build/icon.png
+  category: Office
+  executableName: nexus-ai-os
+  maintainer: Karthik <skaiorg24@gmail.com>
+  synopsis: NEXUS AI OS desktop
+  target:
+    - target: AppImage
+      arch: [x64]
+    - target: deb
+      arch: [x64]
+  artifactName: NEXUS-AI-OS-${version}-linux-${arch}.${ext}

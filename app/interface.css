@@ -1,0 +1,159 @@
+/* Shared UI tokens. No remote fonts, background canvases or motion requirement. */
+:root {
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --bg: #0d2031;
+  --surface: #132d43;
+  --text: #f0f7fd;
+  --muted: #afc3d2;
+  --quiet: #95aebf;
+  --border: #ddeefa24;
+  --border-strong: #ddeefa3d;
+  --energy: #65d5c1;
+  --energy-bright: #98efdd;
+  --emerald: #79e0c9;
+  --navy: #102940;
+  --mist: #f3f7f8;
+  --teal: #007469;
+}
+body { font-family: var(--font); text-rendering: auto; }
+html { scroll-behavior: auto; }
+:where(button, a, input, textarea, select, summary):focus-visible {
+  outline: 3px solid #199c90;
+  outline-offset: 3px;
+}
+:where(button, a, input, textarea, select) { touch-action: manipulation; }
+.nexus-app { background: var(--bg); }
+.nexus-app:has(.workspace-subpage-nav) { background: #0d2031 !important; }
+.nexus-app .glass, .nexus-app .workspace-menu, .nexus-app .context-panel, .nexus-app .palette,
+.nexus-app .spatial-approval, .nexus-app .auth-surface {
+  background: #132c43;
+  border: 1px solid #345069;
+  border-radius: 14px;
+  backdrop-filter: none;
+  box-shadow: 0 10px 32px #00162e24;
+}
+.nexus-app .control { border-radius: 9px; font-size: 14px; font-weight: 580; }
+.nexus-app .control.primary { background: #79e0c9; color: #09293c; border-color: transparent; }
+.nexus-app .control.primary:hover:enabled { background: #abf5e6; }
+.nexus-app .control.secondary { background: #1a354e; border-color: #436079; color: #f1f7ff; }
+.nexus-app .control.secondary:hover:enabled { background: #254963; }
+.nexus-app .eyebrow { color: #80dfce; }
+.nexus-app .body-copy { color: #c5d6e3; }
+body .workspace-subpage-nav, .nexus-app .topbar {
+  background: var(--navy);
+  border: none;
+  border-bottom: 1px solid #ffffff1f;
+  box-shadow: none;
+  backdrop-filter: none;
+  color: #f6fcff;
+}
+.nexus-app .topbar { min-height: 70px; height: auto; gap: 18px; padding: 10px clamp(18px, 4vw, 62px); }
+.nexus-app .topbar .brand, .workspace-subpage-nav .subpage-nav-brand { color: #8ee6d4; }
+.nexus-app .topbar .brand span, .subpage-nav-brand span { font-size: 18px; color: white; letter-spacing: -.02em; }
+.nexus-app .workspace-trigger, .nexus-app .palette-trigger, .nexus-app .icon-control,
+.workspace-subpage-nav .subpage-nav-workspace { color: #e2eff7; min-height: 36px; }
+.nexus-app .workspace-trigger { max-width: min(30vw, 310px); overflow: hidden; font-size: 14px; }
+.nexus-app .workspace-trigger span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nexus-app .topbar .header-actions { margin-left: auto; gap: 12px; }
+.workspace-subpage-nav .subpage-nav-tabs { border: 0; background: none; border-radius: 0; scrollbar-width: thin; }
+.workspace-subpage-nav .subpage-tab-link { border-radius: 8px; color: #d3e5f3; min-height: 38px; }
+.workspace-subpage-nav .subpage-tab-link.active, .workspace-subpage-nav .subpage-tab-link:hover,
+.workspace-subpage-nav .subpage-3d-button { background: #20455b; color: #a9f1df; border-color: #316275; }
+.workspace-subpage-nav .subpage-user-avatar { color: #103444; background: #8ee6d4; }
+.nexus-app.grid-view { background: var(--mist); min-height: 0; }
+.nexus-app.grid-view::after { content: none; }
+.grid-view .world-shell {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  gap: 0;
+  min-width: 0;
+}
+.grid-view .topbar, .grid-view #workspace-directory, .grid-view .command-region { grid-column: 1 / -1; }
+.grid-view .topbar { grid-row: 1; }
+.grid-view .space-heading {
+  position: static;
+  grid-column: 1;
+  grid-row: 2;
+  max-width: 100%;
+  min-width: 0;
+  margin: 30px 12px 22px max(45px, calc((100vw - 1110px) / 2));
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+}
+.grid-view .space-heading h1 {
+  font: 680 clamp(25px, 2.8vw, 36px)/1.18 var(--font);
+  letter-spacing: -.045em;
+  color: #102940;
+}
+.grid-view .heading-detail { color: #4f6574; font-size: 13px; }
+.grid-view .back-to-world { margin-bottom: 8px; color: #00675d; font-size: 13px; }
+.view-switch {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  gap: 8px;
+  color: #17364b;
+  background: #fff;
+  padding: 10px 14px;
+  border: 1px solid #c3d1d9;
+  border-radius: 9px;
+  font-size: 14px;
+  font-weight: 580;
+  z-index: 17;
+}
+.grid-view .view-switch { grid-row: 2; grid-column: 2; margin-right: max(52px, calc((100vw - 1096px) / 2)); }
+.map-view .view-switch { position: absolute; right: 4%; top: 105px; }
+.view-switch:hover { border-color: #007469; color: #006258; }
+.grid-view #workspace-directory { grid-row: 3; }
+.grid-view .space-footer { display: none; }
+.grid-view .world-shell .command-region {
+  grid-row: 4;
+  position: relative;
+  inset: auto;
+  transform: none;
+  width: min(720px, calc(100% - 62px));
+  margin: 10px auto 22px;
+  transition: none;
+}
+.grid-view .command-region .command-line {
+  height: 55px;
+  border-radius: 14px;
+  border: 1px solid #c0d1db;
+  box-shadow: 0 3px 12px #1029400a;
+  background: white;
+  color: #007469;
+}
+.grid-view .command-region .command-line:focus-within { border-color: var(--teal); box-shadow: 0 0 0 3px #0074691f; }
+.grid-view .command-region .command-line input { color: #102940; font-size: 15px; }
+.grid-view .command-line input::placeholder, .grid-view .command-caption { color: #506878; }
+.grid-view .command-line .submit-command { color: white; background: var(--teal); border-radius: 10px; }
+.grid-view .command-region .command-suggestions { background: var(--navy); border-radius: 9px; padding: 12px; }
+@media (max-width: 760px) {
+  .nexus-app .topbar { min-height: 60px; padding: 8px 14px; gap: 8px; flex-wrap: wrap; }
+  .nexus-app .topbar .header-actions { gap: 7px; flex-wrap: wrap; }
+  .nexus-app .workspace-trigger { font-size: 13px; }
+  .nexus-app .workspace-menu { position: fixed; inset: 64px auto auto 12px; max-height: calc(100dvh - 85px); overflow: auto; width: min(360px, calc(100% - 24px)); }
+  .grid-view .space-heading { margin: 18px 18px 12px; }
+  .grid-view .world-shell .command-region { width: calc(100% - 119px); margin: 8px auto 10px 14px; }
+  .grid-view ~ button[aria-label="Chat with NEXUS"] { bottom: 17px !important; right: 10px !important; }
+  .grid-view .command-region .command-line input { font-size: 16px; }
+  .grid-view .command-caption { display: none; }
+  .workspace-subpage-nav .subpage-nav-left { min-width: 0; max-width: 100%; }
+  .workspace-subpage-nav .subpage-nav-workspace { min-width: 0; overflow-wrap: anywhere; }
+}
+@media (max-height: 530px) {
+  .grid-view .space-heading { margin-block: 8px; }
+  .grid-view .space-heading h1 { font-size: 20px; }
+  .grid-view .heading-detail, .grid-view .command-caption { display: none; }
+  .grid-view .world-shell .command-region { margin-block: 4px; }
+}
+@media (prefers-reduced-motion: reduce), (update: slow) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    backdrop-filter: none !important;
+  }
+}

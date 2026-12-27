@@ -1,0 +1,123 @@
+export type Assignment = "PREPARER" | "REVIEWER" | "BOTH";
+export type ChecklistInput = {
+  label: string;
+  required: boolean;
+  applicable: boolean;
+  category: "OFFICIAL" | "SUPPORTING" | "OPTIONAL";
+  source: string;
+  checkedAt: string;
+};
+export type CaseSummary = {
+  id: string;
+  reference: string;
+  applicant: string;
+  owner: string;
+  ownerId: string;
+  revision: number;
+  confirmed: boolean;
+  verified: number;
+  required: number;
+  missing: number;
+  needsReview: boolean;
+  ready: boolean;
+  nextAction: string;
+  updatedAt: string;
+};
+export type CaseDocument = {
+  id: string;
+  version: number;
+  current: boolean;
+  createdAt: string;
+  mime: string;
+  pages: number;
+  verifiedAt: string | null;
+  verifiedBy: string | null;
+  facts: {
+    field: string;
+    value: string;
+    page: number;
+    excerpt: string;
+    method: string;
+    confidence: number;
+  }[];
+};
+export type ChecklistItem = ChecklistInput & {
+  id: string;
+  status: "Missing" | "Received" | "Needs review" | "Verified";
+  documents: CaseDocument[];
+  uploadStatus?: "PENDING" | "FAILED";
+};
+export type Finding = {
+  id: string;
+  kind: string;
+  message: string;
+  reason: string | null;
+  resolvedAt: string | null;
+  sources: { documentId: string; page: number }[];
+};
+export type Reminder = {
+  id: string;
+  status:
+    | "DRAFT"
+    | "APPROVED"
+    | "DISPATCHING"
+    | "CANCELLED"
+    | "REJECTED"
+    | "ACCEPTED"
+    | "SENT"
+    | "DELIVERED"
+    | "FAILED"
+    | "REVIEWED"
+    | "UNKNOWN";
+  retryable: boolean;
+  text: string;
+  createdAt: string;
+  error: string | null;
+  testInbox: boolean;
+};
+export type CaseDetail = CaseSummary & {
+  channel: "EMAIL" | "WHATSAPP";
+  contact: string;
+  checklistVersion: number;
+  canPrepare: boolean;
+  canReview: boolean;
+  canApprove: boolean;
+  items: ChecklistItem[];
+  findings: Finding[];
+  reminders: Reminder[];
+  events: { id: string; at: string; actor: string; message: string }[];
+  grants: {
+    id: string;
+    expiresAt: string;
+    revoked: boolean;
+    expired: boolean;
+  }[];
+  assignments: { userId: string; role: Assignment; name: string }[];
+  packId: string | null;
+};
+export type Dashboard = {
+  workspaceName: string;
+  userId: string;
+  userName: string;
+  admin: boolean;
+  enabled: boolean;
+  local: boolean;
+  storage: string;
+  scanner: string;
+  delivery: string;
+  members: { id: string; name: string; admin: boolean }[];
+  cases: CaseSummary[];
+  selected: CaseDetail | null;
+};
+export type ActionResult = {
+  ok: true;
+  caseId?: string;
+  link?: string;
+  packId?: string;
+};
+export type Intake = {
+  items: { id: string; label: string }[];
+  expiresAt: string;
+  fixtures: string[];
+  local: boolean;
+};

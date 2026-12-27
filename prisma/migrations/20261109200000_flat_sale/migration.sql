@@ -1,0 +1,40 @@
+-- CreateTable: the "sell my flat" journey (HDB resale, DIY owner), with its deadlines
+CREATE TABLE "FlatSale" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "workspaceId" TEXT NOT NULL,
+    "userId" TEXT NOT NULL,
+    "query" TEXT NOT NULL,
+    "label" TEXT NOT NULL,
+    "town" TEXT NOT NULL,
+    "flatType" TEXT NOT NULL,
+    "street" TEXT,
+    "block" TEXT,
+    "stage" TEXT NOT NULL DEFAULT 'PREPARE',
+    "askingLow" INTEGER,
+    "askingHigh" INTEGER,
+    "askingPrice" INTEGER,
+    "intentRegisteredAt" DATETIME,
+    "listedAt" DATETIME,
+    "listedWhere" TEXT,
+    "agentName" TEXT,
+    "agentRegNo" TEXT,
+    "offerAmount" INTEGER,
+    "optionFee" INTEGER,
+    "otpGrantedAt" DATETIME,
+    "otpExpiresAt" DATETIME,
+    "otpExercisedAt" DATETIME,
+    "resaleAppDueAt" DATETIME,
+    "resaleAppSubmittedAt" DATETIME,
+    "hdbAcceptedAt" DATETIME,
+    "completionAt" DATETIME,
+    "completedAt" DATETIME,
+    "finalPrice" INTEGER,
+    "cancelledAt" DATETIME,
+    "notesJson" TEXT NOT NULL DEFAULT '[]',
+    "nudgedKeys" TEXT NOT NULL DEFAULT '',
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" DATETIME NOT NULL
+);
+
+-- CreateIndex
+CREATE INDEX "FlatSale_workspaceId_stage_idx" ON "FlatSale"("workspaceId", "stage");

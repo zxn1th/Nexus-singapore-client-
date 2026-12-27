@@ -1,0 +1,89 @@
+name: Desktop package checks
+on:
+  pull_request:
+    paths-ignore: ["**/*.md"]
+  push:
+    branches: [desktop]
+    paths-ignore: ["**/*.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NEXT_TELEMETRY_DISABLED: "1"
+  NEXT_PUBLIC_NEXUS_PRODUCT_PROFILE: core
+  NEXT_PUBLIC_APP_URL: http://localhost:3000
+  NEXT_PUBLIC_FIREBASE_API_KEY: demo-key
+  NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: demo-nexus-auth.firebaseapp.com
+  NEXT_PUBLIC_FIREBASE_PROJECT_ID: demo-nexus-auth
+  NEXT_PUBLIC_FIREBASE_APP_ID: demo-app
+  NEXT_PUBLIC_AUTH_REQUIRE_VERIFIED_EMAIL: "false"
+  CSC_IDENTITY_AUTO_DISCOVERY: "false"
+  NEXUS_REEL_SCHEDULER: "off"
+  NEXUS_BRIEF_SCHEDULER: "off"
+  NEXUS_BRAIN_FOLDER: "off"
+  NEXUS_TELEGRAM_CHAT: "off"
+  NEXUS_PRODUCT_FINDER_SCHEDULER: "off"
+
+jobs:
+  package:
+    name: Package and relaunch on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: win
+            arch: x64
+            directory: windows
+          - os: macos-latest
+            target: mac
+            arch: arm64
+            directory: macos
+          - os: macos-15-intel
+            target: mac
+            arch: x64
+            directory: macos
+          - os: ubuntu-latest
+            target: linux
+            arch: x64
+            directory: linux
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - name: Install Linux build and smoke-test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libarchive-tools rpm
+      - name: Install locked server and shell dependencies
+        run: |
+          npm ci
+          npm ci --prefix desktop
+      - name: Create a unique non-secret leak marker
+        run: node -e "require('node:fs').appendFileSync(process.env.GITHUB_ENV,'NEXUS_DISTRIBUTION_SENTINEL='+require('node:crypto').randomUUID()+'\n')"
+      - name: Test archive and package guards offline
+        run: node scripts/verify-distribution.mjs
+      - name: Build the standalone server
+        run: npm run build
+      - name: Prepare the runtime
+        run: npm run desktop:prepare
+      - name: Package for the native architecture and inspect final app resources
+        run: npm exec -- electron-builder --projectDir desktop --${{ matrix.target }} --${{ matrix.arch }} --publish never --config.directories.output=../dist/${{ matrix.directory }}
+      - name: First run and relaunch under a virtual display
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm run desktop:smoke
+      - name: First run and relaunch
+        if: runner.os != 'Linux'
+        run: npm run desktop:smoke

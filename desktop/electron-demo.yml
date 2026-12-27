@@ -1,0 +1,26 @@
+# Self-contained packaging of the synthetic web demo, independent of the licensed desktop app.
+appId: space.nexusaios.singapore.evaluation
+productName: Nexus Singapore Demo
+electronVersion: 45.0.0
+npmRebuild: false
+nodeGypRebuild: false
+asar: true
+extraMetadata:
+  name: nexus-singapore-evaluation
+  main: demo/main.mjs
+directories:
+  buildResources: build
+  output: ../dist/singapore
+files:
+  - package.json
+  - demo/**/*
+  - lib/**/*
+  - ui/splash.html
+  - ui/ui.css
+  - build/icon.png
+afterPack: desktop/scripts/after-pack.cjs
+mac:
+  icon: build/icon.png
+  category: public.app-category.productivity
+  identity: null
+  target: dir

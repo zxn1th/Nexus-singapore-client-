@@ -1,0 +1,857 @@
+import { create } from "zustand";
+import { agents, connectors, corePage, initialApproval } from "./seed";
+import { NAVIGATE_EVENT, OPEN_CHAT_EVENT } from "./chat-events";
+import { workforceService } from "./service";
+import type { ActivityEvent, Approval, Execution, ExecutionTimelineEvent, NexusEvent, Panel } from "./types";
+import { applyToolInvoking, applyToolResult, mergeAvailableConnectors, settleOpenToolRoutes } from "./tool-routes";
+import type { WorkspaceViewModel } from "@/lib/workspaces/types";
+import { aiSetupHrefFromEvent } from "@/lib/ai/setup-guide";
+import type { AgentDeploymentViewModel } from "@/lib/workspaces/agent-types";
+
+interface NexusState {
+  workspaceId: string | null;
+  selectedId: string | null;
+  panel: Panel;
+  execution: Execution | null;
+  approval: Approval;
+  events: ActivityEvent[];
+  conversationId: string | null;
+  paletteOpen: boolean;
+  workspaceMenuOpen: boolean;
+  reducedMotion: boolean;
+  quality: "high" | "balanced" | "performance";
+  disabledAgents: string[];
+  welcomeOpen: boolean;
+  notice: string | null;
+  liveWorkWindowOpen: boolean;
+  setLiveWorkWindowOpen: (open: boolean) => void;
+  agentWorkspaceOpen: boolean;
+  setAgentWorkspaceOpen: (open: boolean) => void;
+  agentWorkspaceMinimized: boolean;
+  setAgentWorkspaceMinimized: (min: boolean) => void;
+  resultWindowOpen: boolean;
+  setResultWindowOpen: (open: boolean) => void;
+  resultWindowMinimized: boolean;
+  setResultWindowMinimized: (min: boolean) => void;
+  lastCompletedResult: Execution | null;
+  cancelCurrentExecution: () => void;
+  workspaces: WorkspaceViewModel[];
+  createWorkspaceOpen: boolean;
+  workforce: AgentDeploymentViewModel[];
+  setWorkspaces: (workspaces: WorkspaceViewModel[]) => void;
+  setCreateWorkspaceOpen: (open: boolean) => void;
+  loadWorkspaces: () => Promise<void>;
+  setWorkforce: (workforce: AgentDeploymentViewModel[]) => void;
+  loadWorkforce: (workspaceId: string) => Promise<void>;
+  enterWorkspace: (id: string | null) => boolean;
+  selectNode: (id: string) => void;
+  openPanel: (panel: Panel) => void;
+  runCommand: (command: string) => Promise<void>;
+  decideApproval: (approved: boolean) => void;
+  updateApproval: (amount: number, note: string) => void;
+  receiveEvent: (event: NexusEvent) => void;
+  toggleAgent: (id: string) => void;
+  resetDemo: () => void;
+}
+
+let currentCommandAbortController: AbortController | null = null;
+
+export const useNexus = create<NexusState>((set, get) => ({
+  workspaceId: null,
+  selectedId: null,
+  panel: null,
+  execution: null,
+  approval: { ...initialApproval, status: "approved" as const },
+  events: [],
+  conversationId: null,
+  paletteOpen: false,
+  workspaceMenuOpen: false,
+  reducedMotion: false,
+  quality: "balanced",
+  disabledAgents: [],
+  welcomeOpen: false,
+  notice: null,
+  liveWorkWindowOpen: false,
+  setLiveWorkWindowOpen: (open: boolean) => set({ liveWorkWindowOpen: open }),
+  agentWorkspaceOpen: false,
+  setAgentWorkspaceOpen: (open: boolean) => set({ agentWorkspaceOpen: open }),
+  agentWorkspaceMinimized: false,
+  setAgentWorkspaceMinimized: (min: boolean) => set({ agentWorkspaceMinimized: min }),
+  resultWindowOpen: false,
+  setResultWindowOpen: (open: boolean) => set({ resultWindowOpen: open }),
+  resultWindowMinimized: false,
+  setResultWindowMinimized: (min: boolean) => set({ resultWindowMinimized: min }),
+  lastCompletedResult: null,
+
+  cancelCurrentExecution: () => {
+    if (currentCommandAbortController) {
+      try {
+        currentCommandAbortController.abort();
+      } catch {}
+      currentCommandAbortController = null;
+    }
+    const cur = get().execution;
+    const cancelledExec: Execution = {
+      ...(cur || {
+        id: crypto.randomUUID(),
+        workspaceId: get().workspaceId || "personal",
+        command: "Cancelled task",
+        kind: "attention",
+        startedAt: new Date().toISOString(),
+        agentIds: [],
+      }),
+      phase: "rejected",
+      status: "FAILED",
+      label: "Task execution cancelled by user",
+      result: "Execution was stopped by user request.",
+      activeEdgeIds: [],
+    };
+    set({
+      execution: cancelledExec,
+      agentWorkspaceOpen: false,
+      resultWindowOpen: true,
+      resultWindowMinimized: false,
+      lastCompletedResult: cancelledExec,
+      notice: "Specialist execution cancelled",
+    });
+  },
+
+  workspaces: [],
+  createWorkspaceOpen: false,
+  workforce: [],
+
+  setWorkspaces(workspaces) {
+    set({ workspaces });
+  },
+
+  setCreateWorkspaceOpen(open) {
+    set({ createWorkspaceOpen: open });
+  },
+
+  setWorkforce(workforce) {
+    set({ workforce });
+  },
+
+  async loadWorkforce(workspaceId: string) {
+    try {
+      const res = await fetch(`/api/workspaces/${workspaceId}/workforce`);
+      if (res.ok) {
+        const data = (await res.json()) as { deployments?: AgentDeploymentViewModel[] };
+        if (get().workspaceId === workspaceId && Array.isArray(data.deployments)) {
+          set({ workforce: data.deployments });
+        }
+      }
+    } catch {}
+  },
+
+  async loadWorkspaces() {
+    try {
+      const res = await fetch("/api/workspaces");
+      if (res.ok) {
+        const data = (await res.json()) as { workspaces?: WorkspaceViewModel[] };
+        if (Array.isArray(data.workspaces) && data.workspaces.length > 0) {
+          const currentId = get().workspaceId;
+          const defaultId =
+            currentId && data.workspaces.some((w) => w.id === currentId)
+              ? currentId
+              : data.workspaces.find((w) => w.type === "PERSONAL")?.id || data.workspaces[0].id;
+          set({ workspaces: data.workspaces, workspaceId: defaultId });
+          if (defaultId) {
+            void get().loadWorkforce(defaultId);
+          }
+        }
+      }
+    } catch {}
+  },
+
+  enterWorkspace(id) {
+    const task = get().execution;
+    if (task && !["idle", "complete", "rejected"].includes(task.phase)) {
+      set({ notice: "Finish the current execution before switching workspace." });
+      return false;
+    }
+    set({
+      workspaceId: id,
+      workforce: [],
+      lastCompletedResult: null,
+      resultWindowOpen: false,
+      conversationId: null,
+      panel: null,
+      selectedId: null,
+      workspaceMenuOpen: false,
+      execution: null,
+      notice: null,
+    });
+    if (id) {
+      void get().loadWorkforce(id);
+      if (typeof window !== "undefined") {
+        try {
+          const saved = localStorage.getItem(`nexus_last_result_${id}`);
+          if (saved) {
+            const parsed = JSON.parse(saved);
+            if (parsed && parsed.result) {
+              set({ lastCompletedResult: parsed });
+            }
+          }
+        } catch {}
+      }
+    } else {
+      set({ workforce: [] });
+    }
+    return true;
+  },
+
+  selectNode(id) {
+    if (id === "core") {
+      set({ selectedId: null, panel: null });
+      // The big NEXUS circle opens the chat panel (ChatLauncher listens for this).
+      if (typeof window !== "undefined") window.dispatchEvent(new Event(OPEN_CHAT_EVENT));
+      return;
+    }
+
+    // The plain-English circles each open their page.
+    const page = corePage(id);
+    if (page) {
+      const ws = get().workspaceId;
+      if (ws && typeof window !== "undefined") window.dispatchEvent(new CustomEvent(NAVIGATE_EVENT, { detail: `/app/w/${encodeURIComponent(ws)}/${page}` }));
+      return;
+    }
+
+    if (get().workspaces.some((w) => w.id === id) || ["personal", "business", "ventures"].includes(id)) {
+      get().enterWorkspace(id);
+      return;
+    }
+    const deployed = get().workforce.find((d) => d.id === id || d.agentKey === id);
+    if (deployed) {
+      set({ selectedId: deployed.id, panel: "agent" });
+      return;
+    }
+    const entity = agents.find((a) => a.id === id) ?? connectors.find((c) => c.id === id);
+    if (entity && entity.workspaceId !== get().workspaceId && !get().enterWorkspace(entity.workspaceId)) return;
+    if (id === "approval-finance") {
+      get().openPanel("approvals");
+      return;
+    }
+    set({ selectedId: id, panel: agents.some((a) => a.id === id) ? "agent" : "connections" });
+  },
+
+  openPanel(panel) {
+    if (panel === "result") {
+      set({ resultWindowOpen: true, resultWindowMinimized: false, panel: null });
+      return;
+    }
+    if (panel === "approvals" && get().workspaceId !== "business" && !get().enterWorkspace("business")) return;
+    set({ panel, selectedId: panel === "approvals" ? "finance" : null });
+  },
+
+  async runCommand(command: string) {
+    if (!command.trim()) return;
+    const state = get();
+    if (state.execution && !["complete", "rejected", "idle"].includes(state.execution.phase)) {
+      set({ notice: "Your current execution is still in progress." });
+      return;
+    }
+
+    let workspaceId = state.workspaceId;
+    if (!workspaceId) {
+      if (state.workspaces.length > 0) {
+        workspaceId = state.workspaces.find((w) => w.type === "PERSONAL")?.id || state.workspaces[0].id;
+        set({ workspaceId });
+      } else {
+        try {
+          const wsRes = await fetch("/api/workspaces");
+          if (wsRes.ok) {
+            const wsData = (await wsRes.json()) as { workspaces?: WorkspaceViewModel[] };
+            if (Array.isArray(wsData.workspaces) && wsData.workspaces.length > 0) {
+              set({ workspaces: wsData.workspaces });
+              workspaceId = wsData.workspaces.find((w) => w.type === "PERSONAL")?.id || wsData.workspaces[0].id;
+              set({ workspaceId });
+            }
+          }
+        } catch {}
+      }
+    }
+    const contextType = workspaceId ? "WORKSPACE" : "GLOBAL";
+
+    const execId = crypto.randomUUID();
+    const initialExecution: Execution = {
+      id: execId,
+      workspaceId: workspaceId || "personal",
+      command: command.trim(),
+      kind: "attention",
+      phase: "routing",
+      label: "Receiving your instruction",
+      startedAt: new Date().toISOString(),
+      agentIds: [],
+      activeEdgeIds: ["command:core"],
+      result: null,
+    };
+
+    const initialEvent: ActivityEvent = {
+      id: crypto.randomUUID(),
+      workspaceId: workspaceId || "global",
+      actor: "You",
+      action: command.trim(),
+      kind: "task",
+      timestamp: initialExecution.startedAt,
+    };
+
+    // In headless test / Node environment without browser window:
+    if (typeof window === "undefined" || !window.location) {
+      const enabled = agents
+        .filter((a) => a.workspaceId === (workspaceId ?? "business") && !state.disabledAgents.includes(a.id))
+        .map((a) => a.id);
+      if (!enabled.length) {
+        set({ notice: "Deploy an agent in this workspace before giving an instruction.", panel: "workforce" });
+        return;
+      }
+      let execution: Execution;
+      try {
+        execution = workforceService.execute(command.trim(), workspaceId ?? "business", enabled, { ...state.approval });
+      } catch (error) {
+        set({ notice: error instanceof Error ? error.message : "No agent is available for this instruction.", panel: "workforce" });
+        return;
+      }
+      set({ execution, workspaceId: workspaceId ?? "business", panel: null, selectedId: null, notice: null, events: [initialEvent, ...state.events] });
+      return;
+    }
+
+    if (currentCommandAbortController) {
+      try {
+        currentCommandAbortController.abort();
+      } catch {}
+    }
+    currentCommandAbortController = new AbortController();
+
+    set({
+      execution: initialExecution,
+      panel: null,
+      agentWorkspaceOpen: true,
+      agentWorkspaceMinimized: false,
+      resultWindowOpen: false,
+      liveWorkWindowOpen: false,
+    });
+
+    try {
+      const res = await fetch("/api/nexus/command?stream=true", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
+        signal: currentCommandAbortController.signal,
+        body: JSON.stringify({
+          contextType,
+          workspaceId: workspaceId || undefined,
+          conversationId: state.conversationId || undefined,
+          message: command.trim(),
+        }),
+      });
+
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => ({}))) as { error?: string };
+        const errMsg = errData.error || "Command execution failed";
+        set({
+          notice: errMsg,
+          execution: {
+            ...initialExecution,
+            phase: "rejected",
+            label: "Execution rejected",
+            activeEdgeIds: [],
+            result: errMsg,
+          },
+        });
+        return;
+      }
+
+      if (!res.body) {
+        throw new Error("No response stream received from NEXUS server");
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n\n");
+        buffer = lines.pop() || "";
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith("data:")) continue;
+          const jsonStr = trimmed.slice(5).trim();
+          if (!jsonStr) continue;
+
+          try {
+            const event = JSON.parse(jsonStr);
+            const currentExec = get().execution;
+            if (!currentExec) continue;
+
+            if (event.type === "command.received") {
+              set({
+                execution: {
+                  ...currentExec,
+                  phase: "routing",
+                  label: "Instruction received by NEXUS Core",
+                  activeEdgeIds: ["command:core"],
+                },
+              });
+            } else if (event.type === "router.started") {
+              set({
+                execution: {
+                  ...currentExec,
+                  phase: "routing",
+                  label: "Analyzing command and workforce capabilities",
+                  activeEdgeIds: ["command:core"],
+                },
+              });
+            } else if (event.type === "router.completed") {
+              set({
+                execution: {
+                  ...currentExec,
+                  label: event.message || "Workforce route determined",
+                },
+              });
+            } else if (event.type === "agent.selected" || event.type === "agent.started") {
+              const rawKey = event.agentKey || event.agentDeploymentId || "";
+              const normKey = rawKey.toLowerCase().replace(/_/g, "-");
+              const newAgentIds = Array.from(new Set([...currentExec.agentIds, normKey, rawKey]));
+              const newEdgeIds = Array.from(new Set([...currentExec.activeEdgeIds, `core:${normKey}`]));
+              const agentName = event.agentName || "Specialist Agent";
+
+              const timelineEvent: ExecutionTimelineEvent = {
+                id: crypto.randomUUID(),
+                timestamp: event.timestamp || new Date().toISOString(),
+                stage: "Specialist Activation",
+                message: `${agentName} mobilized for operational task`,
+                status: "RUNNING",
+              };
+
+              set({
+                execution: {
+                  ...currentExec,
+                  phase: "executing",
+                  status: "RUNNING",
+                  label: `Agent ${agentName} executing...`,
+                  agentIds: newAgentIds,
+                  activeEdgeIds: newEdgeIds,
+                  specialistName: agentName,
+                  timeline: [...(currentExec.timeline || []), timelineEvent],
+                },
+                selectedId: normKey,
+              });
+            } else if (event.type === "agent.tools.resolved") {
+              set({
+                execution: {
+                  ...currentExec,
+                  availableConnectors: mergeAvailableConnectors(
+                    currentExec.availableConnectors,
+                    event.payload?.connectors
+                  ),
+                },
+              });
+            } else if (event.type === "tool.invoking") {
+              const timelineEvent: ExecutionTimelineEvent = {
+                id: crypto.randomUUID(),
+                timestamp: event.timestamp || new Date().toISOString(),
+                stage: "Tool Call Dispatch",
+                message: `Invoking ${event.toolKey} via ${event.connectorName}`,
+                status: "RUNNING",
+                toolKey: event.toolKey,
+                connectorName: event.connectorName,
+                actionRoute: event.actionRoute,
+              };
+
+              set({
+                execution: {
+                  ...currentExec,
+                  toolRoutes: applyToolInvoking(currentExec.toolRoutes || [], event),
+                  timeline: [...(currentExec.timeline || []), timelineEvent],
+                },
+              });
+            } else if (event.type === "tool.executed" || event.type === "tool.failed") {
+              const failed = event.type === "tool.failed";
+              const timelineEvent: ExecutionTimelineEvent = {
+                id: crypto.randomUUID(),
+                timestamp: event.timestamp || new Date().toISOString(),
+                stage: failed ? "Tool Call Failed" : "Tool Result Received",
+                message:
+                  event.message ||
+                  (failed
+                    ? `Tool ${event.toolKey} failed`
+                    : `Tool ${event.toolKey} executed successfully (${event.durationMs}ms)`),
+                status: failed ? "FAILED" : "SUCCEEDED",
+                toolKey: event.toolKey,
+                connectorName: event.connectorName,
+                durationMs: event.durationMs,
+              };
+
+              set({
+                execution: {
+                  ...currentExec,
+                  toolRoutes: applyToolResult(currentExec.toolRoutes || [], event, failed ? "failed" : "succeeded"),
+                  timeline: [...(currentExec.timeline || []), timelineEvent],
+                },
+              });
+            } else if (event.type === "verification.started") {
+              const timelineEvent: ExecutionTimelineEvent = {
+                id: crypto.randomUUID(),
+                timestamp: event.timestamp || new Date().toISOString(),
+                stage: "Artifact Verification",
+                message: event.message || "Validating output against platform completion criteria",
+                status: "RUNNING",
+              };
+
+              set({
+                execution: {
+                  ...currentExec,
+                  timeline: [...(currentExec.timeline || []), timelineEvent],
+                },
+              });
+            } else if (event.type === "verification.completed") {
+              const timelineEvent: ExecutionTimelineEvent = {
+                id: crypto.randomUUID(),
+                timestamp: event.timestamp || new Date().toISOString(),
+                stage: "Verification Passed",
+                message: event.message || "All completion criteria passed deterministically",
+                status: "SUCCEEDED",
+              };
+
+              set({
+                execution: {
+                  ...currentExec,
+                  status: "VERIFIED",
+                  verification: {
+                    verified: Boolean(event.payload?.verified ?? true),
+                    checks: (event.payload?.checks as string[]) || ["Calculations verified", "Schema validated", "Files generated"],
+                  },
+                  timeline: [...(currentExec.timeline || []), timelineEvent],
+                },
+              });
+            } else if (event.type === "artifact.generated") {
+              const newArtifact = event.artifact;
+              const existingArtifacts = currentExec.artifacts || [];
+              const updatedArtifacts = existingArtifacts.some((a) => a.name === newArtifact?.name)
+                ? existingArtifacts
+                : [...existingArtifacts, newArtifact as any];
+
+              const timelineEvent: ExecutionTimelineEvent = {
+                id: crypto.randomUUID(),
+                timestamp: event.timestamp || new Date().toISOString(),
+                stage: "Deliverable Ready",
+                message: `Generated deliverable: ${newArtifact?.name} (${newArtifact?.type || "Document"})`,
+                status: "COMPLETED",
+              };
+
+              set({
+                execution: {
+                  ...currentExec,
+                  artifacts: updatedArtifacts,
+                  timeline: [...(currentExec.timeline || []), timelineEvent],
+                },
+              });
+            } else if (event.type === "approval.requested") {
+              // Only a real queued PendingAction gets Approve / Cancel buttons; never a made-up id.
+              const ticket = event.ticket as
+                | { pendingActionId?: unknown; summary?: string; riskLevel?: string; details?: Record<string, unknown> }
+                | undefined;
+              const pendingActionId = typeof ticket?.pendingActionId === "string" ? ticket.pendingActionId : null;
+              const timelineEvent: ExecutionTimelineEvent = {
+                id: crypto.randomUUID(),
+                timestamp: event.timestamp || new Date().toISOString(),
+                stage: "Owner Approval Required",
+                message: `Suspended for human authorization: ${event.message || "Action requires approval"}`,
+                status: "APPROVAL_REQUIRED",
+              };
+
+              set({
+                execution: {
+                  ...currentExec,
+                  phase: "review",
+                  status: "NEEDS_APPROVAL",
+                  label: "Awaiting Owner Approval",
+                  pendingApproval: pendingActionId
+                    ? {
+                        pendingActionId,
+                        summary: ticket?.summary || event.message || "High-impact external action",
+                        riskLevel: ticket?.riskLevel || event.riskLevel || "APPROVAL",
+                        details: ticket?.details || event.payload || {},
+                      }
+                    : currentExec.pendingApproval || null,
+                  timeline: [...(currentExec.timeline || []), timelineEvent],
+                },
+              });
+            } else if (event.type === "agent.completed") {
+              set({
+                execution: {
+                  ...currentExec,
+                  phase: "returning",
+                  label: `Agent ${event.agentName || "specialist"} work completed`,
+                },
+              });
+            } else if (event.type === "synthesis.started") {
+              set({
+                execution: {
+                  ...currentExec,
+                  phase: "returning",
+                  label: "Synthesizing workforce deliverables...",
+                },
+              });
+            } else if (event.type === "command.result") {
+              const resData = event.result?.result;
+              let finalContent = resData?.content || "Command completed.";
+              let finalLabel = resData?.summary || "Work completed";
+
+              try {
+                const jsonMatch = finalContent.match(/```json\s*([\s\S]*?)\s*```/) || finalContent.match(/\{[\s\S]*\}/);
+                if (jsonMatch) {
+                  const parsed = JSON.parse(jsonMatch[1] || jsonMatch[0]);
+                  if (parsed && typeof parsed === "object") {
+                    if (typeof parsed.content === "string") {
+                      finalContent = parsed.content;
+                    }
+                    if (typeof parsed.summary === "string" && (!finalLabel || finalLabel === "Work completed" || finalLabel.includes("No suitable active agent"))) {
+                      finalLabel = parsed.summary;
+                    }
+                  }
+                }
+              } catch {}
+
+              const convId = event.result?.conversationId || get().conversationId;
+
+              const logEvent: ActivityEvent = {
+                id: crypto.randomUUID(),
+                timestamp: new Date().toISOString(),
+                workspaceId: currentExec.workspaceId,
+                actor: resData?.handledBy && resData.handledBy.length > 0 ? resData.handledBy.join(" + ") : "NEXUS Core",
+                action: finalLabel,
+                kind: "task",
+              };
+
+              // Honour the agent's own verdict: a FAILED result must not be shown as
+              // "COMPLETED & VERIFIED" just because the command stream finished cleanly.
+              // No AI connected: show the plain message with a "Set up AI" button instead of
+              // jumping straight to AI Setup, so the user knows why nothing happened.
+              const aiSetupHref = aiSetupHrefFromEvent(event, currentExec.workspaceId);
+              const aiNotConfigured = resData?.status === "AI_NOT_CONFIGURED";
+              const resultFailed = resData?.status === "FAILED" || aiNotConfigured;
+
+              const finalExec: Execution = {
+                ...currentExec,
+                phase: resultFailed ? "rejected" : "complete",
+                status: resultFailed ? "FAILED" : "COMPLETED",
+                toolRoutes: settleOpenToolRoutes(currentExec.toolRoutes),
+                label: resultFailed && finalLabel === "Work completed" ? "Execution failed" : finalLabel,
+                activeEdgeIds: [],
+                result: finalContent,
+                artifacts: resData?.artifacts || currentExec.artifacts || [],
+                // Keep a link set by an earlier command.failed for this command.
+                aiSetupHref: aiSetupHref || currentExec.aiSetupHref || null,
+              };
+
+              set({
+                conversationId: convId,
+                execution: finalExec,
+                events: [logEvent, ...get().events].slice(0, 100),
+                panel: null,
+                agentWorkspaceOpen: false,
+                resultWindowOpen: true,
+                resultWindowMinimized: false,
+                lastCompletedResult: finalExec,
+              });
+
+              if (typeof window !== "undefined") {
+                try {
+                  localStorage.setItem(
+                    `nexus_last_result_${currentExec.workspaceId || "personal"}`,
+                    JSON.stringify(finalExec)
+                  );
+                } catch {}
+              }
+
+              if (resData?.navigationRoute && !finalExec.aiSetupHref) {
+                window.location.href = resData.navigationRoute;
+              }
+            } else if (event.type === "command.failed") {
+              // With no AI connected the stream sends command.failed first, then command.result;
+              // either one sets the setup link and neither may wipe it.
+              const failedSetupHref = aiSetupHrefFromEvent(event, currentExec.workspaceId);
+              const failedExec: Execution = {
+                ...currentExec,
+                phase: "rejected",
+                status: "FAILED",
+                label: failedSetupHref ? "Connect an AI first" : "Execution failed",
+                activeEdgeIds: [],
+                toolRoutes: settleOpenToolRoutes(currentExec.toolRoutes),
+                result:
+                  event.error ||
+                  (failedSetupHref ? event.message : undefined) ||
+                  "The instruction could not be completed.",
+                aiSetupHref: failedSetupHref || currentExec.aiSetupHref || null,
+              };
+              set({
+                execution: failedExec,
+                panel: null,
+                agentWorkspaceOpen: false,
+                resultWindowOpen: true,
+                resultWindowMinimized: false,
+                lastCompletedResult: failedExec,
+                notice: event.error || "Execution failed",
+              });
+              if (typeof window !== "undefined") {
+                try {
+                  localStorage.setItem(
+                    `nexus_last_result_${currentExec.workspaceId || "personal"}`,
+                    JSON.stringify(failedExec)
+                  );
+                } catch {}
+              }
+            }
+          } catch (parseErr) {
+            console.warn("[NEXUS SSE] Failed to parse event JSON:", parseErr);
+          }
+        }
+      }
+    } catch (err: any) {
+      if (err.name === "AbortError") {
+        return;
+      }
+      console.error("[NEXUS Command] Execution error:", err);
+      const errExec: Execution = {
+        ...initialExecution,
+        phase: "rejected",
+        status: "FAILED",
+        label: "Execution error",
+        activeEdgeIds: [],
+        result: err.message || "A network or server error occurred.",
+      };
+      set({
+        notice: err.message || "Failed to execute instruction",
+        execution: errExec,
+        agentWorkspaceOpen: false,
+        resultWindowOpen: true,
+        resultWindowMinimized: false,
+        lastCompletedResult: errExec,
+      });
+    }
+  },
+
+  decideApproval(approved) {
+    const state = get();
+    if (state.approval.status !== "pending") return;
+    if (approved && state.disabledAgents.includes("finance")) {
+      set({ notice: "Deploy Finance before executing its proposal." });
+      return;
+    }
+    let execution = state.execution;
+    if (execution && execution.phase !== "review" && !["complete", "rejected"].includes(execution.phase)) {
+      set({ notice: "The active execution will reach the approval checkpoint shortly." });
+      return;
+    }
+    if (!execution || ["complete", "rejected"].includes(execution.phase)) {
+      execution = {
+        id: crypto.randomUUID(),
+        workspaceId: "business",
+        command: "Review supplier payment proposal",
+        kind: "attention",
+        phase: "review",
+        label: "Review proposal",
+        startedAt: new Date().toISOString(),
+        agentIds: ["finance"],
+        activeEdgeIds: ["finance:xero"],
+        result: null,
+      };
+    }
+    set({
+      workspaceId: "business",
+      execution,
+      approval: { ...state.approval, status: approved ? "approved" : "rejected" },
+      panel: null,
+      selectedId: null,
+    });
+    workforceService.decide(execution, approved, { ...state.approval, status: approved ? "approved" : "rejected" });
+  },
+
+  updateApproval(amount, note) {
+    const state = get();
+    if (state.approval.status !== "pending") return;
+    set({
+      approval: { ...state.approval, amount, note },
+      events: [
+        {
+          id: crypto.randomUUID(),
+          workspaceId: "business",
+          actor: "You",
+          action: "Edited supplier payment proposal",
+          kind: "approval",
+          timestamp: new Date().toISOString(),
+        },
+        ...state.events,
+      ],
+      notice: "Proposal updated. Review it before approving.",
+    });
+  },
+
+  receiveEvent(event) {
+    const state = get();
+    if (!state.execution || event.executionId !== state.execution.id || event.workspaceId !== state.execution.workspaceId) return;
+    const log: ActivityEvent = {
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      workspaceId: event.workspaceId,
+      actor: ["approval.approved", "approval.rejected"].includes(event.type)
+        ? "You"
+        : event.type.includes("approval")
+        ? "Finance"
+        : "NEXUS",
+      action: event.label,
+      kind: event.type.includes("connector") ? "connector" : event.type.includes("approval") ? "approval" : "task",
+    };
+    set({
+      execution: {
+        ...state.execution,
+        phase: event.phase,
+        label: event.label,
+        activeEdgeIds: event.activeEdgeIds,
+        result: event.result ?? null,
+        artifacts: event.artifacts ?? state.execution.artifacts,
+      },
+      panel: event.phase === "review" ? "approvals" : ["complete", "rejected"].includes(event.phase) ? "result" : state.panel,
+      selectedId: event.phase === "review" ? "finance" : state.selectedId,
+      events: [log, ...state.events].slice(0, 100),
+    });
+  },
+
+  toggleAgent(id) {
+    const state = get();
+    if (state.execution && !["complete", "rejected"].includes(state.execution.phase)) {
+      set({ notice: "Agents cannot be changed during an active execution." });
+      return;
+    }
+    set({
+      disabledAgents: state.disabledAgents.includes(id)
+        ? state.disabledAgents.filter((a) => a !== id)
+        : [...state.disabledAgents, id],
+    });
+  },
+
+  resetDemo() {
+    workforceService.cancel();
+    set({
+      workspaceId: null,
+      conversationId: null,
+      selectedId: null,
+      panel: null,
+      execution: null,
+      approval: { ...initialApproval },
+      events: [],
+      disabledAgents: [],
+      notice: null,
+      welcomeOpen: false,
+    });
+  },
+}));

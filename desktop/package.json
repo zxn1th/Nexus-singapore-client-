@@ -1,0 +1,17 @@
+{
+  "name": "nexus-ai-os-desktop",
+  "productName": "NEXUS AI OS",
+  "version": "0.1.38",
+  "description": "NEXUS AI OS desktop shell: Electron wrapper around the nexus-workforce Next.js standalone server",
+  "main": "main.js",
+  "private": true,
+  "license": "UNLICENSED",
+  "homepage": "https://nexusaios.space",
+  "author": {
+    "name": "Karthik",
+    "email": "skaiorg24@gmail.com"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  }
+}

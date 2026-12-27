@@ -1,0 +1,51 @@
+.entry {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  background: #edf3f4;
+  color: #122e45;
+  padding: clamp(16px, 4vw, 64px);
+  color-scheme: light;
+}
+.frame {
+  width: min(100%, 990px);
+  background: white;
+  display: grid;
+  grid-template-columns: 1fr 1.05fr;
+  border-radius: 22px;
+  overflow: hidden;
+  box-shadow: 0 16px 52px #10294010, 0 2px 8px #10294008;
+  border: 1px solid #d7e3e6;
+}
+.intro, .details { padding: clamp(32px, 4vw, 58px); }
+.intro { color: white; background: #102940; display: flex; flex-direction: column; position: relative; }
+.brand, .local, .details li, .details button { display: flex; align-items: center; gap: 10px; }
+.brand { font-size: 24px; font-weight: 700; letter-spacing: -.045em; }
+.brand span { width: 38px; height: 38px; background: url(/nexus-mark.svg) center/cover; outline: 1px solid #54828a; border-radius: 10px; }
+.intro p { margin-top: 68px; color: #93e9d6; font-size: 14px; font-weight: 550; }
+.intro h1 { font: 650 clamp(38px,4vw,52px)/1.05 var(--font); margin: 14px 0 160px; letter-spacing: -.052em; }
+.city { position: absolute; bottom: 4%; left: 0; width: 100%; color: #8fd9cc; }
+.local { background: #e1f6ef; color: #00685a; font-weight: 620; font-size: 13px; padding: 6px 10px; border-radius: 7px; width: fit-content; gap: 6px; }
+.details h2 { font: 680 clamp(26px, 2.4vw, 32px)/1.2 var(--font); margin: 21px 0 12px; letter-spacing: -.044em; }
+.details p, .details small { color: #536977; line-height: 1.6; }
+.details p { font-size: 15px; }
+.details ol { margin: 27px 0; padding: 0; display: grid; gap: 16px; }
+.details li { font-size: 15px; font-weight: 510; gap: 13px; line-height: 1.4; }
+.details li svg { color: #08796d; width: 19px; flex-shrink: 0; }
+.details button { width: 100%; justify-content: center; background: #006f64; color: white; border-radius: 10px; padding: 15px; font: 600 15px/1.4 var(--font); }
+.details button:hover { background: #00554e; }
+.details small { display: block; font-size: 13px; margin-top: 15px; }
+@media (max-width: 840px) {
+  .frame { grid-template-columns: 1fr; max-width: 530px; border-radius: 16px; }
+  .intro, .details { padding: 24px; }
+  .intro p { margin-top: 25px; font-size: 13px; }
+  .intro h1 { font-size: 30px; margin: 7px 0 0; width: 70%; }
+  .city { width: 42%; left: auto; right: -4%; bottom: 8%; }
+  .details ol { margin: 20px 0; gap: 12px; }
+  .details li, .details button { font-size: 14px; }
+}
+@media (max-width: 374px) {
+  .city { display: none; }
+  .intro, .details { padding: 18px; }
+  .details button { padding: 12px 7px; }
+}

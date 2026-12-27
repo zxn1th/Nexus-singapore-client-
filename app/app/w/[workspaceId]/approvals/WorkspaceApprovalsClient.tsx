@@ -1,0 +1,199 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { CheckCircle2, Clock, ShieldCheck, XCircle, AlertCircle, RefreshCw } from "lucide-react";
+import type { WorkspaceViewModel } from "@/lib/workspaces/types";
+import WorkspaceSubpageHeader from "@/components/nexus/WorkspaceSubpageHeader";
+import { NexusButton, useNexusToast } from "@/components/nexus/ui";
+import ReelSchedulePanel from "./ReelSchedulePanel";
+
+interface ApprovalAction {
+  id: string;
+  connectorKey: string;
+  toolKey: string;
+  toolName: string;
+  summary: string;
+  input: Record<string, unknown>;
+  status: "PENDING" | "APPROVED" | "REJECTED" | "EXECUTED" | "FAILED" | "EXPIRED";
+  result: unknown;
+  errorMessage: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+  executedAt: string | null;
+  expiresAt: string;
+}
+
+const POLL_MS = 15000;
+const IMAGE_KEYS = ["imageUrl", "image_url", "mediaUrl", "media_url", "coverUrl"];
+
+const STATUS_STYLE: Record<ApprovalAction["status"], { label: string; color: string }> = {
+  PENDING: { label: "Waiting for you", color: "#fbbf24" },
+  APPROVED: { label: "Approved", color: "#38bdf8" },
+  EXECUTED: { label: "Done", color: "#34d399" },
+  FAILED: { label: "Failed", color: "#f87171" },
+  REJECTED: { label: "Rejected", color: "#94a3b8" },
+  EXPIRED: { label: "Expired", color: "#64748b" },
+};
+
+function formatValue(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string") return value;
+  return JSON.stringify(value, null, 2);
+}
+
+function InputDetails({ input }: { input: Record<string, unknown> }) {
+  const images = IMAGE_KEYS.map((k) => input[k]).filter((v): v is string => typeof v === "string" && v.startsWith("https://"));
+  const rows = Object.entries(input).filter(([, v]) => v !== undefined && v !== null && v !== "");
+  return (
+    <div style={{ display: "grid", gap: "8px" }}>
+      {images.map((src) => (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img key={src} src={src} alt="Media to be posted" style={{ maxWidth: "240px", maxHeight: "240px", borderRadius: "8px", objectFit: "cover" }} />
+      ))}
+      {rows.map(([key, value]) => (
+        <div key={key} style={{ display: "grid", gridTemplateColumns: "140px 1fr", gap: "12px", fontSize: "13px" }}>
+          <span style={{ color: "#64748b" }}>{key}</span>
+          <span style={{ color: "#e2e8f0", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{formatValue(value)}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export default function WorkspaceApprovalsClient({ workspace }: { workspace: WorkspaceViewModel }) {
+  const { addToast } = useNexusToast();
+  const [actions, setActions] = useState<ApprovalAction[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/workspaces/${workspace.id}/approvals`, { cache: "no-store" });
+      const data = (await res.json()) as any;
+      if (!res.ok) throw new Error(data.error || "Could not load approvals.");
+      setActions(data.actions || []);
+      setLoadError(null);
+    } catch (err: any) {
+      setLoadError(err.message || "Could not load approvals.");
+    } finally {
+      setLoading(false);
+    }
+  }, [workspace.id]);
+
+  useEffect(() => {
+    void load();
+    const timer = setInterval(() => void load(), POLL_MS);
+    return () => clearInterval(timer);
+  }, [load]);
+
+  async function decide(action: ApprovalAction, decision: "APPROVE" | "REJECT") {
+    setBusyId(action.id);
+    try {
+      const res = await fetch(`/api/workspaces/${workspace.id}/approvals/${action.id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision }),
+      });
+      const data = (await res.json()) as any;
+      if (!res.ok) throw new Error(data.error || "The decision could not be saved.");
+      const updated: ApprovalAction = data.action;
+      if (updated.status === "EXECUTED") addToast({ type: "success", title: "Done", description: `${updated.toolName} completed.` });
+      else if (updated.status === "FAILED") addToast({ type: "error", title: "Approved but it failed", description: updated.errorMessage || "The service did not confirm the action." });
+      else if (updated.status === "REJECTED") addToast({ type: "info", title: "Rejected", description: "Nothing was sent or changed." });
+    } catch (err: any) {
+      addToast({ type: "error", title: "Could not save your decision", description: err.message });
+    } finally {
+      setBusyId(null);
+      void load();
+    }
+  }
+
+  const pending = actions.filter((a) => a.status === "PENDING");
+  const history = actions.filter((a) => a.status !== "PENDING");
+
+  return (
+    <div className="workspace-subpage-layout">
+      <WorkspaceSubpageHeader workspace={workspace} activeTab="approvals" />
+      <main className="subpage-content" style={{ padding: "28px 36px", maxWidth: "1100px", margin: "0 auto" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "24px", gap: "16px" }}>
+          <div>
+            <h1 style={{ fontSize: "24px", fontWeight: 600, color: "#f8fafc", margin: "0 0 6px", display: "flex", alignItems: "center", gap: "10px" }}>
+              <ShieldCheck size={22} color="#c084fc" /> Approvals
+            </h1>
+            <p style={{ color: "#94a3b8", fontSize: "14px", margin: 0, maxWidth: "640px" }}>
+              Agents never send, post, reply, delete or pay on their own. Each of those actions waits here until you approve it, and runs exactly as shown.
+            </p>
+          </div>
+          <NexusButton variant="ghost" size="sm" icon={<RefreshCw size={13} />} onClick={() => void load()}>
+            Refresh
+          </NexusButton>
+        </div>
+
+        {loadError && (
+          <div style={{ color: "#f87171", fontSize: "13px", marginBottom: "16px", display: "flex", gap: "8px", alignItems: "center" }}>
+            <AlertCircle size={14} /> {loadError}
+          </div>
+        )}
+
+        <ReelSchedulePanel workspaceId={workspace.id} />
+
+        <h2 style={{ fontSize: "15px", color: "#e2e8f0", margin: "0 0 12px" }}>Waiting for you ({pending.length})</h2>
+        {!loading && pending.length === 0 && (
+          <div style={{ color: "#64748b", fontSize: "14px", padding: "20px", border: "1px dashed rgba(255,255,255,0.08)", borderRadius: "12px", marginBottom: "28px" }}>
+            Nothing to approve right now.
+          </div>
+        )}
+        <div style={{ display: "grid", gap: "14px", marginBottom: "32px" }}>
+          {pending.map((action) => (
+            <div key={action.id} style={{ background: "rgba(15, 23, 42, 0.6)", border: "1px solid rgba(251, 191, 36, 0.3)", borderRadius: "14px", padding: "18px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: "12px", marginBottom: "10px" }}>
+                <div>
+                  <div style={{ fontSize: "15px", fontWeight: 600, color: "#f8fafc" }}>{action.toolName}</div>
+                  <div style={{ fontSize: "12px", color: "#64748b" }}>
+                    {action.connectorKey} · requested {new Date(action.createdAt).toLocaleString()} · expires {new Date(action.expiresAt).toLocaleString()}
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: "8px", alignItems: "flex-start" }}>
+                  <NexusButton variant="danger" size="sm" disabled={busyId !== null} onClick={() => void decide(action, "REJECT")}>
+                    Reject
+                  </NexusButton>
+                  <NexusButton variant="success" size="sm" loading={busyId === action.id} disabled={busyId !== null} onClick={() => void decide(action, "APPROVE")}>
+                    Approve & run
+                  </NexusButton>
+                </div>
+              </div>
+              <p style={{ color: "#cbd5e1", fontSize: "14px", margin: "0 0 12px" }}>{action.summary}</p>
+              <InputDetails input={action.input} />
+            </div>
+          ))}
+        </div>
+
+        <h2 style={{ fontSize: "15px", color: "#e2e8f0", margin: "0 0 12px" }}>History</h2>
+        <div style={{ display: "grid", gap: "8px" }}>
+          {history.length === 0 && !loading && <div style={{ color: "#64748b", fontSize: "14px" }}>No decisions yet.</div>}
+          {history.map((action) => {
+            const style = STATUS_STYLE[action.status];
+            const Icon = action.status === "EXECUTED" ? CheckCircle2 : action.status === "FAILED" ? XCircle : action.status === "REJECTED" ? XCircle : Clock;
+            return (
+              <div key={action.id} style={{ display: "flex", gap: "12px", alignItems: "flex-start", padding: "12px 14px", borderRadius: "10px", background: "rgba(255,255,255,0.02)", border: "1px solid rgba(255,255,255,0.05)" }}>
+                <Icon size={16} color={style.color} style={{ marginTop: "2px", flexShrink: 0 }} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: "13px", color: "#e2e8f0" }}>
+                    <strong>{action.toolName}</strong> · <span style={{ color: style.color }}>{style.label}</span>
+                  </div>
+                  <div style={{ fontSize: "13px", color: "#94a3b8", wordBreak: "break-word" }}>{action.summary}</div>
+                  {action.errorMessage && <div style={{ fontSize: "12px", color: "#f87171", marginTop: "4px" }}>{action.errorMessage}</div>}
+                  <div style={{ fontSize: "11px", color: "#64748b", marginTop: "4px" }}>
+                    {new Date(action.createdAt).toLocaleString()}
+                    {action.executedAt ? ` · ran ${new Date(action.executedAt).toLocaleString()}` : ""}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </main>
+    </div>
+  );
+}

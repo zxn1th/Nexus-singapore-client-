@@ -1,0 +1,10 @@
+.card { width: 100%; max-width: 440px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; }
+.price { display: flex; align-items: baseline; gap: 6px; }
+.price .amount { font-size: 30px; font-weight: 700; color: var(--accent-strong); }
+.price .per { color: var(--muted); font-size: 14px; }
+.perks { margin: 0; padding-left: 18px; color: var(--text); font-size: 13px; line-height: 1.8; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; }
+button.secondary { background: transparent; color: var(--accent); border: 1px solid var(--line); }
+button.secondary:hover { background: var(--line); }
+input#key { font-family: Consolas, "SFMono-Regular", monospace; letter-spacing: 0.03em; text-transform: uppercase; -webkit-user-select: text; user-select: text; }
+[hidden] { display: none !important; }

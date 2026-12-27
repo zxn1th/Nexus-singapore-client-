@@ -1,0 +1,319 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { History, Loader2, Mic, Plus, Send, ShieldCheck, X } from "lucide-react";
+import NexusMarkdownRenderer from "@/components/nexus/NexusMarkdownRenderer";
+
+/**
+ * Chat with NEXUS like a normal chat app: a running conversation, a list of past chats, and
+ * "New chat". Every message runs through the same NEXUS brain and assistants as the command bar,
+ * so it can use everything NEXUS is connected to. NEXUS only sees what the user types or pastes.
+ */
+
+interface ChatMessage {
+  id: string;
+  role: "USER" | "NEXUS" | "AGENT" | string;
+  content: string;
+  createdAt: string;
+}
+
+interface ConversationSummary {
+  id: string;
+  title: string | null;
+  updatedAt: string;
+}
+
+const MAX_MESSAGE = 2000;
+const LAST_CHAT_KEY = (ws: string) => `nexus.chat.last.${ws}`;
+
+function readLastChat(workspaceId: string): string | null {
+  try {
+    return window.localStorage.getItem(LAST_CHAT_KEY(workspaceId));
+  } catch {
+    return null;
+  }
+}
+
+function writeLastChat(workspaceId: string, id: string | null) {
+  try {
+    if (id) window.localStorage.setItem(LAST_CHAT_KEY(workspaceId), id);
+    else window.localStorage.removeItem(LAST_CHAT_KEY(workspaceId));
+  } catch {
+    // Remembering the last chat is only a convenience.
+  }
+}
+
+function whenText(iso: string): string {
+  const d = new Date(iso);
+  const today = new Date();
+  const sameDay = d.toDateString() === today.toDateString();
+  return sameDay
+    ? d.toLocaleTimeString("en-SG", { hour: "numeric", minute: "2-digit" })
+    : d.toLocaleDateString("en-SG", { day: "numeric", month: "short" });
+}
+
+export default function NexusChat({ workspaceId, compact = false, onClose }: { workspaceId: string; compact?: boolean; onClose?: () => void }) {
+  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [history, setHistory] = useState<ConversationSummary[]>([]);
+  const [showHistory, setShowHistory] = useState(false);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [voiceTip, setVoiceTip] = useState(false);
+  const [needsApproval, setNeedsApproval] = useState(false);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+
+  const loadHistory = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/nexus/conversations?workspaceId=${encodeURIComponent(workspaceId)}`);
+      if (!res.ok) return;
+      const data = (await res.json()) as { conversations: ConversationSummary[] };
+      setHistory(data.conversations || []);
+    } catch {
+      // The list is optional; the chat still works without it.
+    }
+  }, [workspaceId]);
+
+  const openChat = useCallback(
+    async (id: string) => {
+      setError(null);
+      try {
+        const res = await fetch(`/api/nexus/conversations/${encodeURIComponent(id)}`);
+        if (!res.ok) throw new Error("That chat could not be opened.");
+        const data = (await res.json()) as { conversation: { id: string; messages: ChatMessage[] } };
+        setConversationId(data.conversation.id);
+        setMessages(data.conversation.messages || []);
+        writeLastChat(workspaceId, data.conversation.id);
+        setShowHistory(false);
+      } catch (err) {
+        writeLastChat(workspaceId, null);
+        setError(err instanceof Error ? err.message : "That chat could not be opened.");
+      }
+    },
+    [workspaceId]
+  );
+
+  useEffect(() => {
+    // Load past chats and reopen the last one once the panel mounts (async, after paint).
+    const timer = window.setTimeout(() => {
+      void loadHistory();
+      const last = readLastChat(workspaceId);
+      if (last) void openChat(last);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [workspaceId, loadHistory, openChat]);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [messages, busy]);
+
+  const newChat = () => {
+    setConversationId(null);
+    setMessages([]);
+    setError(null);
+    setNeedsApproval(false);
+    setShowHistory(false);
+    writeLastChat(workspaceId, null);
+    inputRef.current?.focus();
+  };
+
+  const send = async () => {
+    const message = text.trim().slice(0, MAX_MESSAGE);
+    if (!message || busy) return;
+    setText("");
+    setError(null);
+    setNeedsApproval(false);
+    setBusy(true);
+    const mine: ChatMessage = { id: `local-${Date.now()}`, role: "USER", content: message, createdAt: new Date().toISOString() };
+    setMessages((all) => [...all, mine]);
+    try {
+      const res = await fetch("/api/nexus/command", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ contextType: "WORKSPACE", workspaceId, conversationId: conversationId || undefined, message }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        conversationId?: string;
+        result?: { content?: string; summary?: string; requiresApproval?: boolean };
+      };
+      if (!res.ok) throw new Error(data?.error || "NEXUS could not answer. Please try again.");
+      const reply = String(data?.result?.content || data?.result?.summary || "Done.").trim();
+      const id = String(data?.conversationId || conversationId || "");
+      if (id) {
+        setConversationId(id);
+        writeLastChat(workspaceId, id);
+      }
+      setNeedsApproval(Boolean(data?.result?.requiresApproval) || /approval|approve/i.test(reply.slice(-400)));
+      setMessages((all) => [...all, { id: `reply-${Date.now()}`, role: "NEXUS", content: reply, createdAt: new Date().toISOString() }]);
+      void loadHistory();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "NEXUS could not answer. Please try again.");
+      setText(message);
+      setMessages((all) => all.filter((m) => m.id !== mine.id));
+    } finally {
+      setBusy(false);
+      inputRef.current?.focus();
+    }
+  };
+
+  const pad = compact ? "12px" : "18px";
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0, background: "#0b0d14", color: "#e2e8f0" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: `10px ${pad}`, borderBottom: "1px solid rgba(255,255,255,0.08)" }}>
+        <strong style={{ fontSize: "14px", flex: 1 }}>Chat with NEXUS</strong>
+        <button type="button" onClick={() => setShowHistory((v) => !v)} style={iconButton} aria-label="Past chats" title="Past chats">
+          <History size={15} />
+        </button>
+        <button type="button" onClick={newChat} style={{ ...iconButton, gap: "5px", padding: "5px 9px" }} title="New chat">
+          <Plus size={14} /> New chat
+        </button>
+        {onClose && (
+          <button type="button" onClick={onClose} style={iconButton} aria-label="Close chat" title="Close (Esc)">
+            <X size={15} />
+          </button>
+        )}
+      </div>
+
+      {showHistory && (
+        <div style={{ borderBottom: "1px solid rgba(255,255,255,0.08)", maxHeight: "40%", overflowY: "auto", padding: `6px ${pad}` }}>
+          {history.length === 0 && <p style={{ fontSize: "12px", color: "#94a3b8", margin: "6px 0" }}>No past chats yet.</p>}
+          {history.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => void openChat(c.id)}
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                gap: "8px",
+                width: "100%",
+                textAlign: "left",
+                padding: "7px 8px",
+                borderRadius: "7px",
+                border: 0,
+                cursor: "pointer",
+                fontSize: "13px",
+                color: "#e2e8f0",
+                background: c.id === conversationId ? "rgba(78,205,196,0.12)" : "transparent",
+              }}
+            >
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.title || "Chat"}</span>
+              <span style={{ color: "#64748b", fontSize: "11px", flexShrink: 0 }}>{whenText(c.updatedAt)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: pad, display: "flex", flexDirection: "column", gap: "12px" }}>
+        {messages.length === 0 && !busy && (
+          <div style={{ color: "#94a3b8", fontSize: "13px", lineHeight: 1.6, marginTop: "8px" }}>
+            Ask NEXUS anything, the same way you would ask a person. For example:
+            <ul style={{ margin: "8px 0 0", paddingLeft: "18px" }}>
+              {["How do I connect Gmail?","Add eggs to my shopping list", "Who hasn't paid me yet?", "Help me write a reply to this email: (paste it)"].map((q) => (
+                <li key={q}>
+                  <button type="button" onClick={() => setText(q)} style={{ background: "none", border: 0, padding: 0, color: "#4ecdc4", cursor: "pointer", fontSize: "13px", textAlign: "left" }}>
+                    {q}
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <p style={{ margin: "10px 0 0", fontSize: "12px" }}>NEXUS only sees what you type or paste here.</p>
+          </div>
+        )}
+        {messages.map((m) =>
+          m.role === "USER" ? (
+            <div key={m.id} style={{ alignSelf: "flex-end", maxWidth: "85%", background: "#1e293b", borderRadius: "12px 12px 2px 12px", padding: "8px 12px", fontSize: "13px", whiteSpace: "pre-wrap", lineHeight: 1.5 }}>
+              {m.content}
+            </div>
+          ) : (
+            <div key={m.id} style={{ alignSelf: "flex-start", maxWidth: "100%", fontSize: "13px", lineHeight: 1.55 }}>
+              <NexusMarkdownRenderer content={m.content} workspaceId={workspaceId} runId={conversationId || "chat"} />
+            </div>
+          )
+        )}
+        {busy && (
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", color: "#94a3b8", fontSize: "13px" }}>
+            <Loader2 size={14} className="spin-fast" /> NEXUS is working on it...
+          </div>
+        )}
+        {needsApproval && !busy && (
+          <Link href={`/app/w/${workspaceId}/approvals`} target={compact ? "_blank" : undefined} style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#fbbf24" }}>
+            <ShieldCheck size={13} /> Something may be waiting for your OK in Approvals
+          </Link>
+        )}
+        <div ref={endRef} />
+      </div>
+
+      {error && <div style={{ color: "#f87171", fontSize: "12px", padding: `0 ${pad} 6px` }}>{error}</div>}
+      {voiceTip && (
+        <div style={{ color: "#cbd5e1", fontSize: "12px", padding: `0 ${pad} 6px`, lineHeight: 1.5 }}>
+          To speak: press <strong>Windows key + H</strong>, talk, then press it again. Your words appear in the box. (This uses Windows voice typing.)
+        </div>
+      )}
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void send();
+        }}
+        style={{ display: "flex", alignItems: "flex-end", gap: "8px", padding: `10px ${pad}`, borderTop: "1px solid rgba(255,255,255,0.08)" }}
+      >
+        <textarea
+          ref={inputRef}
+          value={text}
+          maxLength={MAX_MESSAGE}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              void send();
+            }
+          }}
+          rows={compact ? 2 : 3}
+          placeholder="Message NEXUS... (Enter to send, Shift+Enter for a new line)"
+          aria-label="Message NEXUS"
+          autoFocus
+          style={{ flex: 1, resize: "none", background: "rgba(2,6,23,0.7)", border: "1px solid rgba(255,255,255,0.12)", borderRadius: "10px", color: "#e2e8f0", fontSize: "13px", padding: "9px 11px", fontFamily: "inherit", lineHeight: 1.45 }}
+        />
+        <button
+          type="button"
+          onClick={() => {
+            setVoiceTip((v) => !v);
+            inputRef.current?.focus();
+          }}
+          style={{ ...iconButton, height: "38px", width: "38px", justifyContent: "center" }}
+          aria-label="Speak instead of typing"
+          title="Speak instead of typing"
+        >
+          <Mic size={16} />
+        </button>
+        <button
+          type="submit"
+          disabled={!text.trim() || busy}
+          aria-label="Send"
+          style={{ ...iconButton, height: "38px", width: "38px", justifyContent: "center", background: text.trim() && !busy ? "#4ecdc4" : "rgba(255,255,255,0.06)", color: text.trim() && !busy ? "#06070b" : "#64748b" }}
+        >
+          <Send size={16} />
+        </button>
+      </form>
+    </div>
+  );
+}
+
+const iconButton = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "4px",
+  background: "rgba(255,255,255,0.06)",
+  border: "1px solid rgba(255,255,255,0.1)",
+  borderRadius: "8px",
+  color: "#cbd5e1",
+  cursor: "pointer",
+  fontSize: "12px",
+  padding: "5px 7px",
+} as const;

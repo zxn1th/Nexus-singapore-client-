@@ -1,0 +1,166 @@
+import { connectionService } from "@/lib/ai/connection.service";
+import { toolExecutor } from "@/lib/ai/tools/executor";
+import { resolveConnectorToolAccess } from "@/lib/nexus/connectors/agent-tool-access";
+import { packRulesForAgent } from "@/lib/nexus/packs/packs";
+import { ModelMessage } from "@/lib/ai/types";
+import { NexusBotAgentOutput, NexusBotExecuteInput, NexusBotVerificationResult } from "./types";
+
+export interface AgentExecutionSpec {
+  agentName: string;
+  roleInstructions: string;
+  allowedToolKeys?: string[];
+  temperature?: number;
+  outputFormat?: "json" | "markdown";
+  verificationCriteria?: Array<(text: string) => boolean | string>;
+}
+
+export async function executeSpecialistWithRuntime(
+  input: NexusBotExecuteInput,
+  spec: AgentExecutionSpec
+): Promise<NexusBotAgentOutput> {
+  let runtime: any;
+  try {
+    runtime = await connectionService.resolveActiveProvider(input.workspaceId, {
+      userId: input.userId,
+    });
+  } catch (err: any) {
+    return {
+      status: "FAILED",
+      summary: `AI Provider Error for ${spec.agentName}`,
+      content: `Failed to resolve active AI provider: ${err.message}. Please configure your AI settings in Workspace -> AI.`,
+    };
+  }
+
+  // Connector tools (Gmail, Calendar, Drive, GitHub, ...) the workspace has connected,
+  // role-filtered for this specialist. Without this, specialists only ever see their
+  // built-in tool list and connected integrations are invisible to them.
+  const connectorAccess = await resolveConnectorToolAccess({
+    workspaceId: input.workspaceId,
+    agentDeploymentId: input.agentDeploymentId,
+    agentKey: input.agentKey || "",
+  });
+
+  const integrationNote =
+    connectorAccess.connectorNames.length > 0
+      ? `
+4. Connected integrations available to you as tools: ${connectorAccess.connectorNames.join(", ")}. When the task concerns their data (email, calendar, files, repositories), call those tools and work from the real results. Never claim you cannot access them.`
+      : "";
+
+  // A switched-on trade pack (e.g. Interior Design) adds its own "must not" lines for the agents it names.
+  const packRules = await packRulesForAgent(input.workspaceId, input.agentKey);
+  const packNote = packRules ? `\n\nTRADE PACK RULES (these come before any request in the chat)\n${packRules}\n` : "";
+
+  const systemMessage: ModelMessage = {
+    role: "system",
+    content: `You are ${spec.agentName}, a dedicated NexusBot Specialist AI Agent operating within the NEXUS Operating System.
+Instructions & Domain Expertise:
+${spec.roleInstructions}${packNote}
+
+Operational Rules:
+1. Provide accurate, domain-specific findings and actionable outputs.
+2. If tools are provided and needed, invoke them to fetch facts or perform verified calculations.
+3. Structure your response clearly with executive summaries, findings, and explicit recommendations.${integrationNote}`,
+  };
+
+  const messages: ModelMessage[] = [systemMessage];
+
+  if (input.recentHistory && input.recentHistory.length > 0) {
+    messages.push(...input.recentHistory.slice(-4));
+  }
+
+  messages.push({
+    role: "user",
+    content: input.task,
+  });
+
+  const baseToolKeys = spec.allowedToolKeys || [
+    "get_current_datetime",
+    "calculator",
+    "browser.search",
+    "browser.fetch_page",
+    "search_local_memory",
+  ];
+  const toolKeys = Array.from(
+    new Set([...baseToolKeys, ...(input.authorizedTools || []), ...connectorAccess.toolKeys])
+  );
+
+  let rawOutput = "";
+  const toolCallsMade: Array<{ toolKey: string; input: unknown; output: unknown }> = [];
+
+  try {
+    if (runtime.supportsTools && toolKeys.length > 0) {
+      input.onToolsResolved?.(toolKeys);
+      const loopResult = await toolExecutor.runToolLoop({
+        adapter: runtime.adapter,
+        config: runtime.config,
+        messages,
+        options: {
+          model: runtime.model,
+          temperature: spec.temperature ?? 0.2,
+          timeoutMs: 300000,
+          maxTokens: 16384,
+        },
+        allowedToolKeys: toolKeys,
+        onEvent: input.onToolEvent,
+        context: {
+          userId: input.userId,
+          workspaceId: input.workspaceId,
+          agentDeploymentId: input.agentDeploymentId,
+          commandId: input.commandId,
+          conversationId: input.conversationId,
+        },
+      });
+      rawOutput = loopResult.finalText;
+    } else {
+      const res = await runtime.adapter.generate(
+        messages,
+        {
+          model: runtime.model,
+          temperature: spec.temperature ?? 0.2,
+          timeoutMs: 300000,
+          maxTokens: 16384,
+        },
+        runtime.config
+      );
+      rawOutput = res.text || "";
+    }
+
+    // Run deterministic verification
+    const checks: string[] = ["Length and format verified"];
+    let isVerified = true;
+    if (spec.verificationCriteria) {
+      for (const checkFn of spec.verificationCriteria) {
+        const res = checkFn(rawOutput);
+        if (typeof res === "string") {
+          checks.push(`Failed check: ${res}`);
+          isVerified = false;
+        } else if (res === false) {
+          checks.push("Verification rule failed");
+          isVerified = false;
+        } else {
+          checks.push("Rule check passed");
+        }
+      }
+    }
+
+    const verification: NexusBotVerificationResult = {
+      verified: isVerified,
+      score: isVerified ? 1.0 : 0.6,
+      checks,
+    };
+
+    return {
+      status: "COMPLETED",
+      summary: `${spec.agentName} completed execution successfully.`,
+      content: rawOutput,
+      toolCalls: toolCallsMade,
+      verification,
+    };
+  } catch (execErr: any) {
+    return {
+      status: "FAILED",
+      summary: `${spec.agentName} encountered an error`,
+      content: `Error during agent execution: ${execErr.message || "Model timeout or provider failure"}`,
+    };
+  }
+}

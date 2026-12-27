@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'">
+  <title>Set up NEXUS AI OS</title>
+  <link rel="stylesheet" href="ui.css">
+</head>
+<body>
+  <div class="wrap">
+    <div class="brand">
+      <svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg"><rect width="40" height="40" rx="9" fill="#102940"/><g transform="translate(4 4)" fill="none" stroke="#79e0c9" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 23V9l18 14V9M7 9l9 7 9-7M7 23l9-7 9 7"/><circle cx="16" cy="16" r="2" fill="#79e0c9"/></g></svg>
+      <div>
+        <h1>Create your owner account</h1>
+        <p>This account is stored only on this computer and has full access.</p>
+      </div>
+    </div>
+
+    <form id="form" autocomplete="off">
+      <label>Display name
+        <input id="displayName" name="displayName" maxlength="80" placeholder="Karthik" autofocus>
+      </label>
+      <label>Username
+        <input id="username" name="username" maxlength="32" placeholder="karthik" required>
+      </label>
+      <p class="hint">3 to 32 characters: letters, numbers, dot, dash or underscore. You sign in with this.</p>
+      <label>Email (optional)
+        <input id="email" name="email" type="email" maxlength="254" placeholder="you@example.com">
+      </label>
+      <label>Password
+        <input id="password" name="password" type="password" minlength="8" maxlength="256" required>
+      </label>
+      <label>Confirm password
+        <input id="confirm" name="confirm" type="password" minlength="8" maxlength="256" required>
+      </label>
+      <label class="check">
+        <input id="usageConsent" name="usageConsent" type="checkbox">
+        <span>Help improve NEXUS: send anonymous usage steps (no names, files, messages or keys). You can change this in Settings → Privacy.</span>
+      </label>
+      <p class="hint">Off unless you tick it.</p>
+      <div class="error" id="error"></div>
+      <button type="submit" id="submit">Create account and open NEXUS</button>
+    </form>
+
+    <p class="note" id="note">Your password is hashed with scrypt before it is saved. It is never sent anywhere.</p>
+  </div>
+  <script src="first-run.js"></script>
+</body>
+</html>

@@ -1,0 +1,88 @@
+# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+
+# dependencies
+/node_modules
+/desktop/node_modules
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+
+# testing
+/coverage
+
+# next.js
+/.next/
+/.next-auth-test/
+/.next-preview/
+/.vinext/
+/out/
+
+# misc
+.DS_Store
+*.pem
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# env files
+.env
+.env.local
+.env.*.local
+.env*
+!.env.example
+*service-account*.json
+*.pem
+*.key
+
+# database files and SQLite journals
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+prisma/*.db
+prisma/*.db-journal
+prisma/*.db-wal
+prisma/*.db-shm
+nexus-ai-settings.json
+prisma/nexus-ai-settings.json
+firebase-debug.log
+ui-debug.log
+firebase-export/
+*ai-settings*.json
+*nexus-ai*.json
+/data/execution-lab/
+
+# vercel
+.vercel
+
+# typescript
+next-env.d.ts
+/dist/
+/.wrangler/
+# Checkout-local execution profile and tool state; never publish them.
+/.sites-runtime/
+/.agents/
+/.codex/
+/outputs/
+/work/
+*.tsbuildinfo
+
+/data/
+/.next-demo/
+/case-files/
+/dist-release/
+/public/artifacts/
+/playwright-report/
+/test-results/
+
+# Separate local Git repository
+/nexus/

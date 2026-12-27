@@ -1,0 +1,2046 @@
+generator client {
+  provider = "prisma-client-js"
+  binaryTargets = ["native", "windows", "darwin", "darwin-arm64", "debian-openssl-3.0.x", "linux-arm64-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum WorkspaceType {
+  PERSONAL
+  BUSINESS
+}
+
+enum WorkspaceStatus {
+  ACTIVE
+  ARCHIVED
+  SUSPENDED
+}
+
+enum WorkspaceMemberRole {
+  OWNER
+  ADMIN
+  MANAGER
+  MEMBER
+}
+
+enum WorkspaceMemberStatus {
+  ACTIVE
+  INVITED
+  DISABLED
+}
+
+model User {
+  id                   String            @id @default(cuid())
+  firebaseUid          String            @unique
+  email                String            @unique
+  displayName          String?
+  firstName            String?
+  lastName             String?
+  avatarUrl            String?
+  accountStatus        String            @default("ACTIVE")
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+  lastLoginAt          DateTime?
+  settings             UserSettings?
+  ownedWorkspaces      Workspace[]          @relation("WorkspaceOwner")
+  workspaceMemberships WorkspaceMember[]    @relation("WorkspaceMemberUser")
+  accessRequests       AgentAccessRequest[] @relation("AccessRequestUser")
+  deployments          AgentDeployment[]    @relation("DeployedByUser")
+  commands             NexusCommand[]
+  conversations        Conversation[]
+  messages             Message[]
+  connectedConnectors  ConnectorConnection[] @relation("ConnectedByUser")
+
+  // Subscription Gate & Manual Activation
+  accessStatus          String            @default("PENDING_APPROVAL")
+  subscriptionStatus    String            @default("INACTIVE")
+  subscriptionStartedAt DateTime?
+  subscriptionExpiresAt DateTime?
+  subscriptionPlan      String?           @default("monthly")
+  approvedAt            DateTime?
+  approvedBy            String?
+  lastAccessChangeAt    DateTime?
+  lastAccessChangedBy   String?
+  accessReason          String?
+  isAdmin               Boolean           @default(false)
+  username              String?           @unique
+  passwordHash          String?
+  // NEXUS-signed sessions issued before this moment are refused (set on password change and Sign out).
+  sessionsValidAfter    DateTime?
+
+  // 3-Day Free Trial Extension
+  trialStartedAt        DateTime?
+  trialEndsAt           DateTime?
+  trialGrantedBy        String?
+  trialReason           String?
+
+  // Stripe Monthly Subscription Integration
+  stripeCustomerId       String?           @unique
+  stripeSubscriptionId   String?           @unique
+  stripePriceId          String?
+  stripeCurrentPeriodEnd DateTime?
+  stripeCancelAtPeriodEnd Boolean          @default(false)
+  stripeInvoices         SubscriptionInvoice[]
+
+  @@index([accessStatus])
+  @@index([subscriptionStatus])
+  @@index([subscriptionExpiresAt])
+  @@index([trialEndsAt])
+  @@index([stripeCustomerId])
+  @@index([stripeSubscriptionId])
+}
+
+model SubscriptionInvoice {
+  id                   String    @id @default(cuid())
+  userId               String
+  user                 User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  stripeInvoiceId      String    @unique
+  stripeSubscriptionId String?
+  stripeCustomerId     String?
+  amountPaidCents      Int       @default(0)
+  amountDueCents       Int       @default(0)
+  currency             String    @default("usd")
+  status               String    // "paid", "open", "uncollectible", "void", "failed"
+  hostedInvoiceUrl     String?
+  invoicePdfUrl        String?
+  periodStart          DateTime?
+  periodEnd            DateTime?
+  paidAt               DateTime?
+  failureReason        String?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@index([userId])
+  @@index([stripeSubscriptionId])
+  @@index([status])
+}
+
+model StripeWebhookEvent {
+  id          String   @id // The Stripe Event ID (evt_...)
+  type        String
+  status      String   @default("PROCESSED") // PROCESSED, FAILED, IGNORED
+  payloadJson String?
+  processedAt DateTime @default(now())
+
+  @@index([type])
+  @@index([processedAt])
+}
+
+model AdminAuditLog {
+  id                 String   @id @default(cuid())
+  actorId            String
+  actorEmail         String?
+  targetUserId       String
+  targetUserEmail    String?
+  action             String
+  previousState      String?
+  newState           String?
+  reason             String?
+  ipAddress          String?
+  userAgent          String?
+  result             String   @default("SUCCESS")
+  errorMessage       String?
+  createdAt          DateTime @default(now())
+
+  @@index([targetUserId])
+  @@index([actorId])
+  @@index([createdAt])
+  @@index([action])
+}
+
+model UserSettings {
+  id                    String   @id @default(cuid())
+  userId                String   @unique
+  user                  User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  locale                String   @default("en-SG")
+  region                String   @default("SG")
+  timezone              String   @default("Asia/Singapore")
+  currency              String   @default("SGD")
+  timeFormat            String   @default("24h")
+  dateFormat            String   @default("DD MMM YYYY")
+  reduceMotion          Boolean  @default(false)
+  neuralAnimationLevel  String   @default("FULL")
+  soundEnabled          Boolean  @default(false)
+  emailNotifications    Boolean  @default(true)
+  approvalNotifications Boolean  @default(true)
+  taskNotifications     Boolean  @default(true)
+  lastWorkspaceId       String?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+}
+
+model Workspace {
+  immigration ImmigrationSettings?
+  id          String          @id @default(cuid())
+  name        String
+  slug        String
+  type        WorkspaceType
+  status      WorkspaceStatus @default(ACTIVE)
+
+  ownerId     String
+  owner       User            @relation("WorkspaceOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+
+  region      String          @default("SG")
+  timezone    String          @default("Asia/Singapore")
+  currency    String          @default("SGD")
+  locale      String          @default("en-SG")
+
+  icon        String?
+  logoUrl     String?
+  description String?
+
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+  archivedAt  DateTime?
+
+  members        WorkspaceMember[]
+  settings       WorkspaceSettings?
+  entitlements   AgentEntitlement[]
+  accessRequests AgentAccessRequest[]
+  deployments    AgentDeployment[]
+  commands             NexusCommand[]
+  boardroomSessions    BoardroomSession[]
+  conversations        Conversation[]
+  connectorConnections ConnectorConnection[]
+  socialBrandProfile   SocialBrandProfile?
+  socialContentDrafts  SocialContentDraft[]
+  paymentReminderDrafts PaymentReminderDraft[]
+  businessSystemsProfile BusinessSystemsProfile?
+  businessSystems        BusinessSystem[]
+  systemChecks           SystemCheck[]
+  finderProducts         FinderProduct[]
+  finderSaved            FinderSaved[]
+  finderSearches         FinderSearch[]
+  finderHandoffs         FinderHandoff[]
+  finderSupplierMessages FinderSupplierMessage[]
+  finderSettings         FinderSettings?
+  reaSettings            ReaSettings?
+  reaListings            ReaListing[]
+  reaLeads               ReaLead[]
+  reaMessages            ReaMessage[]
+  reaVisits              ReaVisit[]
+  reaFollowUps           ReaFollowUp[]
+  reaEvents              ReaEvent[]
+
+  @@index([ownerId])
+  @@index([status])
+  @@index([slug])
+}
+
+model WorkspaceMember {
+  caseAssignments CaseAssignment[]
+  id          String                @id @default(cuid())
+
+  workspaceId String
+  workspace   Workspace             @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  userId      String
+  user        User                  @relation("WorkspaceMemberUser", fields: [userId], references: [id], onDelete: Cascade)
+
+  role        WorkspaceMemberRole
+  status      WorkspaceMemberStatus @default(ACTIVE)
+
+  joinedAt    DateTime              @default(now())
+  createdAt   DateTime              @default(now())
+  updatedAt   DateTime              @updatedAt
+
+  @@unique([workspaceId, userId])
+  @@index([userId])
+  @@index([workspaceId])
+}
+
+model WorkspaceSettings {
+  id                  String    @id @default(cuid())
+
+  workspaceId         String    @unique
+  workspace           Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  locale              String    @default("en-SG")
+  region              String    @default("SG")
+  timezone            String    @default("Asia/Singapore")
+  currency            String    @default("SGD")
+
+  weekStartsOn        Int       @default(1)
+  dateFormat          String    @default("DD MMM YYYY")
+  timeFormat          String    @default("24h")
+  defaultApprovalMode String    @default("STANDARD")
+
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@index([workspaceId])
+}
+
+enum AgentCategory {
+  BUSINESS
+  PERSONAL
+}
+
+enum AgentWorkspaceCompatibility {
+  BUSINESS
+  PERSONAL
+  BOTH
+}
+
+enum AgentDefinitionStatus {
+  ACTIVE
+  COMING_SOON
+  DISABLED
+  RETIRED
+}
+
+enum AgentEntitlementStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+  EXPIRED
+  REVOKED
+}
+
+enum AgentEntitlementSource {
+  CUSTOM_QUOTE
+  PACKAGE
+  ADMIN_GRANT
+  TRIAL
+}
+
+enum AgentAccessRequestStatus {
+  REQUESTED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum AgentDeploymentStatus {
+  DEPLOYED
+  PAUSED
+  RETIRED
+}
+
+model AgentDefinition {
+  id                   String                      @id @default(cuid())
+  key                  String                      @unique
+  name                 String
+  shortDescription     String
+  longDescription      String
+  category             AgentCategory
+  workspaceType        AgentWorkspaceCompatibility
+  status               AgentDefinitionStatus       @default(ACTIVE)
+  version              String                      @default("1.0.0")
+
+  iconKey              String?
+  visualSignature      String?
+  capabilities         String?                     // JSON string of string[]
+  configurationSchema  String?                     // JSON schema string
+  systemInstructions   String?                     // Server-only! Never exposed to client
+
+  createdAt            DateTime                    @default(now())
+  updatedAt            DateTime                    @updatedAt
+
+  entitlements         AgentEntitlement[]
+  accessRequests       AgentAccessRequest[]
+  deployments          AgentDeployment[]
+
+  @@index([status])
+  @@index([category])
+  @@index([workspaceType])
+}
+
+model AgentEntitlement {
+  id                String                 @id @default(cuid())
+
+  workspaceId       String
+  workspace         Workspace              @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  agentDefinitionId String
+  agentDefinition   AgentDefinition        @relation(fields: [agentDefinitionId], references: [id], onDelete: Cascade)
+
+  status            AgentEntitlementStatus @default(PENDING)
+  source            AgentEntitlementSource @default(CUSTOM_QUOTE)
+
+  grantedBy         String?
+  grantedAt         DateTime?
+  startsAt          DateTime?
+  expiresAt         DateTime?
+  notes             String?
+
+  createdAt         DateTime               @default(now())
+  updatedAt         DateTime               @updatedAt
+
+  deployments       AgentDeployment[]
+
+  @@unique([workspaceId, agentDefinitionId])
+  @@index([workspaceId])
+  @@index([agentDefinitionId])
+  @@index([status])
+}
+
+model AgentAccessRequest {
+  id                String                   @id @default(cuid())
+
+  workspaceId       String
+  workspace         Workspace                @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  agentDefinitionId String
+  agentDefinition   AgentDefinition          @relation(fields: [agentDefinitionId], references: [id], onDelete: Cascade)
+
+  requestedById     String
+  requestedBy       User                     @relation("AccessRequestUser", fields: [requestedById], references: [id], onDelete: Cascade)
+
+  status            AgentAccessRequestStatus @default(REQUESTED)
+  message           String?
+
+  reviewedAt        DateTime?
+  reviewedBy        String?
+
+  createdAt         DateTime                 @default(now())
+  updatedAt         DateTime                 @updatedAt
+
+  @@index([workspaceId])
+  @@index([agentDefinitionId])
+  @@index([requestedById])
+  @@index([status])
+}
+
+model AgentDeployment {
+  id                String                @id @default(cuid())
+
+  workspaceId       String
+  workspace         Workspace             @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  agentDefinitionId String
+  agentDefinition   AgentDefinition       @relation(fields: [agentDefinitionId], references: [id], onDelete: Cascade)
+
+  entitlementId     String
+  entitlement       AgentEntitlement      @relation(fields: [entitlementId], references: [id], onDelete: Cascade)
+
+  displayName       String?
+  status            AgentDeploymentStatus @default(DEPLOYED)
+  configuration     String?               // JSON string of deployment configuration
+
+  deployedById      String
+  deployedBy        User                  @relation("DeployedByUser", fields: [deployedById], references: [id], onDelete: Cascade)
+
+  deployedAt        DateTime              @default(now())
+  pausedAt          DateTime?
+  retiredAt         DateTime?
+
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+
+  agentRuns            AgentRun[]
+  messages             Message[]
+  connectorPermissions AgentConnectorPermission[]
+
+  @@unique([workspaceId, agentDefinitionId])
+  @@index([workspaceId])
+  @@index([agentDefinitionId])
+  @@index([status])
+}
+
+enum CommandStatus {
+  RECEIVED
+  ROUTING
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum CommandContextType {
+  GLOBAL
+  WORKSPACE
+}
+
+enum AgentRunStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum MessageRole {
+  USER
+  NEXUS
+  AGENT
+  SYSTEM_INTERNAL
+}
+
+model NexusCommand {
+  id               String             @id @default(cuid())
+  userId           String
+  user             User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspaceId      String?
+  workspace        Workspace?         @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+  conversationId   String?
+  conversation     Conversation?      @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  contextType      CommandContextType @default(WORKSPACE)
+  input            String
+  status           CommandStatus      @default(RECEIVED)
+  intent           String?
+  errorCode        String?
+  errorMessageSafe String?
+  resultSummary    String?
+  resultData       String?            // JSON string for structured result
+  startedAt        DateTime?
+  completedAt      DateTime?
+  failedAt         DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  runs             AgentRun[]
+  routingDecision  RoutingDecision?
+
+  @@index([userId])
+  @@index([workspaceId])
+  @@index([conversationId])
+  @@index([status])
+}
+
+model Conversation {
+  id          String        @id @default(cuid())
+  workspaceId String?
+  workspace   Workspace?    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdById String
+  createdBy   User          @relation(fields: [createdById], references: [id], onDelete: Cascade)
+  title       String?
+  status      String        @default("ACTIVE")
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  messages    Message[]
+  commands    NexusCommand[]
+
+  @@index([workspaceId])
+  @@index([createdById])
+  @@index([status])
+}
+
+model Message {
+  id                String           @id @default(cuid())
+  conversationId    String
+  conversation      Conversation     @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  userId            String?
+  user              User?            @relation(fields: [userId], references: [id], onDelete: SetNull)
+  agentDeploymentId String?
+  agentDeployment   AgentDeployment? @relation(fields: [agentDeploymentId], references: [id], onDelete: SetNull)
+  commandId         String?
+  role              MessageRole
+  content           String
+  structuredData    String?          // JSON string
+  createdAt         DateTime         @default(now())
+
+  @@index([conversationId])
+  @@index([commandId])
+  @@index([role])
+}
+
+model AgentRun {
+  id                String          @id @default(cuid())
+  commandId         String
+  command           NexusCommand    @relation(fields: [commandId], references: [id], onDelete: Cascade)
+  workspaceId       String
+  agentDeploymentId String
+  agentDeployment   AgentDeployment @relation(fields: [agentDeploymentId], references: [id], onDelete: Cascade)
+  status            AgentRunStatus  @default(QUEUED)
+  inputSummary      String
+  outputSummary     String?
+  outputData        String?         // JSON string of AgentResult
+  tokenUsage        Int?
+  model             String?
+  errorCode         String?
+  startedAt         DateTime?
+  completedAt       DateTime?
+  failedAt          DateTime?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  @@index([commandId])
+  @@index([workspaceId])
+  @@index([agentDeploymentId])
+  @@index([status])
+}
+
+model RoutingDecision {
+  id                  String       @id @default(cuid())
+  commandId           String       @unique
+  command             NexusCommand @relation(fields: [commandId], references: [id], onDelete: Cascade)
+  mode                String       // NAVIGATION, SINGLE_AGENT, MULTI_AGENT, NO_ELIGIBLE_AGENT, NEEDS_CLARIFICATION, REQUIRES_CONNECTOR
+  selectedAgents      String       // JSON string of deploymentIds
+  reason              String
+  confidence          String?      // HIGH, MEDIUM, LOW
+  requiresConnector   Boolean      @default(false)
+  requiredConnectors  String?      // JSON string of string[]
+  requiresApproval    Boolean      @default(false)
+  missingCapabilities String?      // JSON string of string[]
+  createdAt           DateTime     @default(now())
+
+  @@index([commandId])
+}
+
+// ============================================================================
+// PHASE 04.1: UNIVERSAL LLM ENGINE, TOOL EXECUTION, AND LOCAL MEMORY
+// ============================================================================
+
+enum LLMProviderType {
+  OPENAI
+  ANTHROPIC
+  OPENROUTER
+  NVIDIA
+  OLLAMA
+  OPENAI_COMPATIBLE
+  GEMINI
+  CUSTOM
+}
+
+enum LLMConnectionStatus {
+  NOT_CONFIGURED
+  TESTING
+  CONNECTED
+  INVALID_KEY
+  UNREACHABLE
+  RATE_LIMITED
+  MISCONFIGURED
+  ERROR
+}
+
+model LLMProviderConnection {
+  id                 String              @id @default(cuid())
+  userId             String?
+  workspaceId        String?
+  name               String
+  providerType       LLMProviderType
+  baseUrl            String?
+  encryptedApiKey    String?             // AES-256-GCM: { ciphertext, iv, tag }
+  customHeaders      String?             // AES-256-GCM encrypted JSON
+  status             LLMConnectionStatus @default(NOT_CONFIGURED)
+  isDefault          Boolean             @default(false)
+  priority           Int                 @default(0)
+  lastTestedAt       DateTime?
+  lastSuccessfulAt   DateTime?
+  lastErrorCode      String?
+  lastErrorMessage   String?
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+
+  models             LLMModelProfile[]
+
+  @@index([workspaceId])
+  @@index([userId])
+  @@index([providerType])
+  @@index([status])
+}
+
+model LLMModelProfile {
+  id                       String                @id @default(cuid())
+  providerConnectionId     String
+  providerConnection       LLMProviderConnection @relation(fields: [providerConnectionId], references: [id], onDelete: Cascade)
+  modelId                  String
+  displayName              String?
+  temperature              Float                 @default(0.2)
+  maxOutputTokens          Int?
+  supportsTools            Boolean               @default(false)
+  supportsStreaming        Boolean               @default(true)
+  supportsStructuredOutput Boolean               @default(false)
+  enabled                  Boolean               @default(true)
+  createdAt                DateTime              @default(now())
+  updatedAt                DateTime              @updatedAt
+
+  @@index([providerConnectionId])
+  @@index([modelId])
+}
+
+enum MemoryScope {
+  USER
+  WORKSPACE
+  AGENT
+  CONVERSATION
+}
+
+enum MemoryType {
+  PREFERENCE
+  FACT
+  DECISION
+  INSTRUCTION
+  SUMMARY
+  BUSINESS_CONTEXT
+  PERSONAL_CONTEXT
+  TASK_CONTEXT
+  AGENT_NOTE
+}
+
+enum MemorySourceType {
+  USER_EXPLICIT
+  CONVERSATION_SUMMARY
+  AGENT_INFERRED
+  SYSTEM
+}
+
+enum MemoryImportance {
+  LOW
+  NORMAL
+  HIGH
+  CRITICAL
+}
+
+model MemoryRecord {
+  id                 String           @id @default(cuid())
+  ownerUserId        String
+  workspaceId        String?
+  agentDeploymentId  String?
+  conversationId     String?
+  scope              MemoryScope
+  type               MemoryType
+  content            String
+  summary            String?
+  importance         MemoryImportance @default(NORMAL)
+  confidence         Float?           @default(1.0)
+  sourceType         MemorySourceType @default(USER_EXPLICIT)
+  sourceId           String?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+  lastAccessedAt     DateTime?
+  expiresAt          DateTime?
+  archivedAt         DateTime?
+
+  @@index([ownerUserId])
+  @@index([workspaceId])
+  @@index([agentDeploymentId])
+  @@index([conversationId])
+  @@index([scope])
+  @@index([type])
+  @@index([createdAt])
+}
+
+model ToolExecution {
+  id                    String    @id @default(cuid())
+  commandId             String?
+  agentRunId            String?
+  workspaceId           String
+  toolKey               String
+  connectorConnectionId String?
+  status                String    // REQUESTED, RUNNING, COMPLETED, FAILED, PERMISSION_DENIED
+  safeInputSummary      String?   // Sanitized JSON summary without secrets
+  safeOutputSummary     String?   // Sanitized JSON summary without secrets
+  executionDurationMs   Int?
+  startedAt             DateTime  @default(now())
+  completedAt           DateTime?
+  errorCode             String?
+  errorMessage          String?
+  actorUserId           String?   // user the call ran for (the requester, or the approver when it ran from an approval)
+  approvedActionId      String?   // PendingAction id when this row is an approval decision or an approved run
+  approvedByUserId      String?   // who approved the PendingAction (decidedByUserId)
+  correlationId         String?   // shared by every row of one command (the NexusCommand id when there is one)
+
+  @@index([workspaceId])
+  @@index([commandId])
+  @@index([agentRunId])
+  @@index([toolKey])
+  @@index([connectorConnectionId])
+  @@index([status])
+  @@index([correlationId])
+}
+
+// ============================================================================
+// PHASE 05: REAL CONNECTOR OS, OAUTH & PLUGIN SDK
+// ============================================================================
+
+enum ConnectorCategory {
+  PRODUCTIVITY
+  COMMUNICATION
+  STORAGE
+  CRM
+  FINANCE
+  COMMERCE
+  DEVELOPMENT
+  MARKETING
+  TRAVEL
+  PUBLIC_DATA
+}
+
+enum ConnectorAuthType {
+  OAUTH2
+  API_KEY
+  BEARER_TOKEN
+  NO_AUTH
+  CUSTOM
+}
+
+enum ConnectorStatus {
+  ACTIVE
+  BETA
+  COMING_SOON
+  DISABLED
+  DEPRECATED
+}
+
+enum ConnectionStatus {
+  CONNECTED
+  EXPIRED
+  REAUTH_REQUIRED
+  DISCONNECTED
+  ERROR
+  RATE_LIMITED
+  PERMISSION_REVOKED
+  CONFIGURATION_REQUIRED
+}
+
+model ConnectorDefinition {
+  id                     String              @id @default(cuid())
+  key                    String              @unique
+  name                   String
+  description            String
+  category               ConnectorCategory
+  authType               ConnectorAuthType
+  status                 ConnectorStatus     @default(ACTIVE)
+  iconKey                String?
+  docsUrl                String?
+  workspaceCompatibility String              @default("ALL") // ALL, BUSINESS_ONLY, PERSONAL_ONLY
+  capabilities           String?             // JSON string array of supported actions/events
+  supportsWebhooks       Boolean             @default(false)
+  supportsPolling        Boolean             @default(false)
+  createdAt              DateTime            @default(now())
+  updatedAt              DateTime            @updatedAt
+
+  connections            ConnectorConnection[]
+
+  @@index([category])
+  @@index([status])
+}
+
+model ConnectorConnection {
+  id                      String                @id @default(cuid())
+  workspaceId             String
+  workspace               Workspace             @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  connectorDefinitionId   String
+  connectorDefinition     ConnectorDefinition   @relation(fields: [connectorDefinitionId], references: [id], onDelete: Cascade)
+  connectedByUserId       String
+  connectedByUser         User                  @relation("ConnectedByUser", fields: [connectedByUserId], references: [id], onDelete: Cascade)
+  displayName             String
+  status                  ConnectionStatus      @default(CONNECTED)
+  accountIdentifier       String?               // e.g. email, username, or organization ID
+  encryptedCredentialData String                // AES-256-GCM encrypted tokens / api keys
+  encryptedRefreshData    String?               // AES-256-GCM encrypted refresh token
+  scopes                  String?               // Space-separated or JSON list of authorized scopes
+  metadata                String?               // Safe non-secret JSON metadata
+  connectedAt             DateTime              @default(now())
+  lastVerifiedAt          DateTime?
+  lastSuccessfulAt        DateTime?
+  lastErrorCode           String?
+  lastErrorMessage        String?
+  expiresAt               DateTime?
+  createdAt               DateTime              @default(now())
+  updatedAt               DateTime              @updatedAt
+
+  permissions             AgentConnectorPermission[]
+  events                  ConnectorEvent[]
+
+  @@index([workspaceId])
+  @@index([connectorDefinitionId])
+  @@index([status])
+}
+
+model AgentConnectorPermission {
+  id                    String              @id @default(cuid())
+  agentDeploymentId     String
+  agentDeployment       AgentDeployment     @relation(fields: [agentDeploymentId], references: [id], onDelete: Cascade)
+  connectorConnectionId String
+  connectorConnection   ConnectorConnection @relation(fields: [connectorConnectionId], references: [id], onDelete: Cascade)
+  allowedToolKeys       String              // JSON array of string tool keys, or "*"
+  status                String              @default("ACTIVE") // ACTIVE, REVOKED, DISABLED
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+
+  @@unique([agentDeploymentId, connectorConnectionId])
+  @@index([agentDeploymentId])
+  @@index([connectorConnectionId])
+}
+
+model ConnectorEvent {
+  id                    String               @id @default(cuid())
+  connectorKey          String
+  connectionId          String?
+  connection            ConnectorConnection? @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  workspaceId           String?
+  eventType             String
+  externalEventId       String?
+  occurredAt            DateTime             @default(now())
+  payloadNormalized     String?              // JSON string
+  createdAt             DateTime             @default(now())
+
+  @@index([workspaceId])
+  @@index([connectorKey])
+  @@index([externalEventId])
+}
+
+// ============================================================================
+// PHASE 05.3: NATIVE SOCIAL MEDIA AGENT & WORKSPACE CONTENT
+// ============================================================================
+
+model SocialBrandProfile {
+  id                  String    @id @default(cuid())
+  workspaceId         String    @unique
+  workspace           Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  brandName           String?
+  platforms           String?   // JSON array string, e.g. ["YOUTUBE", "INSTAGRAM"]
+  contentGoals        String?
+  targetAudience      String?
+  voiceTone           String?
+  preferredLanguage   String    @default("en")
+  avoidPhrases        String?   // JSON array of strings
+  approvedClaims      String?   // JSON array of strings
+  contentPillars      String?   // JSON array of objects
+  callsToAction       String?   // JSON array of objects
+  formattingNotes     String?
+  youtubeChannelName  String?
+  instagramHandle     String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@index([workspaceId])
+}
+
+model SocialContentDraft {
+  id             String    @id @default(cuid())
+  workspaceId    String
+  workspace      Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  platform       String    // "YOUTUBE" | "INSTAGRAM"
+  contentType    String    // "YT_SCRIPT", "YT_PACKAGE", "IG_REEL", "IG_CAPTION", etc.
+  title          String
+  content        String
+  structuredData String?   // JSON string of diagnostics, scores, beat sheet, etc.
+  status         String    @default("DRAFT") // DRAFT, IN_REVIEW, APPROVED, FAILED, PUBLISHED
+  version        Int       @default(1)
+  scheduledFor   DateTime?
+  createdById    String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([workspaceId])
+  @@index([platform])
+  @@index([contentType])
+  @@index([status])
+}
+
+
+
+
+/// A connector action (send, post, reply, delete, pay) waiting for the user's approval.
+/// inputJson is the exact input that runs if approved; nothing else can be substituted.
+model PendingAction {
+  id                String    @id @default(cuid())
+  workspaceId       String
+  requestedByUserId String
+  connectionId      String
+  connectorKey      String
+  toolKey           String
+  toolName          String
+  summary           String
+  inputJson         String
+  status            String    @default("PENDING") // PENDING | APPROVED | REJECTED | EXECUTED | FAILED | EXPIRED
+  commandId         String?
+  agentDeploymentId String?
+  resultJson        String?
+  errorMessage      String?
+  decidedByUserId   String?
+  decidedAt         DateTime?
+  executedAt        DateTime?
+  expiresAt         DateTime
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([workspaceId, status])
+  @@index([createdAt])
+}
+
+/// A daily posting time for one Instagram account (e.g. @nexusaios_ at 08:00, or a trial reel at 10:00).
+model PostingSlot {
+  id          String   @id @default(cuid())
+  workspaceId String
+  account     String   // Instagram username without @
+  time        String   // "HH:mm", workspace time zone (Asia/Singapore)
+  trial       Boolean  @default(false)
+  enabled     Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([workspaceId])
+}
+
+/// One planned reel for a slot on a date. Nothing is posted until the user approves the day.
+model ScheduledPost {
+  id              String   @id @default(cuid())
+  workspaceId     String
+  slotId          String
+  account         String
+  date            String   // "YYYY-MM-DD" in the workspace time zone
+  time            String   // "HH:mm"
+  runAt           DateTime
+  trial           Boolean  @default(false)
+  filePath        String?
+  caption         String?
+  status          String   @default("PLANNED") // PLANNED | NO_VIDEO | APPROVED | PUBLISHING | PUBLISHED | FAILED | SKIPPED | MISSED
+  pendingActionId String?
+  permalink       String?
+  errorMessage    String?
+  cloudSyncedAt   DateTime? // handed to the NEXUS cloud, which posts it; the PC never posts it itself
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([slotId, date])
+  @@index([workspaceId, date])
+  @@index([status, runAt])
+}
+
+/// A video in the Second Brain reels library. NEXUS chooses which account and slot it goes to;
+/// each video is posted at most once per account, series episodes in order.
+model ReelLibraryItem {
+  id           String   @id @default(cuid())
+  workspaceId  String
+  filePath     String   // NEXUS's own copy under Videos/NEXUS Reels/library
+  originalName String   // path as uploaded, e.g. "NEXUS-Series/Day01/NEXUS-Day01-9x16.mp4"
+  sizeBytes    Int
+  title        String
+  caption      String?
+  series       String?
+  episode      Int?
+  onHold       Boolean  @default(false)
+  /// "NEXUS" (Instagram) or "Shiok Gadgets SG" (TikTok only, never Instagram). See lib/nexus/reels/brand-routing.ts.
+  brand        String   @default("NEXUS")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([workspaceId, originalName, sizeBytes])
+  @@index([workspaceId])
+}
+
+/// Per-workspace reel settings: automatic approval and the line every caption carries.
+model ReelSettings {
+  workspaceId      String   @id
+  autoApprove      Boolean  @default(false)
+  autoApproveBy    String?  // user who switched automatic posting on; approvals are recorded as theirs
+  captionFooter    String?  // e.g. "Try NEXUS free for 3 days: link in bio (nexusaios.space)"
+  cloudPosting     Boolean  @default(false) // the NEXUS cloud posts approved reels, so the PC can be off
+  updatedAt        DateTime @updatedAt
+}
+
+/// A library video already uploaded to the NEXUS cloud for cloud posting (uploaded once, used by every account).
+model CloudMedia {
+  filePath  String   @id
+  sha256    String
+  cloudPath String
+  sizeBytes Int
+  createdAt DateTime @default(now())
+}
+
+/// Per-workspace daily "Today" brief settings. Kept apart from ReelSettings because the brief
+/// works with nothing connected, while ReelSettings is only about Instagram reels.
+model BriefSettings {
+  workspaceId    String    @id
+  enabled        Boolean   @default(false)
+  time           String    @default("08:00") // "HH:mm", workspace time zone (Asia/Singapore)
+  sendTelegram   Boolean   @default(false)   // switching this on is the user's approval to send their own brief to their own chat
+  telegramChatId String?   // overrides the Telegram connection's default chat
+  enabledBy      String?   // user who switched the brief on; Telegram sends are recorded as their approval
+  lastRunAt      DateTime?
+  lastRunDate    String?   // "YYYY-MM-DD" of the last scheduled brief, so each day is written once
+  chaserAutoGmail Boolean  @default(false)   // Money Chaser: put Monday reminder DRAFTS in Gmail Drafts automatically (never sends)
+  updatedAt      DateTime  @updatedAt
+}
+
+/// One "Today" brief for a workspace and day. Sections hold only facts NEXUS read; nothing is invented.
+model DailyBrief {
+  id              String   @id @default(cuid())
+  workspaceId     String
+  date            String   // "YYYY-MM-DD" in the workspace time zone
+  sectionsJson    String   // BriefSection[]
+  focus           String?  // 2-3 sentences from the connected AI, written only from the sections
+  text            String   // plain-text version (what Telegram receives)
+  telegramStatus  String?  // SENT | FAILED | null (not sent)
+  telegramError   String?
+  pendingActionId String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([workspaceId, date])
+  @@index([workspaceId, createdAt])
+}
+
+/// The "NEXUS Brain" folder on this PC that is kept in sync with a workspace's Second Brain.
+model BrainFolderSettings {
+  workspaceId String    @id
+  enabled     Boolean   @default(false)
+  folderPath  String?   // absolute path; null = the default %USERPROFILE%\NEXUS Brain
+  enabledBy   String?   // documents are added to the Second Brain as this user
+  lastSyncAt  DateTime?
+  lastError   String?
+  updatedAt   DateTime  @updatedAt
+}
+
+/// A file NEXUS has seen in the watched folder. size + mtime (then the content hash) decide whether it changed,
+/// so a restart never adds the same file again. The user's file itself is never modified.
+model BrainFolderFile {
+  id            String   @id @default(cuid())
+  workspaceId   String
+  relPath       String   // path inside the folder, forward slashes
+  sizeBytes     Int
+  mtimeMs       Float
+  contentHash   String?
+  documentId    String?  // the Second Brain document made from it
+  ownsDocument  Boolean  @default(false) // false when the same content was already in the Second Brain; NEXUS then never deletes it
+  status        String   // SYNCED | FAILED | SKIPPED
+  errorMessage  String?
+  syncedAt      DateTime @default(now())
+
+  @@unique([workspaceId, relPath])
+  @@index([workspaceId])
+}
+
+/// Opt-in anonymous usage steps for this installation (one row, id "device"). consent is null until the
+/// user answers, so nothing is ever sent before a "yes". telemetryId is 32 random bytes (hex) made when
+/// consent is given and made afresh each time it is switched on again; it is the only identifier sent, so
+/// the steps cannot be joined to the device id the license server knows. sentEvents lists the steps already
+/// reported (comma separated, e.g. "installed,tour_step:2") so each one is sent at most once per id.
+model UsageTelemetry {
+  id           String    @id @default("device")
+  consent      Boolean?
+  consentAt    DateTime?
+  telemetryId  String?
+  firstStartAt DateTime  @default(now())
+  sentEvents   String    @default("")
+  updatedAt    DateTime  @updatedAt
+}
+
+/// A flat the user asked NEXUS to watch. The daily brief reports how its value moved (data: nexusaios.space/flat-worth).
+model FlatWatch {
+  id              String    @id @default(cuid())
+  workspaceId     String
+  userId          String
+  query           String    // what the user typed, e.g. "blk 487A choa chu kang ave 5 5 room"
+  label           String    // "5-Room at Choa Chu Kang Ave 5"
+  town            String
+  flatType        String
+  street          String?
+  block           String?
+  lastMedian      Int?
+  lastP25         Int?
+  lastP75         Int?
+  lastSalesN      Int?
+  lastRentMedian  Int?
+  lastLatestMonth String?
+  lastCheckedAt   DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@unique([workspaceId, town, flatType, street, block])
+  @@index([workspaceId])
+}
+
+/// The "sell my flat" journey for an HDB resale (DIY owner). Stages: PREPARE, LIST, OFFER, PAPERWORK, COMPLETE, CLOSED.
+model FlatSale {
+  id                   String    @id @default(cuid())
+  workspaceId          String
+  userId               String
+  query                String
+  label                String
+  town                 String
+  flatType             String
+  street               String?
+  block                String?
+  stage                String    @default("PREPARE")
+  askingLow            Int?
+  askingHigh           Int?
+  askingPrice          Int?
+  intentRegisteredAt   DateTime? // HDB Intent to Sell registered (valid 12 months; OTP only after 7 days)
+  listedAt             DateTime?
+  listedWhere          String?   // HDB_PORTAL | AGENT | OTHER
+  agentName            String?
+  agentRegNo           String?
+  offerAmount          Int?
+  optionFee            Int?
+  otpGrantedAt         DateTime?
+  otpExpiresAt         DateTime? // granted + 21 days
+  otpExercisedAt       DateTime?
+  resaleAppDueAt       DateTime? // exercised + 7 days
+  resaleAppSubmittedAt DateTime?
+  hdbAcceptedAt        DateTime?
+  completionAt         DateTime?
+  completedAt          DateTime?
+  finalPrice           Int?
+  cancelledAt          DateTime?
+  notesJson            String    @default("[]")
+  nudgedKeys           String    @default("") // deadline nudges already sent, e.g. "otp:2,otp:0"
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@index([workspaceId, stage])
+}
+
+/// Shopping list items (FairPrice list). One row per item name per workspace.
+model ShoppingListItem {
+  id            String   @id @default(cuid())
+  workspaceId   String
+  name          String   // as the user said it, e.g. "Meiji fresh milk"
+  nameKey       String   // lower-case, single-spaced, for de-duplication
+  quantity      String?  // free text, e.g. "2 cartons", "1kg"
+  done          Boolean  @default(false)
+  addedByUserId String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([workspaceId, nameKey])
+  @@index([workspaceId, done])
+}
+
+/// Weekly shopping list reminder (Telegram + daily brief), Singapore time.
+model ShoppingListSettings {
+  workspaceId    String   @id
+  reminderDay    Int?     // 0 = Sunday ... 6 = Saturday
+  reminderTime   String?  // "HH:MM", 24-hour
+  lastRemindedOn String?  // YYYY-MM-DD (Singapore) of the last reminder sent
+  updatedAt      DateTime @updatedAt
+}
+
+/// "Chat with NEXUS on Telegram": messages to the user's own bot reach this PC through the
+/// NEXUS cloud inbox; NEXUS answers and asks for approvals with buttons.
+model TelegramChatSettings {
+  workspaceId    String    @id
+  enabled        Boolean   @default(false)
+  userId         String    // who switched it on; Telegram requests run as this user
+  conversationId String?   // one running conversation, so follow-ups keep their context
+  lastPullAt     DateTime?
+  lastError      String?
+  updatedAt      DateTime  @updatedAt
+}
+
+/// The NEXUS phone app paired with this PC. One phone, one workspace; requests run as the user who paired it.
+model AppLinkSettings {
+  workspaceId    String    @id
+  userId         String
+  paired         Boolean   @default(false)
+  phoneLabel     String?
+  conversationId String?   // one running conversation, so follow-ups keep their context
+  favouriteAgents String?  // JSON list of agent keys the paired phone marked as favourites
+  pairedAt       DateTime?
+  updatedAt      DateTime  @updatedAt
+}
+
+/// Trade packs (interior design, and later workshop, property and others): one row per workspace
+/// and pack. Pack contents live in code (lib/nexus/packs); this only keeps the switch. Site Safety
+/// keeps its own SafetyPackSettings table.
+model TradePackSettings {
+  id          String   @id @default(cuid())
+  workspaceId String
+  packKey     String
+  enabled     Boolean  @default(false)
+  enabledBy   String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([workspaceId, packKey])
+}
+
+/// Site Safety pack: whether it is switched on for a workspace, and the site name used on exports.
+model SafetyPackSettings {
+  workspaceId String   @id
+  enabled     Boolean  @default(false)
+  siteName    String?
+  enabledBy   String?
+  updatedAt   DateTime @updatedAt
+}
+
+/// Site Safety pack registers. One row per record; `kind` says which register it belongs to and
+/// `dataJson` holds that register's fields (validated in lib/nexus/safety/types.ts).
+model SafetyRecord {
+  id              String    @id @default(cuid())
+  workspaceId     String
+  kind            String    // RA | TALK | PERMIT | INCIDENT | CERT
+  title           String
+  status          String    @default("OPEN") // per kind, e.g. DRAFT, ACTIVE, CLOSED
+  dueAt           DateTime? // RA review date, permit end, incident report-by date, cert expiry
+  occurredAt      DateTime? // talk date, permit start, incident time
+  dataJson        String
+  remindedStages  String    @default("") // comma-separated reminder stages already sent, e.g. "30,7"
+  createdByUserId String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([workspaceId, kind, createdAt])
+  @@index([workspaceId, dueAt])
+}
+
+/// Weekly chat summary (Site Safety): the owner's choices. No chat content is kept here.
+model ChatReaderSettings {
+  workspaceId        String    @id
+  noticeAcceptedAt   DateTime? // the one-time notice before the first import
+  noticeAcceptedBy   String?
+  photosMode         String    @default("all") // all | near | none
+  retentionDays      Int       @default(90)
+  groupsJson         String    @default("[]") // group names the owner confirmed
+  lastExportReminder String? // the week ("YYYY-MM-DD" Monday) of the last Sunday "export your chats" reminder
+  lastHeadlineWeek   String? // the week whose Telegram headline went out last
+  updatedAt          DateTime  @updatedAt
+}
+
+/// One chosen export file and how its reading went. Counts only, never message text.
+model ChatImport {
+  id                 String    @id @default(cuid())
+  workspaceId        String
+  groupName          String
+  weekStart          String // Monday "YYYY-MM-DD", Singapore time
+  fileKind           String // zip | txt
+  status             String    @default("UPLOADING") // UPLOADING | READY | PROCESSING | DONE | STOPPED | FAILED | DISCARDED
+  bytesExpected      Int
+  bytesReceived      Int       @default(0)
+  layout             String?
+  dateOrderAssumed   Boolean   @default(false)
+  messagesRead       Int       @default(0)
+  linesNotUnderstood Int       @default(0)
+  messagesInWeek     Int       @default(0)
+  photosTotal        Int       @default(0)
+  photosInWeek       Int       @default(0)
+  photosToRead       Int       @default(0)
+  chunksTotal        Int       @default(0)
+  chunksDone         Int       @default(0)
+  photosDone         Int       @default(0)
+  itemsFound         Int       @default(0)
+  itemsDropped       Int       @default(0)
+  stopRequested      Boolean   @default(false)
+  error              String?
+  createdByUserId    String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+  finishedAt         DateTime?
+
+  @@index([workspaceId, createdAt])
+}
+
+/// Safety items found in work chats. Kept on this PC until expiresAt (retention days after the
+/// issue was last seen), then deleted. Names are first names only; photos are never kept.
+model ChatSafetyItem {
+  id            String    @id @default(cuid())
+  workspaceId   String
+  importId      String?
+  groupName     String
+  weekStart     String // the week it was first raised
+  lastSeenWeek  String // the latest week it came up again (carry-over)
+  type          String // hazard | near_miss | defect | instruction | follow_up | other
+  what          String
+  place         String?
+  whenText      String?
+  raisedBy      String? // a first name, shown on this PC only
+  status        String    @default("open") // open | closed | unclear
+  evidenceAt    DateTime
+  photoRef      String? // the photo's file name in the export; the photo itself is deleted
+  photoNote     String? // short description of the photo, no faces or identities
+  reminder      String? // what the owner should do, when the AI suggested a reminder
+  reminderDone  Boolean   @default(false)
+  matchKey      String // normalised words used to spot the same issue in a later week
+  closedAt      DateTime?
+  closedBy      String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  expiresAt     DateTime
+
+  @@index([workspaceId, weekStart])
+  @@index([workspaceId, status])
+  @@index([expiresAt])
+}
+
+/// Invoices with PayNow QR: the user's own PayNow details and invoice numbering, per workspace.
+model InvoiceSettings {
+  workspaceId  String   @id
+  businessName String
+  proxyType    String   // MOBILE | UEN
+  proxyValue   String   // "+6591234567" or the UEN
+  address      String?
+  prefix       String   @default("INV-")
+  nextNumber   Int      @default(1)
+  updatedAt    DateTime @updatedAt
+}
+
+/// One invoice. Money goes straight to the user's PayNow; NEXUS only makes the QR and reminds.
+model Invoice {
+  id              String    @id @default(cuid())
+  workspaceId     String
+  number          String    // e.g. INV-0001
+  customerName    String
+  customerContact String?   // email or phone, free text
+  itemsJson       String    // [{ description, quantity, unitPrice }]
+  total           Float     // SGD
+  issuedOn        String    // YYYY-MM-DD (Singapore)
+  dueOn           String    // YYYY-MM-DD (Singapore)
+  status          String    @default("UNPAID") // UNPAID | PAID | CANCELLED
+  paidOn          String?
+  notes           String?
+  remindedStages  String    @default("")
+  createdByUserId String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@unique([workspaceId, number])
+  @@index([workspaceId, status, dueOn])
+}
+
+/// Money Chaser: one payment reminder DRAFT per customer per week. NEXUS never sends it; the
+/// user copies it or sends the Gmail draft themselves. Also the record the weekly report counts.
+model PaymentReminderDraft {
+  id             String   @id @default(cuid())
+  workspaceId    String
+  workspace      Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  weekStart      String   // Monday "YYYY-MM-DD" (Singapore)
+  customerKey    String   // customer name, trimmed and lower case
+  customerName   String
+  email          String?  // from the invoice contact, when it is an email address
+  invoiceNumbers String   // "INV-0003,INV-0005"
+  amount         Float    // SGD overdue when the draft was made
+  daysOverdue    Int
+  subject        String
+  body           String
+  gmailStatus    String   @default("NOT_TRIED") // NOT_TRIED | SAVING | SAVED | FAILED | NO_EMAIL | PICK_EMAIL | NOT_CONNECTED
+  gmailDraftId   String?
+  gmailTextHash  String?  // hash of the recipient and text saved in Gmail, to spot an out-of-date Gmail draft
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([workspaceId, weekStart, customerKey])
+  @@index([workspaceId, createdAt])
+}
+
+// NEXUS Boardroom: one business decision, debated by role lenses (Cash, Customer, Marketing,
+// Operations, Risk, Time, Strategy) on the user's own AI. It only advises: nothing is sent, posted,
+// paid or changed. Scores are opinion, not fact.
+model BoardroomSession {
+  id              String    @id @default(cuid())
+  workspaceId     String
+  workspace       Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdByUserId String
+  decision        String    // the one decision the user typed
+  briefJson       String    // the Chair's facts: options, numbers, deadline, worst loss, success, unknowns
+  numbersJson     String    // the NEXUS numbers used, with where each came from ("unknown" when missing)
+  mode            String    @default("QUICK") // QUICK (4 lenses) | FULL (7 lenses)
+  lenses          String    // "cash,customer,risk,strategy"
+  topics          String    @default("") // "legal,tax": shown as "talk to a qualified professional"
+  status          String    @default("RUNNING") // RUNNING | DONE | FAILED
+  roundsJson      String    @default("[]")
+  verdictJson     String?
+  aiCalls         Int       @default(0)
+  errorMessage    String?
+  reviewOn        String?   // YYYY-MM-DD (Singapore): the 7-day test review date
+  outcome         String?   // KEEP | CHANGE | STOP
+  outcomeNote     String?   // what actually happened, in the user's words
+  outcomeAt       DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([workspaceId, createdAt])
+  @@index([workspaceId, reviewOn])
+}
+
+/// Business Systems: the 4 setup answers and how the 8 systems were first written. One row per workspace.
+model BusinessSystemsProfile {
+  workspaceId String    @id
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  answersJson String    @default("{}") // { trade, sells, team, channels[], timeSinks[] }
+  draftedAt   DateTime?
+  draftedBy   String?
+  draftSource String    @default("DEFAULT") // AI | DEFAULT (the standard version: no AI, or the AI failed)
+  briefOn     Boolean   @default(true) // "Put this checklist in my Monday brief"
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+}
+
+/// One of the 8 systems for a workspace. Text only: the numbers and "Try it" targets live in code.
+model BusinessSystem {
+  id           String    @id @default(cuid())
+  workspaceId  String
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  systemKey    String    // marketing | sales | product | operations | finance | hr | it | legal
+  purpose      String
+  inputsJson   String    // [{ from: systemKey, text }]
+  outputsJson  String    // [{ to: systemKey, text }]
+  ownerRole    String
+  routineJson  String    // [{ id, text }], 0 to 6 items; ids stay the same when the text is edited
+  draftJson    String    // NEXUS's own version (AI or standard), for "Go back to NEXUS's draft"
+  editedByUser Boolean   @default(false)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@unique([workspaceId, systemKey])
+}
+
+/// A tick on a checklist item. period = that week's Monday "YYYY-MM-DD" (Singapore) for the weekly
+/// checklist, or "ONCE" for the PDPA starter list. Unticking deletes the row.
+model SystemCheck {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  systemKey   String
+  itemId      String
+  period      String
+  doneBy      String?
+  doneAt      DateTime  @default(now())
+
+  @@unique([workspaceId, systemKey, itemId, period])
+  @@index([workspaceId, period])
+}
+
+/// Winning Product Finder (owner-only test feature, 1 Dec 2026). One researched product.
+/// Prices, supplier costs and links only ever come from a source (the researcher's seed file or a
+/// robots-allowed public page), never from the AI. status PENDING = research pending: no numbers.
+model FinderProduct {
+  id               String                  @id @default(cuid())
+  workspaceId      String
+  workspace        Workspace               @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  slug             String
+  origin           String // SEED | AI
+  status           String // READY | PENDING
+  name             String
+  niche            String
+  score            Int? // 0 to 100, worked out in code from the 11 factor scores
+  verdict          String? // GO | TEST | HOLD | SKIP
+  saturation       String? // low | medium | high
+  priceLow         Float? // SGD, from a source only
+  priceHigh        Float?
+  dataJson         String                  @default("{}") // factors, prices, suppliers, margin, angles, hooks, risks
+  checkedAt        DateTime?
+  searchId         String?
+  createdBy        String?
+  createdAt        DateTime                @default(now())
+  updatedAt        DateTime                @updatedAt
+  saved            FinderSaved[]
+  handoffs         FinderHandoff[]
+  supplierMessages FinderSupplierMessage[]
+
+  @@unique([workspaceId, slug])
+  @@index([workspaceId, score])
+}
+
+/// A product someone saved. One row per person per product.
+model FinderSaved {
+  id          String        @id @default(cuid())
+  workspaceId String
+  workspace   Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  productId   String
+  product     FinderProduct @relation(fields: [productId], references: [id], onDelete: Cascade)
+  userId      String
+  createdAt   DateTime      @default(now())
+
+  @@unique([productId, userId])
+  @@index([workspaceId, userId])
+}
+
+/// One press of "Find products": what was asked and what came back.
+model FinderSearch {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  userId      String
+  filtersJson String    @default("{}")
+  outcome     String // FOUND | NO_AI | AI_FAILED
+  found       Int       @default(0)
+  createdAt   DateTime  @default(now())
+
+  @@index([workspaceId, createdAt])
+}
+
+/// "Send to Business Systems": what one product sent to one part (marketing, operations or finance).
+model FinderHandoff {
+  id          String        @id @default(cuid())
+  workspaceId String
+  workspace   Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  productId   String
+  product     FinderProduct @relation(fields: [productId], references: [id], onDelete: Cascade)
+  systemKey   String // marketing | operations | finance
+  title       String
+  itemsJson   String // [{ label, text, source }]
+  createdBy   String
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@unique([productId, systemKey])
+  @@index([workspaceId, systemKey])
+}
+
+/// A supplier message NEXUS drafted. It is only sent as an approved Gmail action (PendingAction).
+model FinderSupplierMessage {
+  id              String        @id @default(cuid())
+  workspaceId     String
+  workspace       Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  productId       String
+  product         FinderProduct @relation(fields: [productId], references: [id], onDelete: Cascade)
+  toEmail         String?
+  subject         String
+  body            String
+  status          String // DRAFT | WAITING_APPROVAL | SENT | FAILED | BLOCKED
+  /** ENQUIRY (questions only; may auto-send within the daily cap) or ORDER (always waits for Approve). */
+  kind            String        @default("ENQUIRY")
+  quantity        Int?
+  unitPriceSgd    Float?
+  amountSgd       Float?
+  /** AUTO (the Owner's auto-send setting) or APPROVAL (he pressed Approve). */
+  sentBy          String?
+  sentAt          DateTime?
+  errorMessage    String?
+  pendingActionId String?
+  createdBy       String
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([workspaceId, productId])
+  @@index([workspaceId, sentAt])
+}
+
+/// Product Finder automation for one workspace (Owner only). The daily run finds, scores, picks,
+/// exports the Shopee file, writes Ravi's brief and sends to Business Systems. Supplier ENQUIRIES
+/// may auto-send (max 10 a day); orders and payments never do. Publishing is always the Owner's.
+model FinderSettings {
+  workspaceId       String    @id
+  workspace         Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  ownerUserId       String
+  autoSendEnquiries Boolean   @default(true)
+  scheduleOn        Boolean   @default(true)
+  scheduleHour      Int       @default(9) // Singapore time, 0 to 23
+  picksPerRun       Int       @default(3)
+  /** Kill switch: set when the Owner pressed "Stop all automatic actions". */
+  stoppedAt         DateTime?
+  lastRunOn         String? // YYYY-MM-DD (Singapore)
+  lastRunSummary    String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+}
+
+/// A switch for a test feature on this NEXUS. mode OWNER = only the NEXUS Owner sees it; OFF = nobody.
+model FeatureSwitch {
+  key       String   @id
+  mode      String
+  updatedBy String?
+  updatedAt DateTime @updatedAt
+}
+
+/// Reel auto-import (Owner only): one row per source video NEXUS looked at in the nexus-reels folder.
+/// A file is looked at once per path + size + modified time; FAILED rows are tried again next scan.
+model ReelAutoImport {
+  id            String   @id @default(cuid())
+  workspaceId   String
+  sourcePath    String
+  sizeBytes     Int
+  mtimeMs       Float
+  sha256        String?
+  status        String // IMPORTED | DUPLICATE | TOO_LARGE | FAILED
+  reason        String?
+  title         String?
+  libraryItemId String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([workspaceId, sourcePath, sizeBytes, mtimeMs])
+  @@index([workspaceId, createdAt])
+  @@index([workspaceId, sha256])
+}
+
+/// Reel auto-import switch for one workspace. No row = on (for the Owner's reels workspace only).
+model ReelAutoImportSettings {
+  workspaceId     String    @id
+  enabled         Boolean   @default(true)
+  updatedBy       String?
+  lastScanAt      DateTime?
+  lastScanSummary String?
+  /// Daily clean-up of posted reels (10+ days after the last post). OFF until the Owner switches it on.
+  cleanupEnabled     Boolean   @default(false)
+  lastCleanupOn      String? // YYYY-MM-DD (Singapore)
+  lastCleanupSummary String?
+  updatedAt       DateTime  @updatedAt
+}
+
+/// One clean-up action: a posted reel whose video copies were deleted, or the daily render-temp sweep.
+model ReelCleanup {
+  id            String   @id @default(cuid())
+  workspaceId   String
+  libraryItemId String?
+  videoName     String
+  postedOn      String?
+  status        String // CLEANED | FAILED | SKIPPED
+  bytesFreed    Float    @default(0)
+  freeGbAfter   Float?
+  output        String? // the script output (its list of deleted files), cut to 20000 characters
+  createdAt     DateTime @default(now())
+
+  @@index([workspaceId, createdAt])
+}
+
+/// Real Estate Automator (Property Agent Pack). Scoring rules, the user's own commission rate,
+/// the agent profile the WhatsApp agent writes from, and extra agent names. One row per workspace.
+model ReaSettings {
+  workspaceId     String    @id
+  workspace       Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  scoringJson     String    @default("{}") // { budget, readiness, payment, hot, warm }: example rules the user can change
+  commissionRate  Float? // percent, typed by the user. Null = no estimate is shown anywhere
+  profileJson     String    @default("{}") // { agentName, agency, areas, tone }
+  extraAgentsJson String    @default("[]") // names of agents without a NEXUS login
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+}
+
+/// A property the agent is marketing. Prices only ever come from the user (or the DEMO set).
+model ReaListing {
+  id           String    @id @default(cuid())
+  workspaceId  String
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  title        String
+  propertyType String // HDB | CONDO | LANDED | EC
+  area         String
+  priceSgd     Int
+  bedrooms     Int?
+  sizeSqft     Int?
+  notes        String    @default("")
+  source       String    @default("MANUAL") // MANUAL | BRAIN | DEMO
+  isDemo       Boolean   @default(false)
+  active       Boolean   @default(true)
+  createdBy    String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([workspaceId, active])
+}
+
+/// A buyer lead. phone is kept in +65XXXXXXXX form and email in lower case for the duplicate check.
+model ReaLead {
+  id                String    @id @default(cuid())
+  workspaceId       String
+  workspace         Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name              String
+  phone             String?
+  email             String?
+  sourcesJson       String    @default("[]") // FACEBOOK | WEBSITE | WHATSAPP | GMAIL
+  sourceNote        String    @default("")
+  language          String    @default("EN") // EN | ZH | MS | TA
+  budgetSgd         Int?
+  location          String?
+  propertyType      String? // HDB | CONDO | LANDED | EC
+  timeline          String? // NOW | M3 | M6 | M12 | LATER
+  purpose           String? // OWN_STAY | INVESTMENT
+  paymentJson       String    @default("[]") // CASH | CPF | LOAN
+  consent           String    @default("NOT_RECORDED") // YES | NO | NOT_RECORDED
+  consentConfirmedBy String?
+  optedOut          Boolean   @default(false)
+  doNotContact      Boolean   @default(false)
+  needsAnswer       Boolean   @default(false) // the buyer asked something only the agent may answer
+  score             Int?
+  band              String? // HOT | WARM | COLD
+  breakdownJson     String    @default("{}")
+  status            String    @default("NEW") // NEW | QUALIFYING | QUALIFIED | VISIT_BOOKED | CLOSED | LOST
+  assignedTo        String?
+  followUpStartedOn String? // YYYY-MM-DD (Singapore): the day of the first approved message
+  followUpPaused    Boolean   @default(false)
+  isDemo            Boolean   @default(false)
+  createdBy         String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  messages  ReaMessage[]
+  visits    ReaVisit[]
+  followUps ReaFollowUp[]
+  events    ReaEvent[]
+
+  @@index([workspaceId, createdAt])
+  @@index([workspaceId, phone])
+  @@index([workspaceId, email])
+}
+
+/// One WhatsApp message in a lead's chat (demo mode: NEXUS never sends it). OUT messages wait as
+/// PENDING until a person approves, edits or rejects them. IN is what the buyer said.
+model ReaMessage {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  leadId      String
+  lead        ReaLead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  direction   String // OUT | IN
+  kind        String // QUESTION | REPLY | VISIT_CONFIRM | VISIT_REMINDER | VISIT_FEEDBACK | FOLLOW_UP | BUYER
+  questionKey String?
+  text        String
+  textEn      String? // the English version when the lead's language is not English
+  status      String // PENDING | APPROVED | REJECTED | RECEIVED
+  simulated   Boolean   @default(false) // an AI-invented buyer reply
+  draftSource String    @default("TEMPLATE") // AI | TEMPLATE | USER
+  decidedBy   String?
+  decidedAt   DateTime?
+  visitId     String?
+  followUpId  String?
+  createdBy   String?
+  createdAt   DateTime  @default(now())
+
+  @@index([workspaceId, status])
+  @@index([leadId, createdAt])
+}
+
+/// A site visit, kept in NEXUS only (not synced to any calendar). startsAt is a UTC instant; pages show SGT.
+model ReaVisit {
+  id           String    @id @default(cuid())
+  workspaceId  String
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  leadId       String
+  lead         ReaLead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  listingId    String?
+  propertyText String
+  startsAt     DateTime
+  agentUserId  String?
+  agentName    String
+  status       String    @default("BOOKED") // BOOKED | DONE | CANCELLED
+  isDemo       Boolean   @default(false)
+  createdBy    String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([workspaceId, startsAt])
+}
+
+/// One step of a lead's follow-up schedule (day 0, 1, 3, 7, 14 after the first approved message).
+model ReaFollowUp {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  leadId      String
+  lead        ReaLead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  dayOffset   Int
+  dueOn       String // YYYY-MM-DD (Singapore)
+  status      String    @default("DUE") // DUE | DRAFTED | DONE | SKIPPED
+  messageId   String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([leadId, dayOffset])
+  @@index([workspaceId, dueOn])
+}
+
+/// A lead's timeline: what happened and which Business Systems parts it updated.
+model ReaEvent {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  leadId      String
+  lead        ReaLead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  step        String // LEAD_ADDED | QUALIFIED | SCORED | MATCHED | VISIT_BOOKED | FOLLOW_UP_STARTED | ...
+  text        String
+  systemsJson String    @default("[]") // system keys this step updated
+  createdAt   DateTime  @default(now())
+
+  @@index([leadId, createdAt])
+}
+
+/// Opt-in separate from product profiles. Disabled is the default.
+model ImmigrationSettings {
+  workspaceId String @id
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  enabled Boolean @default(false)
+  updatedBy String
+  updatedAt DateTime @updatedAt
+  cases ImmigrationCase[]
+  changes ImmigrationSettingsEvent[]
+}
+model ImmigrationSettingsEvent {
+  id String @id @default(cuid())
+  workspaceId String
+  settings ImmigrationSettings @relation(fields:[workspaceId],references:[workspaceId],onDelete:Cascade)
+  actorId String
+  enabled Boolean
+  createdAt DateTime @default(now())
+}
+model ImmigrationCase {
+  id String @id @default(cuid())
+  workspaceId String
+  settings ImmigrationSettings @relation(fields:[workspaceId],references:[workspaceId],onDelete:Cascade)
+  reference String
+  applicant String
+  channel String
+  contact String
+  route String @default("EP")
+  ownerId String
+  revision Int @default(1)
+  checklistVersion Int @default(1)
+  confirmedAt DateTime?
+  confirmedBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  assignments CaseAssignment[]
+  items ChecklistItem[]
+  findings CaseFinding[]
+  grants CaseUploadGrant[]
+  reminders CaseReminder[]
+  exports CaseExport[]
+  events CaseEvent[]
+  @@unique([workspaceId,id])
+  @@unique([workspaceId,reference])
+}
+model CaseAssignment {
+  workspaceId String
+  caseId String
+  record ImmigrationCase @relation(fields:[workspaceId,caseId],references:[workspaceId,id],onDelete:Cascade)
+  userId String
+  member WorkspaceMember @relation(fields:[workspaceId,userId],references:[workspaceId,userId],onDelete:Cascade)
+  role String
+  @@id([workspaceId,caseId,userId])
+}
+model ChecklistItem {
+  id String @id @default(cuid())
+  workspaceId String
+  caseId String
+  record ImmigrationCase @relation(fields:[workspaceId,caseId],references:[workspaceId,id],onDelete:Cascade)
+  checklistVersion Int
+  position Int
+  label String
+  required Boolean
+  applicable Boolean
+  category String
+  source String
+  checkedAt String
+  currentId String?
+  documents CaseDocument[]
+  uploads CaseUpload[]
+  @@unique([workspaceId,caseId,id])
+  @@unique([caseId,checklistVersion,position])
+}
+model CaseUpload {
+  id String @id @default(cuid())
+  workspaceId String
+  caseId String
+  itemId String
+  item ChecklistItem @relation(fields:[workspaceId,caseId,itemId],references:[workspaceId,caseId,id],onDelete:Cascade)
+  operation String
+  digest String
+  status String
+  provider String
+  leaseUntil DateTime
+  createdAt DateTime @default(now())
+  aliases CaseUploadOperation[]
+  @@unique([caseId,operation])
+  @@unique([itemId,digest])
+}
+// All successful idempotency keys, including retries with identical content.
+model CaseUploadOperation {
+  caseId String
+  operation String
+  originalOperation String
+  upload CaseUpload @relation(fields:[caseId,originalOperation],references:[caseId,operation],onDelete:Cascade)
+  @@id([caseId,operation])
+}
+
+model CaseDocument {
+  id String @id
+  workspaceId String
+  caseId String
+  itemId String
+  item ChecklistItem @relation(fields:[workspaceId,caseId,itemId],references:[workspaceId,caseId,id],onDelete:Cascade)
+  version Int
+  mime String
+  digest String
+  storage String
+  providerId String
+  scan String
+  pages Json
+  facts Json
+  verifiedAt DateTime?
+  verifiedBy String?
+  createdAt DateTime @default(now())
+  @@unique([itemId,version])
+  @@unique([itemId,digest])
+  @@index([workspaceId,caseId])
+}
+model CaseFinding {
+  id String @id @default(cuid())
+  workspaceId String
+  caseId String
+  record ImmigrationCase @relation(fields:[workspaceId,caseId],references:[workspaceId,id],onDelete:Cascade)
+  key String
+  kind String
+  message String
+  sources Json
+  reason String?
+  resolvedAt DateTime?
+  resolvedBy String?
+  @@unique([caseId,key])
+}
+model CaseUploadGrant {
+  id String @id @default(cuid())
+  workspaceId String
+  caseId String
+  record ImmigrationCase @relation(fields:[workspaceId,caseId],references:[workspaceId,id],onDelete:Cascade)
+  verifier String @unique
+  sessionHash String? @unique
+  issuedBy String
+  checklistVersion Int
+  itemIds Json
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+  reminders CaseReminder[]
+  @@unique([workspaceId,caseId,id])
+}
+model CaseReminder {
+  id String @id @default(cuid())
+  workspaceId String
+  caseId String
+  record ImmigrationCase @relation(fields:[workspaceId,caseId],references:[workspaceId,id],onDelete:Cascade)
+  grantId String
+  grant CaseUploadGrant @relation(fields:[workspaceId,caseId,grantId],references:[workspaceId,caseId,id],onDelete:Cascade)
+  revision Int
+  text String
+  recipient String
+  sealedLink String?
+  deliveryBinding String?
+  itemIds Json
+  status String
+  channel String
+  approvedBy String?
+  leaseUntil DateTime?
+  nextAttempt DateTime @default(now())
+  providerId String? @unique
+  error String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  attempts CaseAttempt[]
+  receipts CaseDeliveryEvent[]
+  @@index([workspaceId,caseId])
+  @@index([status,nextAttempt])
+}
+model CaseAttempt {
+  id String @id @default(cuid())
+  reminderId String
+  reminder CaseReminder @relation(fields:[reminderId],references:[id],onDelete:Cascade)
+  status String
+  createdAt DateTime @default(now())
+}
+model CaseDeliveryEvent {
+  key String @id
+  reminderId String
+  reminder CaseReminder @relation(fields:[reminderId],references:[id],onDelete:Cascade)
+  status String
+  createdAt DateTime @default(now())
+}
+model CaseExport {
+  id String @id @default(cuid())
+  workspaceId String
+  caseId String
+  record ImmigrationCase @relation(fields:[workspaceId,caseId],references:[workspaceId,id],onDelete:Cascade)
+  revision Int
+  actorId String
+  manifest Json
+  createdAt DateTime @default(now())
+  @@index([workspaceId,caseId,revision])
+}
+model CaseEvent {
+  id String @id @default(cuid())
+  workspaceId String
+  caseId String
+  record ImmigrationCase @relation(fields:[workspaceId,caseId],references:[workspaceId,id],onDelete:Cascade)
+  actorId String
+  message String
+  createdAt DateTime @default(now())
+  @@index([workspaceId,caseId,createdAt])
+}

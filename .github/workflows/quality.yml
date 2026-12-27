@@ -1,0 +1,114 @@
+name: Nexus checks
+on:
+  pull_request:
+  push:
+    branches: [main, desktop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NEXT_TELEMETRY_DISABLED: "1"
+  ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+  NEXUS_REEL_SCHEDULER: "off"
+  NEXUS_BRIEF_SCHEDULER: "off"
+  NEXUS_BRAIN_FOLDER: "off"
+  NEXUS_TELEGRAM_CHAT: "off"
+  NEXUS_PRODUCT_FINDER_SCHEDULER: "off"
+
+jobs:
+  profile:
+    name: ${{ matrix.profile }} on Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: core
+            node: 22
+          - profile: legacy
+            node: 24
+          - profile: property
+            node: 24
+          - profile: site-safety
+            node: 24
+          - profile: commerce
+            node: 24
+    env:
+      NEXT_PUBLIC_NEXUS_PRODUCT_PROFILE: ${{ matrix.profile }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm ci --prefix desktop
+      - run: npm run db:generate
+      - if: matrix.profile == 'core'
+        run: |
+          node --import tsx scripts/verify-product-profile.mjs
+          npm run test:bootstrap
+          npm run test:workspaces
+          npm run test:security
+          npm run test:approvals
+          npm run test:oauth
+          npm run test:oauth-desktop
+          npm run test:connector-security
+          npm run test:stripe-events
+          npm run test:runtime-repair
+      - if: matrix.profile == 'legacy'
+        run: |
+          npm run test:trust
+          npm run test:real-estate
+      - if: matrix.profile == 'property'
+        run: npm run test:real-estate
+      - if: matrix.profile == 'site-safety'
+        run: npm run test:site-safety
+      - if: matrix.profile == 'commerce'
+        run: npm run test:product-finder
+
+  pilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      NEXT_PUBLIC_NEXUS_PRODUCT_PROFILE: core
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm ci --prefix desktop
+      - run: npm run db:generate
+      - run: node scripts/verify-distribution.mjs
+      - run: node scripts/package-clean-source.mjs
+      - name: Build and exercise the production server, staff and signed-out applicant
+        run: npm run test:pilot
+      - name: Hosted identity with a disposable emulator
+        run: npm exec -- firebase emulators:exec --only auth --project demo-nexus-auth "npm run test:auth"
+
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm ci --prefix desktop
+      - run: npm run db:generate
+      - run: npm run typecheck
+      - if: ${{ !cancelled() }}
+        run: npm run lint

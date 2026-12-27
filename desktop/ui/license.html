@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'">
+  <title>NEXUS AI OS license</title>
+  <link rel="stylesheet" href="ui.css">
+  <link rel="stylesheet" href="license.css">
+</head>
+<body>
+  <div class="wrap">
+    <div class="brand">
+      <svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg"><rect width="40" height="40" rx="9" fill="#102940"/><g transform="translate(4 4)" fill="none" stroke="#79e0c9" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 23V9l18 14V9M7 9l9 7 9-7M7 23l9-7 9 7"/><circle cx="16" cy="16" r="2" fill="#79e0c9"/></g></svg>
+      <div>
+        <h1 id="title">NEXUS AI OS</h1>
+        <p id="subtitle">Checking your license…</p>
+      </div>
+    </div>
+
+    <section id="buy-section" class="card" hidden>
+      <div class="price"><span class="amount">S$29</span><span class="per">/ month</span></div>
+      <ul class="perks">
+        <li>All agents, connectors and travel tools</li>
+        <li>Use on 2 computers</li>
+        <li>Cancel any time from the billing portal</li>
+      </ul>
+      <button id="buy" type="button">Buy NEXUS, S$29 / month</button>
+      <p class="hint">Opens secure Stripe checkout in your browser. Your key appears on the page after payment.</p>
+    </section>
+
+    <section class="card">
+      <form id="activate-form" autocomplete="off">
+        <label>License key
+          <input id="key" placeholder="NEXUS-XXXX-XXXX-XXXX-XXXX" maxlength="64" spellcheck="false">
+        </label>
+        <button id="activate" type="submit">Activate</button>
+        <p class="error" id="error"></p>
+        <p class="success" id="success"></p>
+      </form>
+    </section>
+
+    <section id="manage-section" class="card" hidden>
+      <p class="note" id="license-line"></p>
+      <div class="row">
+        <button id="portal" type="button" class="secondary">Manage billing</button>
+        <button id="deactivate" type="button" class="secondary">Deactivate this device</button>
+      </div>
+    </section>
+
+    <p class="note">Need help? Email skaiorg24@gmail.com</p>
+  </div>
+  <script src="license.js"></script>
+</body>
+</html>
