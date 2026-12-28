@@ -1,6 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
 const dbPath = path.resolve(process.cwd(), "prisma/nexus.db");
 console.log("Applying subscription migration to:", dbPath);

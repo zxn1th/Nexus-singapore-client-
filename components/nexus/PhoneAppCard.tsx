@@ -1,5 +1,8 @@
 "use client";
 
+import { startPageRequest } from "@/components/nexus/start-page-request";
+
+import { errorMessage } from "@/lib/error-message";
 import { useCallback, useEffect, useState } from "react";
 import { Smartphone } from "lucide-react";
 import { useNexusToast } from "@/components/nexus/ui";
@@ -34,17 +37,20 @@ export default function PhoneAppCard({ workspaceId }: { workspaceId: string }) {
   const [busy, setBusy] = useState(false);
   const url = `/api/workspaces/${workspaceId}/app-link`;
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     try {
-      const res = await fetch(url);
-      if (res.ok) setStatus((await res.json()) as LinkStatus);
+      const res = await fetch(url, { signal });
+      if (res.ok) {
+        const data: LinkStatus = await res.json();
+        if (!signal?.aborted) setStatus(data);
+      }
     } catch {
       // The card keeps what it showed; the next check tries again.
     }
   }, [url]);
 
   useEffect(() => {
-    void load();
+    return startPageRequest(signal => void load(signal));
   }, [load]);
 
   // While a code is showing or a phone is waiting, keep checking so the next step appears by itself.
@@ -62,8 +68,8 @@ export default function PhoneAppCard({ workspaceId }: { workspaceId: string }) {
       const data = (await res.json().catch(() => ({}))) as LinkStatus & { code?: string; error?: string };
       if (!res.ok) throw new Error(data.error || "NEXUS couldn't do that.");
       return data;
-    } catch (err: any) {
-      addToast({ type: "error", title: "Not done", description: err.message });
+    } catch (err) {
+      addToast({ type: "error", title: "Not done", description: errorMessage(err) });
       return null;
     } finally {
       setBusy(false);

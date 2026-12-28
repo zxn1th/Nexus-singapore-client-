@@ -1,17 +1,12 @@
 import crypto from "node:crypto";
-import {
-  UniversalActionRequest,
-  UniversalActionResult,
-  GatewayIntegration,
-  ConnectorCapability,
-  PendingApprovalTicket,
-} from "./types";
+import { UniversalActionRequest, UniversalActionResult, PendingApprovalTicket } from "./types";
 import { gatewayRegistry } from "./registry";
 import { credentialVault } from "./vault";
 import { approvalEngine } from "./approvals";
 import { gatewayAuditService, auditUserName } from "./audit";
 import { checkAgentPermission } from "./permissions";
 import { ConnectorRegistry } from "../connectors/registry";
+import { errorMessage } from "@/lib/error-message";
 
 export * from "./types";
 export * from "./registry";
@@ -30,7 +25,7 @@ export class NexusIntegrationGateway {
    * connectorService.executeTool, which queues approval-class tools as persisted PendingActions.
    * Dispatches an abstract agent action to the appropriate connector with full governance
    */
-  async executeAction<TParams extends Record<string, any>>(
+  async executeAction<TParams extends Record<string, unknown>>(
     request: UniversalActionRequest<TParams>
   ): Promise<UniversalActionResult> {
     const startTime = Date.now();
@@ -200,10 +195,10 @@ export class NexusIntegrationGateway {
       // Construct itemized details for financial or external actions
       let details: PendingApprovalTicket["details"] = {
         title: capability.displayName,
-        origin: parameters.origin,
-        destination: parameters.destination,
-        date: parameters.date,
-        passengers: parameters.passengers,
+        origin: typeof parameters.origin === "string" ? parameters.origin : undefined,
+        destination: typeof parameters.destination === "string" ? parameters.destination : undefined,
+        date: typeof parameters.date === "string" ? parameters.date : undefined,
+        passengers: typeof parameters.passengers === "number" ? parameters.passengers : undefined,
         provider: integration.name,
         rawPreparedPayload: JSON.parse(JSON.stringify(parameters)),
       };
@@ -259,7 +254,7 @@ export class NexusIntegrationGateway {
 
     // If pre-approved, atomically verify and consume ticket (single-use guarantee)
     // and strictly bind execution parameters to the approved rawPreparedPayload.
-    let executionParameters: Record<string, any> = { ...parameters };
+    let executionParameters: Record<string, unknown> = { ...parameters };
     if (request.confirmedApprovalId) {
       const consumption = approvalEngine.consumeTicket(
         request.confirmedApprovalId,
@@ -299,11 +294,11 @@ export class NexusIntegrationGateway {
         consumption.ticket.details.rawPreparedPayload
           ? JSON.parse(JSON.stringify(consumption.ticket.details.rawPreparedPayload))
           : {}
-      ) as Record<string, any>;
+      ) as Record<string, unknown>;
     }
 
     // 5. Credential Resolution & Vault (Section 6 & 7 of Client Spec)
-    let executionCredentials: Record<string, any> = {};
+    let executionCredentials: Record<string, unknown> = {};
     let connectionId = "public_default";
 
     if (!integration.isPublic) {
@@ -343,13 +338,13 @@ export class NexusIntegrationGateway {
             timestamp: new Date().toISOString(),
           };
         }
-      } catch (vaultErr: any) {
+      } catch (vaultErr) {
         await logAudit(
           "PERMISSION_DENIED",
-          vaultErr.message || "Credential vault scope check failed.",
+          errorMessage(vaultErr, "Credential vault scope check failed."),
           "DENIED",
           "SCOPE_VIOLATION",
-          vaultErr.message,
+          errorMessage(vaultErr, ""),
           integration,
           capability
         );
@@ -360,7 +355,7 @@ export class NexusIntegrationGateway {
           status: "PERMISSION_DENIED",
           error: {
             code: "SCOPE_VIOLATION",
-            message: vaultErr.message || "Credential vault scope check failed.",
+            message: errorMessage(vaultErr, "Credential vault scope check failed."),
             sanitized: true,
           },
           durationMs: Date.now() - startTime,
@@ -371,7 +366,7 @@ export class NexusIntegrationGateway {
 
     // 6. Execute Adapter
     let executionData: unknown = null;
-    let safeSummary = `Executed ${capability.displayName} successfully.`;
+    const safeSummary = `Executed ${capability.displayName} successfully.`;
 
     const legacyAdapter = legacyConnectors.get(integration.key);
     if (legacyAdapter) {
@@ -441,12 +436,13 @@ export class NexusIntegrationGateway {
       }
       executionData = toolResult.data;
       if (executionData && typeof executionData === "object") {
-        const d = executionData as Record<string, any>;
+        const d = executionData as Record<string, unknown>;
         if (d.confirmationCode || d.transactionId || d.amount) {
+          const transactionId = typeof d.transactionId === "string" ? d.transactionId : undefined;
           transactionDetails = {
             amountSgd: typeof d.amount === "number" ? d.amount : typeof d.totalAmountSgd === "number" ? d.totalAmountSgd : undefined,
-            confirmationCode: d.confirmationCode || d.transactionId,
-            receiptRef: d.receiptRef || d.transactionId,
+            confirmationCode: typeof d.confirmationCode === "string" ? d.confirmationCode : transactionId,
+            receiptRef: typeof d.receiptRef === "string" ? d.receiptRef : transactionId,
           };
         }
       }

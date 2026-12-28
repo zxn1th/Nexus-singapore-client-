@@ -14,10 +14,14 @@ const MANIFEST_VERSION = 1;
 /** Same list as desktop/scripts/after-pack.cjs: these never reach the installed app. */
 const NOT_SHIPPED = [/^\.env(\..*)?$/, /^prisma\/[^/]*\.db(-[a-z]+)?$/, /ai-settings[^/]*\.json$/, /^data\//, /^public\/artifacts\//];
 
+function isRuntimeCache(rel) {
+  return rel === ".next/cache" || rel.startsWith(".next/cache/");
+}
+
 /** Left out of the list: the list itself, files that never ship, and the cache the server rewrites. */
 function isListed(rel) {
   if (rel === MANIFEST_FILE) return false;
-  if (rel.startsWith(".next/cache/")) return false;
+  if (isRuntimeCache(rel)) return false;
   return !NOT_SHIPPED.some((re) => re.test(rel));
 }
 
@@ -92,4 +96,4 @@ function findProblems(dir, manifest) {
   return problems;
 }
 
-module.exports = { MANIFEST_FILE, buildManifest, writeManifest, readManifest, findProblems, isListed };
+module.exports = { MANIFEST_FILE, buildManifest, writeManifest, readManifest, findProblems, isListed, isRuntimeCache };

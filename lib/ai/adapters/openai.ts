@@ -9,6 +9,8 @@ import type {
   NexusToolCall,
 } from "../types";
 import { validateAndNormalizeBaseUrl } from "../security";
+import { errorMessage } from "@/lib/error-message";
+import { errorString } from "@/lib/error-details";
 
 export class OpenAIAdapter implements UniversalLLMAdapter {
   type = "OPENAI" as const;
@@ -91,15 +93,15 @@ export class OpenAIAdapter implements UniversalLLMAdapter {
         message: `Verified successfully. ${modelCount} models discovered.`,
         toolCallingVerified: true,
       };
-    } catch (err: any) {
+    } catch (err) {
       const latencyMs = Date.now() - start;
-      const isAbort = err.name === "AbortError";
+      const isAbort = errorString(err, "name") === "AbortError";
       return {
         success: false,
         latencyMs,
         status: isAbort ? "UNREACHABLE" : "ERROR",
         model: config.defaultModel || "gpt-4o-mini",
-        error: isAbort ? "Connection timed out reaching OpenAI API." : err.message || "Failed to reach OpenAI.",
+        error: isAbort ? "Connection timed out reaching OpenAI API." : errorMessage(err, "Failed to reach OpenAI."),
       };
     } finally {
       clearTimeout(timer);
@@ -218,7 +220,7 @@ export class OpenAIAdapter implements UniversalLLMAdapter {
           ...(config.customHeaders || {}),
         },
         body: JSON.stringify(payload),
-        signal: controller.signal,
+        signal: options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal,
       });
 
       if (!response.ok) {

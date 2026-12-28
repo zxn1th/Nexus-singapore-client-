@@ -10,7 +10,7 @@ const NAMES: Record<string, string> = {
   google_gmail: "Gmail",
   google_calendar: "Google Calendar",
   google_drive: "Google Drive",
-  microsoft: "Microsoft 365",
+  microsoft_365: "Microsoft 365",
   xero: "Xero",
   github: "GitHub",
   slack: "Slack",
@@ -25,15 +25,7 @@ export default async function OAuthDonePage(props: { searchParams: Promise<Recor
   const service = pick(params.service);
   const name = NAMES[service] || "the service";
   const connected = pick(params.connected);
-  const rawError = pick(params.oauth_error);
-  let error = "";
-  if (rawError) {
-    try {
-      error = decodeURIComponent(rawError);
-    } catch {
-      error = rawError;
-    }
-  }
+  const error = pick(params.oauth_error);
   const ok = Boolean(connected) && !error;
 
   return (

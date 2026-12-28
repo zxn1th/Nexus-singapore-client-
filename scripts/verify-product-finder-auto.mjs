@@ -417,8 +417,10 @@ try {
   });
 
   await check("morning brief (and its Telegram copy): automatic sends listed by product, no email addresses", async () => {
-    await prisma.finderSupplierMessage.updateMany({ where: { workspaceId: ws.id, status: "SENT" }, data: { sentAt: new Date() } });
-    const lines = await auto.finderBriefLines(ws.id);
+    // Keep the brief and its send history on the same clock as the scheduled runs below.
+    const briefTime = new Date("2026-12-02T22:00:00Z");
+    await prisma.finderSupplierMessage.updateMany({ where: { workspaceId: ws.id, status: "SENT" }, data: { sentAt: briefTime } });
+    const lines = await auto.finderBriefLines(ws.id, briefTime);
     assert.match(lines.items[0], /supplier enquiries sent automatically \(max 10 a day\): Demo portable neck fan\./);
     assert.ok(!lines.items.join(" ").includes("@"), "no email addresses in the brief");
     assert.ok(lines.items.some((l) => /not sent automatically/.test(l)), "blocked messages are mentioned");
@@ -450,6 +452,7 @@ try {
     const summary = await auto.runDailyIfDue(ws.id, deps, nine);
     assert.match(summary, /found 2, picked Demo galaxy projector night light/);
     assert.match(summary, /1 pick needs a supplier email/);
+    assert.match(summary, /1\/1 sent to Business Systems; 1\/1 briefs written/);
     assert.deepEqual(calls, ["find", "export:1"]);
     assert.equal(net.length, before, "no email address known, so nothing sent");
     assert.equal(await prisma.finderHandoff.count({ where: { productId: lamp.id } }), 3);
@@ -467,6 +470,19 @@ try {
     const sent = net.slice(before);
     assert.equal(sent.length, 1);
     assert.match(Buffer.from(JSON.parse(sent[0].body).raw, "base64url").toString("utf8"), /To: lamp-supplier@example\.com/);
+  });
+
+  await check("a failed brief is reported independently of a successful handoff", async () => {
+    const blocked = path.join(TMP, "file-instead-of-directory");
+    fs.writeFileSync(blocked, "fixture");
+    const summary = await auto.runDailyIfDue(ws.id, {
+      find: async () => ({ outcome: "FOUND", productIds: [fan.id] }),
+      exportFile: async () => ({ file: "demo.xlsx" }),
+      autoSend: realDeps,
+      briefDir: blocked,
+    }, new Date("2026-12-05T01:05:00Z"));
+    assert.match(summary, /1\/1 sent to Business Systems; 0\/1 briefs written/);
+    assert.ok(!summary.includes(TMP));
   });
 
   // ------------------------------------------------------------ brand rule

@@ -16,7 +16,23 @@ function isExternal(url, appOrigin) {
 }
 
 function openExternalSafe(url) {
-  if (/^(https?:|mailto:)/i.test(url)) shell.openExternal(url);
+  if (!/^(https?:|mailto:)/i.test(url)) return;
+  void shell.openExternal(url).catch(() => {
+    dialog.showErrorBox("NEXUS AI OS", "This link could not be opened. Check your default browser or mail app.");
+  });
+}
+
+function restrictSetupWindow(win) {
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  for (const event of ["will-navigate", "will-redirect"]) {
+    win.webContents.on(event, (e) => e.preventDefault());
+  }
+}
+
+function closeWorkspaceWindows(keep) {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win !== keep && !win.isDestroyed()) win.destroy();
+  }
 }
 
 function createSplash() {
@@ -27,16 +43,28 @@ function createSplash() {
     resizable: false,
     show: false,
     icon: ICON,
-    backgroundColor: "#08090e",
+    backgroundColor: "#102940",
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
+  let status = "Starting…";
+  let loaded = false;
+  const applyStatus = () => {
+    if (loaded && !win.isDestroyed()) {
+      win.webContents.executeJavaScript(`document.getElementById("status").textContent = ${JSON.stringify(status)}`).catch(() => {});
+    }
+  };
+  win.webContents.once("did-finish-load", () => {
+    loaded = true;
+    applyStatus();
+  });
+  restrictSetupWindow(win);
   win.loadFile(path.join(UI_DIR, "splash.html"));
   win.once("ready-to-show", () => win.show());
   return {
     win,
     setStatus(text) {
-      if (win.isDestroyed()) return;
-      win.webContents.executeJavaScript(`window.setStatus(${JSON.stringify(text)})`).catch(() => {});
+      status = text;
+      applyStatus();
     },
     close() {
       if (!win.isDestroyed()) win.close();
@@ -52,7 +80,7 @@ function createFirstRunWindow() {
     show: false,
     icon: ICON,
     title: "Set up NEXUS AI OS",
-    backgroundColor: "#08090e",
+    backgroundColor: "#102940",
     webPreferences: {
       preload: path.join(__dirname, "..", "preload.js"),
       contextIsolation: true,
@@ -61,6 +89,7 @@ function createFirstRunWindow() {
     },
   });
   win.setMenuBarVisibility(false);
+  restrictSetupWindow(win);
   win.loadFile(path.join(UI_DIR, "first-run.html"));
   win.once("ready-to-show", () => win.show());
   return win;
@@ -74,7 +103,7 @@ function createLicenseWindow() {
     show: false,
     icon: ICON,
     title: "NEXUS AI OS license",
-    backgroundColor: "#08090e",
+    backgroundColor: "#102940",
     webPreferences: {
       preload: path.join(__dirname, "..", "preload-license.js"),
       contextIsolation: true,
@@ -83,6 +112,7 @@ function createLicenseWindow() {
     },
   });
   win.setMenuBarVisibility(false);
+  restrictSetupWindow(win);
   win.loadFile(path.join(UI_DIR, "license.html"));
   win.once("ready-to-show", () => win.show());
   return win;
@@ -148,8 +178,8 @@ async function createIntakeWindow(url, appOrigin, { show = true } = {}) {
     done({ cancel: !intakeRequest(target, appOrigin) });
   });
   for (const event of ["will-navigate", "will-redirect"]) {
-    web.on(event, (e, target) => {
-      if (!intakeTarget(target, appOrigin)) e.preventDefault();
+    web.on(event, (e) => {
+      if (!intakeTarget(e.url, appOrigin)) e.preventDefault();
     });
   }
   if (show) win.once("ready-to-show", () => win.show());
@@ -162,6 +192,48 @@ async function createIntakeWindow(url, appOrigin, { show = true } = {}) {
   }
 }
 
+// The main workspace, quick chat and their local popups use the same browser policy.
+// Consent pages open in the system browser. Applicant links require a separate
+// session even when the link navigates the current tab.
+function configureWorkspaceNavigation(win, appOrigin) {
+  const handled = (target) => {
+    if (intakeTarget(target, appOrigin)) {
+      void createIntakeWindow(target, appOrigin).catch(() => {
+        dialog.showErrorBox("Private upload", "Could not open the local upload page. Reissue the link and try again.");
+      });
+      return true;
+    }
+    if (!isExternal(target, appOrigin)) return false;
+    openExternalSafe(target);
+    return true;
+  };
+  win.webContents.setWindowOpenHandler(({ url }) => ({ action: handled(url) ? "deny" : "allow" }));
+  win.webContents.on("did-create-window", (child) => configureWorkspaceNavigation(child, appOrigin));
+  for (const event of ["will-navigate", "will-redirect"]) {
+    win.webContents.on(event, (e) => {
+      if (e.isMainFrame === false) return;
+      if (handled(e.url)) e.preventDefault();
+    });
+  }
+}
+
+function loadWorkspace(win, url) {
+  void win.loadURL(url).catch(async (error) => {
+    // Closing a popup or starting a second navigation can interrupt the first load.
+    if (win.isDestroyed() || app.isQuitting || error.code === "ERR_ABORTED") return;
+    const { response } = await dialog.showMessageBox(win, {
+      type: "warning",
+      message: "NEXUS could not load this window.",
+      detail: "Retry now or close the window and open it again later.",
+      buttons: ["Retry", "Close"],
+      cancelId: 1,
+    });
+    if (win.isDestroyed() || app.isQuitting) return;
+    if (response === 0) loadWorkspace(win, url);
+    else win.close();
+  });
+}
+
 function createMainWindow(url, appOrigin, { show = true } = {}) {
   const win = new BrowserWindow({
     width: 1360,
@@ -171,41 +243,12 @@ function createMainWindow(url, appOrigin, { show = true } = {}) {
     show: false,
     icon: ICON,
     title: "NEXUS AI OS",
-    backgroundColor: "#08090e",
+    backgroundColor: "#0d2031",
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
-  win.webContents.setWindowOpenHandler(({ url: target }) => {
-    if (intakeTarget(target, appOrigin)) {
-      void createIntakeWindow(target, appOrigin).catch(() => {
-        dialog.showErrorBox("Private upload", "Could not open the local upload page. Reissue the link and try again.");
-      });
-      return { action: "deny" };
-    }
-    if (isExternal(target, appOrigin)) {
-      openExternalSafe(target);
-      return { action: "deny" };
-    }
-    return { action: "allow" };
-  });
-  win.webContents.on("will-navigate", (event, target) => {
-    if (isExternal(target, appOrigin)) {
-      event.preventDefault();
-      openExternalSafe(target);
-    }
-  });
-  // OAuth connectors: the app's /api/connectors/oauth/authorize route answers with a redirect to
-  // the provider's consent page. Google refuses to sign users in inside an embedded window, so the
-  // redirect target opens in the system browser instead and this window stays on the current page.
-  // The provider sends the user back to http://localhost:<port>/api/connectors/oauth/callback/...,
-  // which the server completes from the encrypted state without needing this window's session.
-  win.webContents.on("will-redirect", (event, target) => {
-    if (isExternal(target, appOrigin)) {
-      event.preventDefault();
-      openExternalSafe(target);
-    }
-  });
+  configureWorkspaceNavigation(win, appOrigin);
   if (show) win.once("ready-to-show", () => win.show());
-  win.loadURL(url);
+  loadWorkspace(win, url);
   return win;
 }
 
@@ -215,7 +258,7 @@ function createMainWindow(url, appOrigin, { show = true } = {}) {
  */
 function createChatWindow(url, appOrigin) {
   const area = screen.getPrimaryDisplay().workArea;
-  const width = 440;
+  const width = Math.min(440, area.width - 40);
   const height = Math.min(680, area.height - 40);
   const win = new BrowserWindow({
     width,
@@ -229,30 +272,18 @@ function createChatWindow(url, appOrigin) {
     fullscreenable: false,
     icon: ICON,
     title: "Chat with NEXUS",
-    backgroundColor: "#0b0d14",
+    backgroundColor: "#0d2031",
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.setMenuBarVisibility(false);
-  win.webContents.setWindowOpenHandler(({ url: target }) => {
-    if (isExternal(target, appOrigin)) {
-      openExternalSafe(target);
-      return { action: "deny" };
-    }
-    return { action: "allow" };
-  });
-  win.webContents.on("will-navigate", (event, target) => {
-    if (isExternal(target, appOrigin)) {
-      event.preventDefault();
-      openExternalSafe(target);
-    }
-  });
+  configureWorkspaceNavigation(win, appOrigin);
   win.on("close", (event) => {
     if (app.isQuitting) return;
     event.preventDefault();
     win.hide();
   });
-  win.loadURL(url);
+  loadWorkspace(win, url);
   return win;
 }
 
-module.exports = { createSplash, createFirstRunWindow, createLicenseWindow, createIntakeWindow, createMainWindow, createChatWindow, buildMenu, isExternal };
+module.exports = { closeWorkspaceWindows, createSplash, createFirstRunWindow, createLicenseWindow, createIntakeWindow, createMainWindow, createChatWindow, buildMenu, isExternal };

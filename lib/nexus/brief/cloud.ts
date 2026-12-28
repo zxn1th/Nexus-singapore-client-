@@ -118,7 +118,11 @@ export async function cloudBriefStatus(workspaceId: string, now = new Date()): P
   if (cached && now.getTime() - cached.at < STATUS_CACHE_MS) return cached.status;
   try {
     const res = await cloudCall("brief", { status: true }, 15000);
-    const status = { enabled: Boolean(res.enabled), lastSentDate: res.lastSentDate ?? null, lastError: res.lastError ?? null };
+    const status = {
+      enabled: Boolean(res.enabled),
+      lastSentDate: typeof res.lastSentDate === "string" ? res.lastSentDate : null,
+      lastError: typeof res.lastError === "string" ? res.lastError : null,
+    };
     statusCache.set(workspaceId, { at: now.getTime(), status });
     return status;
   } catch {

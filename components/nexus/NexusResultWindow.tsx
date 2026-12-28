@@ -5,14 +5,9 @@ import { useNexus } from "@/lib/nexus/store";
 import {
   Activity,
   ArrowRight,
-  Bot,
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Code2,
   Copy,
-  Cpu,
   Download,
   ExternalLink,
   Eye,
@@ -22,23 +17,17 @@ import {
   FileText,
   Globe,
   Layers,
-  Lock,
   Maximize2,
   Minimize2,
   Minus,
-  Network,
-  RotateCcw,
-  Search,
-  Share2,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Terminal,
   X,
-  Zap,
 } from "lucide-react";
-import { NexusMark } from "./Primitives";
 import type { Artifact } from "@/lib/nexus/types";
+import { readBrowserResults } from "./browser-results";
 import { safeHttpUrl } from "@/lib/nexus/tool-routes";
 import ExecutionTerminalTab from "./execution-lab/ExecutionTerminalTab";
 import ExecutionFilesTab from "./execution-lab/ExecutionFilesTab";
@@ -53,18 +42,18 @@ interface WindowPos {
   h: number;
 }
 
-export default function NexusResultWindow() {
+export default function NexusResultWindow({ labEnabled = false }: { labEnabled?: boolean }) {
   const execution = useNexus((s) => s.execution);
   const workforce = useNexus((s) => s.workforce);
   const workspaces = useNexus((s) => s.workspaces);
   const workspaceId = useNexus((s) => s.workspaceId);
 
-  const resultWindowOpen = useNexus((s) => (s as any).resultWindowOpen ?? false);
-  const setResultWindowOpen = useNexus((s) => (s as any).setResultWindowOpen);
-  const resultWindowMinimized = useNexus((s) => (s as any).resultWindowMinimized ?? false);
-  const setResultWindowMinimized = useNexus((s) => (s as any).setResultWindowMinimized);
-  const setAgentWorkspaceOpen = useNexus((s) => (s as any).setAgentWorkspaceOpen);
-  const lastCompletedResult = useNexus((s) => (s as any).lastCompletedResult);
+  const resultWindowOpen = useNexus((s) => s.resultWindowOpen ?? false);
+  const setResultWindowOpen = useNexus((s) => s.setResultWindowOpen);
+  const resultWindowMinimized = useNexus((s) => s.resultWindowMinimized ?? false);
+  const setResultWindowMinimized = useNexus((s) => s.setResultWindowMinimized);
+  const setAgentWorkspaceOpen = useNexus((s) => s.setAgentWorkspaceOpen);
+  const lastCompletedResult = useNexus((s) => s.lastCompletedResult);
 
   const [isMaximized, setIsMaximized] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -81,19 +70,19 @@ export default function NexusResultWindow() {
 
   // Auto-provision files into workspace if workspace is empty but result has code
   useEffect(() => {
-    if (!activeResult?.result) return;
+    if (!labEnabled || !activeResult?.result) return;
     const wsId = activeResult.workspaceId || workspaceId || "personal";
     const rId = activeResult.runId || activeResult.id || "run-default";
 
     fetch(`/api/workspaces/${wsId}/execution-lab/files?runId=${rId}`)
-      .then((res) => res.json())
-      .then((data: any) => {
-        if (!data.files || data.files.length === 0) {
+      .then(async res => res.ok ? await res.json() as { files?: unknown[] } : null)
+      .then(data => {
+        if (data && (!data.files || data.files.length === 0)) {
           const content = activeResult.result || "";
           const codeMatches = Array.from(content.matchAll(/```([a-zA-Z0-9_-]*)\s*([\s\S]*?)```/g));
 
           if (codeMatches.length > 0) {
-            codeMatches.forEach((m: any) => {
+            codeMatches.forEach((m) => {
               const lang = m[1]?.toLowerCase() || "";
               const code = m[2]?.trim() || "";
               let filename = "script.txt";
@@ -128,7 +117,7 @@ export default function NexusResultWindow() {
         }
       })
       .catch(() => {});
-  }, [activeResult?.id, activeResult?.runId, activeResult?.result, workspaceId]);
+  }, [labEnabled, activeResult?.id, activeResult?.runId, activeResult?.result, activeResult?.command, activeResult?.workspaceId, workspaceId]);
 
   // Window geometry
   const [bounds, setBounds] = useState<WindowPos>({
@@ -139,13 +128,14 @@ export default function NexusResultWindow() {
   });
 
   useEffect(() => {
-    if (typeof window !== "undefined") {
+    const frame = requestAnimationFrame(() => {
       const defaultW = Math.min(800, window.innerWidth - 60);
       const defaultH = Math.min(620, window.innerHeight - 120);
       const defaultX = Math.max(30, Math.floor((window.innerWidth - defaultW) / 2) + 20);
       const defaultY = Math.max(80, Math.floor((window.innerHeight - defaultH) / 2) - 10);
       setBounds({ x: defaultX, y: defaultY, w: defaultW, h: defaultH });
-    }
+    });
+    return () => cancelAnimationFrame(frame);
   }, []);
 
   // Dragging
@@ -242,27 +232,19 @@ export default function NexusResultWindow() {
       return dep?.displayName || dep?.name || id;
     });
     return Array.from(new Set(names)).join(" + ");
-  }, [activeResult?.agentIds, activeResult?.specialistName, workforce]);
+  }, [activeResult, workforce]);
 
   // Extract search citations / sources from toolRoutes
+  const routes = activeResult?.toolRoutes;
   const sources = useMemo(() => {
-    const list: Array<{ title: string; url: string; snippet?: string }> = [];
-    if (activeResult?.toolRoutes) {
-      for (const route of activeResult.toolRoutes) {
-        if (route.data && typeof route.data === "object") {
-          const d = route.data as any;
-          if (Array.isArray(d.results)) {
-            for (const r of d.results) {
-              if (safeHttpUrl(r.url) && !list.some((existing) => existing.url === r.url)) {
-                list.push({ title: r.title || r.url, url: r.url, snippet: r.snippet });
-              }
-            }
-          }
-        }
+    const uniqueSources = new Map<string, ReturnType<typeof readBrowserResults>[number]>();
+    for (const route of routes || []) {
+      for (const result of readBrowserResults(route.data)) {
+        if (!uniqueSources.has(result.url)) uniqueSources.set(result.url, result);
       }
     }
-    return list;
-  }, [activeResult?.toolRoutes]);
+    return [...uniqueSources.values()];
+  }, [routes]);
 
   // Copy result content
   const handleCopy = () => {
@@ -313,7 +295,7 @@ export default function NexusResultWindow() {
 
   // Status mapping
   const isFailed = activeResult?.phase === "rejected" || activeResult?.status === "FAILED";
-  const isCompleted = activeResult?.phase === "complete" || activeResult?.status === "COMPLETED" || activeResult?.status === "VERIFIED";
+  const verified = !isFailed && activeResult?.verification?.verified && activeResult.verification.checks.length > 0;
 
   // Minimized dock state
   if (resultWindowMinimized && activeResult) {
@@ -364,7 +346,7 @@ export default function NexusResultWindow() {
               </strong>
               <span className={`status-chip ${isFailed ? "chip-failed" : "chip-success"}`}>
                 <span className="status-indicator-dot" />
-                {isFailed ? "EXECUTION FAILED" : "COMPLETED & VERIFIED"}
+                {isFailed ? "EXECUTION FAILED" : verified ? "CHECKS PASSED" : "COMPLETED"}
               </span>
             </div>
             <p className="specialist-role">
@@ -407,6 +389,7 @@ export default function NexusResultWindow() {
         </div>
       </header>
 
+      {labEnabled && <>
       {/* Execution Lab Navigation Tabs */}
       <div
         className="nexus-agent-tabs-strip"
@@ -475,7 +458,8 @@ export default function NexusResultWindow() {
         />
       </div>
 
-      <div style={{ display: activeTab === "results" ? "flex" : "none", flex: 1, minHeight: 0, overflow: "hidden", flexDirection: "column" }}>
+      </>}
+      <div style={{ display: !labEnabled || activeTab === "results" ? "flex" : "none", flex: 1, minHeight: 0, overflow: "hidden", flexDirection: "column" }}>
         <div className="nexus-window-body">
           {/* Original Directive Intake */}
           <div className="task-objective-card">
@@ -525,13 +509,11 @@ export default function NexusResultWindow() {
                   content={activeResult.result}
                   workspaceId={activeResult.workspaceId || workspaceId || "personal"}
                   runId={activeResult.runId || activeResult.id || "run-default"}
-                  onRunInTerminal={(cmd) => {
+                  onRunInTerminal={labEnabled ? (cmd) => {
                     setTerminalInitialCommand(cmd);
                     setActiveTab("terminal");
-                  }}
-                  onViewInPreview={() => {
-                    setActiveTab("preview");
-                  }}
+                  } : undefined}
+                  onViewInPreview={labEnabled ? () => setActiveTab("preview") : undefined}
                 />
               ) : (
                 <p className="no-result-text">No synthesized response content available.</p>
@@ -545,7 +527,7 @@ export default function NexusResultWindow() {
           <div className="section-container">
             <div className="section-header">
               <FileCheck2 size={13} style={{ color: "#69F0AE" }} />
-              <span>VERIFIED DELIVERABLES & GENERATED ASSETS ({activeResult.artifacts.length})</span>
+              <span>GENERATED FILES ({activeResult.artifacts.length})</span>
             </div>
 
             <div className="artifacts-cards-grid">
@@ -564,7 +546,7 @@ export default function NexusResultWindow() {
                       <div className="artifact-info">
                         <strong className="artifact-name">{art.name}</strong>
                         <span className="artifact-meta">
-                          {art.type || (isDoc ? "MARKDOWN" : isSheet ? "CSV" : "DOCUMENT")} · Verified Platform Deliverable
+                          {art.type || (isDoc ? "MARKDOWN" : isSheet ? "CSV" : "DOCUMENT")}
                         </span>
                       </div>
                       <div className="artifact-actions">
@@ -634,34 +616,22 @@ export default function NexusResultWindow() {
           </div>
         )}
 
-        {/* Section D: Verification & Completion Status */}
-        <div className="section-container">
-          <div className="section-header">
-            <ShieldCheck size={13} style={{ color: "#69F0AE" }} />
-            <span>PLATFORM VERIFICATION CHECKS</span>
+        {activeResult.verification && activeResult.verification.checks.length > 0 && (
+          <div className="section-container">
+            <div className="section-header">
+              {verified ? <ShieldCheck size={13} /> : <ShieldAlert size={13} />}
+              <span>WORKFLOW CHECKS</span>
+            </div>
+            <div className="verification-checklist-card">
+              {activeResult.verification.checks.map((check, index) => (
+                <div className="check-item" key={index}>
+                  {verified && <CheckCircle2 size={14} className="check-icon-passed" />}
+                  <span>{check}</span>
+                </div>
+              ))}
+            </div>
           </div>
-
-          <div className="verification-checklist-card">
-            <div className="check-item passed">
-              <CheckCircle2 size={14} className="check-icon-passed" />
-              <span>Executed through configured AI provider & authorized workspace permissions</span>
-            </div>
-            <div className="check-item passed">
-              <CheckCircle2 size={14} className="check-icon-passed" />
-              <span>Deterministic schema validation & security boundary constraints verified</span>
-            </div>
-            <div className="check-item passed">
-              <CheckCircle2 size={14} className="check-icon-passed" />
-              <span>Deliverable finalization & cryptographic conversation record committed</span>
-            </div>
-            {isFailed && (
-              <div className="check-item failed">
-                <ShieldAlert size={14} className="check-icon-failed" />
-                <span>Instruction failed: {activeResult.result || "Execution could not complete."}</span>
-              </div>
-            )}
-          </div>
-        </div>
+        )}
         </div>
       </div>
 

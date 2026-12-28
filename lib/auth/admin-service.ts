@@ -79,13 +79,16 @@ export async function requireAdminUser(userId?: string): Promise<{
 
   const user = await db.user.findUnique({
     where: { id: resolvedId },
-    select: { id: true, email: true, firebaseUid: true, isAdmin: true, username: true },
+    select: { id: true, email: true, firebaseUid: true, isAdmin: true, accountStatus: true, accessStatus: true },
   });
 
   if (!user) {
     throw new AuthFailure(401, "User record not found.");
   }
 
+  if (user.accountStatus !== "ACTIVE" || ["SUSPENDED", "BANNED", "REJECTED"].includes(user.accessStatus)) {
+    throw new AuthFailure(403, "Administrator access is restricted for this account.");
+  }
   const isConfigured = isUserConfiguredAdmin(user);
 
   if (!user.isAdmin && isConfigured) {
@@ -112,7 +115,7 @@ export async function requireAdminUser(userId?: string): Promise<{
     throw new AuthFailure(403, "Access denied. Administrator privileges required.");
   }
 
-  return user;
+  return { id: user.id, email: user.email, firebaseUid: user.firebaseUid, isAdmin: user.isAdmin };
 }
 
 export type AdminActor = string | { id?: string; userId?: string; email?: string | null };
@@ -528,7 +531,7 @@ export async function getUserDetailForAdmin(userId: string) {
     },
   });
 
-  if (!user) throw new Error("User not found.");
+  if (!user) throw new AuthFailure(404, "User not found.");
 
   const auditHistory = await db.adminAuditLog.findMany({
     where: { targetUserId: userId },
@@ -616,20 +619,36 @@ export async function getUserDetailForAdmin(userId: string) {
   };
 }
 
+function accessPeriod(
+  target: { subscriptionStartedAt: Date | null; subscriptionExpiresAt: Date | null },
+  months = 1,
+  customExpiry?: Date
+) {
+  if (customExpiry) {
+    if (!Number.isFinite(customExpiry.getTime()) || customExpiry.getTime() <= Date.now()) {
+      throw new AuthFailure(400, "Pick a future expiration date.");
+    }
+    return { startAt: target.subscriptionStartedAt || new Date(), expiresAt: customExpiry };
+  }
+  if (!Number.isSafeInteger(months) || months <= 0) throw new AuthFailure(400, "Enter a positive number of whole months.");
+  const period = calculateSubscriptionPeriod(target.subscriptionExpiresAt, months);
+  if (!Number.isFinite(period.expiresAt.getTime())) throw new AuthFailure(400, "Subscription end date is out of range.");
+  return period;
+}
+
 /**
  * Approve & activate 1 month subscription after manual outside payment verification.
  */
 export async function approveAndActivateUser(
   actor: AdminActor,
   targetUserId: string,
-  options?: { reason?: string; note?: string; months?: number }
+  options?: { reason?: string; note?: string; months?: number; customExpiry?: Date }
 ) {
   const actorObj = resolveActor(actor);
   const target = await db.user.findUnique({ where: { id: targetUserId } });
-  if (!target) throw new Error("Target user not found.");
+  if (!target) throw new AuthFailure(404, "Target user not found.");
 
-  const months = options?.months || 1;
-  const period = calculateSubscriptionPeriod(target.subscriptionExpiresAt, months);
+  const period = accessPeriod(target, options?.months, options?.customExpiry);
   const now = new Date();
 
   const previousState = JSON.stringify({
@@ -685,7 +704,7 @@ export async function rejectUser(
 ) {
   const actorObj = resolveActor(actor);
   const target = await db.user.findUnique({ where: { id: targetUserId } });
-  if (!target) throw new Error("Target user not found.");
+  if (!target) throw new AuthFailure(404, "Target user not found.");
 
   const reasonStr = typeof options === "string" ? options : options?.reason || options?.note || "Access request rejected by admin.";
 
@@ -730,15 +749,13 @@ export async function renewUserSubscription(
 ) {
   const actorObj = resolveActor(actor);
   const target = await db.user.findUnique({ where: { id: targetUserId } });
-  if (!target) throw new Error("Target user not found.");
+  if (!target) throw new AuthFailure(404, "Target user not found.");
 
-  const months = typeof options === "number" ? options : options?.months || 1;
+  const months = typeof options === "number" ? options : options?.months ?? 1;
   const customExpiry = typeof options === "object" ? options?.customExpiry : undefined;
   const reasonStr = typeof options === "object" ? options?.note || options?.reason : undefined;
 
-  const period = customExpiry
-    ? { startAt: target.subscriptionStartedAt || new Date(), expiresAt: customExpiry }
-    : calculateSubscriptionPeriod(target.subscriptionExpiresAt, months);
+  const period = accessPeriod(target, months, customExpiry);
   const now = new Date();
 
   const previousState = JSON.stringify({
@@ -753,6 +770,7 @@ export async function renewUserSubscription(
     data: {
       accessStatus: "ACTIVE",
       subscriptionStatus: "ACTIVE",
+      subscriptionStartedAt: target.subscriptionStartedAt ?? period.startAt,
       subscriptionExpiresAt: period.expiresAt,
       lastAccessChangeAt: now,
       lastAccessChangedBy: actorObj.id,
@@ -772,7 +790,7 @@ export async function renewUserSubscription(
       subscriptionStatus: updated.subscriptionStatus,
       subscriptionExpiresAt: updated.subscriptionExpiresAt,
     }),
-    reason: reasonStr || `Subscription extended by ${months} month(s).`,
+    reason: reasonStr || (customExpiry ? `Subscription expires ${customExpiry.toISOString()}.` : `Subscription extended by ${months} month(s).`),
   });
 
   return updated;
@@ -788,10 +806,10 @@ export async function revokeUserSubscription(
 ) {
   const actorObj = resolveActor(actor);
   if (actorObj.id === targetUserId) {
-    throw new Error("Action denied: Administrators cannot modify your own administrative access.");
+    throw new AuthFailure(403, "Action denied: Administrators cannot modify your own administrative access.");
   }
   const target = await db.user.findUnique({ where: { id: targetUserId } });
-  if (!target) throw new Error("Target user not found.");
+  if (!target) throw new AuthFailure(404, "Target user not found.");
 
   const reasonStr = typeof options === "string" ? options : options?.reason || options?.note || "Subscription revoked by administrator.";
 
@@ -836,13 +854,13 @@ export async function suspendUser(
 ) {
   const actorObj = resolveActor(actor);
   if (actorObj.id === targetUserId) {
-    throw new Error("Action denied: Administrators cannot suspend their own account.");
+    throw new AuthFailure(403, "Action denied: Administrators cannot suspend their own account.");
   }
 
   const reasonStr = typeof options === "string" ? options : options?.reason || options?.note || "Account suspended by administrator.";
 
   const target = await db.user.findUnique({ where: { id: targetUserId } });
-  if (!target) throw new Error("Target user not found.");
+  if (!target) throw new AuthFailure(404, "Target user not found.");
 
   const previousState = JSON.stringify({ accessStatus: target.accessStatus });
 
@@ -881,7 +899,7 @@ export async function unsuspendUser(
 ) {
   const actorObj = resolveActor(actor);
   const target = await db.user.findUnique({ where: { id: targetUserId } });
-  if (!target) throw new Error("Target user not found.");
+  if (!target) throw new AuthFailure(404, "Target user not found.");
 
   const reasonStr = typeof options === "string" ? options : options?.reason || options?.note || "Account unsuspended.";
 
@@ -923,13 +941,13 @@ export async function banUser(
 ) {
   const actorObj = resolveActor(actor);
   if (actorObj.id === targetUserId) {
-    throw new Error("Action denied: Administrators cannot ban their own account.");
+    throw new AuthFailure(403, "Action denied: Administrators cannot ban their own account.");
   }
 
   const reasonStr = typeof options === "string" ? options : options?.reason || options?.note || "Account banned by administrator.";
 
   const target = await db.user.findUnique({ where: { id: targetUserId } });
-  if (!target) throw new Error("Target user not found.");
+  if (!target) throw new AuthFailure(404, "Target user not found.");
 
   const previousState = JSON.stringify({
     accessStatus: target.accessStatus,
@@ -972,7 +990,7 @@ export async function unbanUser(
 ) {
   const actorObj = resolveActor(actor);
   const target = await db.user.findUnique({ where: { id: targetUserId } });
-  if (!target) throw new Error("Target user not found.");
+  if (!target) throw new AuthFailure(404, "Target user not found.");
 
   const reasonStr = typeof options === "string" ? options : options?.reason || options?.note || "Ban lifted. Account pending verification.";
 
@@ -1014,7 +1032,7 @@ export async function updateUserNote(
 ) {
   const actorObj = resolveActor(actor);
   const target = await db.user.findUnique({ where: { id: targetUserId } });
-  if (!target) throw new Error("Target user not found.");
+  if (!target) throw new AuthFailure(404, "Target user not found.");
 
   const updated = await db.user.update({
     where: { id: targetUserId },
@@ -1049,17 +1067,17 @@ export async function grantOrExtendTrial(
 ) {
   const actorObj = resolveActor(actor);
   if (!options.reason || !options.reason.trim()) {
-    throw new Error("A reason is required to grant or extend a trial.");
+    throw new AuthFailure(400, "A reason is required to grant or extend a trial.");
   }
   const target = await db.user.findUnique({ where: { id: targetUserId } });
-  if (!target) throw new Error("Target user not found.");
+  if (!target) throw new AuthFailure(404, "Target user not found.");
 
   if (target.accessStatus === "BANNED" || target.accessStatus === "SUSPENDED") {
-    throw new Error(`Cannot extend trial for an account with status ${target.accessStatus}. Unsuspend or unban the account first.`);
+    throw new AuthFailure(400, `Cannot extend trial for an account with status ${target.accessStatus}. Unsuspend or unban the account first.`);
   }
 
   if (options.hours !== undefined && (options.hours < 1 || options.hours > 168 || isNaN(options.hours))) {
-    throw new Error("Trial duration must be bounded between 1 and 168 hours.");
+    throw new AuthFailure(400, "Trial duration must be bounded between 1 and 168 hours.");
   }
   const hours = Math.round(options.hours || 72);
   const now = new Date();
@@ -1234,7 +1252,7 @@ export async function changeAdminPassword(
   params: { currentPassword?: string; newPassword: string }
 ): Promise<{ success: boolean; message: string }> {
   const problem = passwordProblem(params.newPassword, "New password");
-  if (problem) throw new Error(problem);
+  if (problem) throw new AuthFailure(400, problem);
 
   const user = await db.user.findUnique({
     where: { id: adminId },
@@ -1249,26 +1267,30 @@ export async function changeAdminPassword(
   });
 
   if (!user) {
-    throw new Error("Admin user record not found.");
+    throw new AuthFailure(404, "Admin user record not found.");
   }
 
   // An account that already has a password must prove it. Leaving the field out is not a way round:
   // otherwise anyone holding a signed-in session could set a new password without knowing the old one.
+  if (!user.passwordHash) {
+    throw new AuthFailure(403, "Change your password with the account provider you use to sign in.");
+  }
   if (user.passwordHash) {
     const isCurrentValid = typeof params.currentPassword === "string" && params.currentPassword.length > 0
       && verifyPassword(params.currentPassword, user.passwordHash as string);
     if (!isCurrentValid) {
-      throw new Error("Current password is incorrect.");
+      throw new AuthFailure(403, "Current password is incorrect.");
     }
   }
 
   const newHash = hashPassword(params.newPassword);
 
   // sessionsValidAfter: every NEXUS-signed session issued before now stops working (see getCurrentUser).
-  await db.user.update({
-    where: { id: user.id },
+  const changed = await db.user.updateMany({
+    where: { id: user.id, passwordHash: user.passwordHash },
     data: { passwordHash: newHash, sessionsValidAfter: new Date() },
   });
+  if (changed.count !== 1) throw new AuthFailure(409, "The password has already changed. Sign in again.");
 
   // Keep the online (Firebase) account in sync on the hosted site. Never from the desktop app: there
   // the account and its password live on this computer only and must not be sent anywhere.
@@ -1304,7 +1326,7 @@ export async function deleteUserAccount(
   targetUserId: string
 ): Promise<{ success: boolean; message: string }> {
   if (adminId === targetUserId) {
-    throw new Error("Administrators cannot delete their own active account.");
+    throw new AuthFailure(403, "Administrators cannot delete their own active account.");
   }
 
   const target = await db.user.findUnique({
@@ -1313,30 +1335,24 @@ export async function deleteUserAccount(
   });
 
   if (!target) {
-    throw new Error("Target user not found.");
+    throw new AuthFailure(404, "Target user not found.");
   }
 
-  // Cascading cleanup of related records
-  await db.adminAuditLog.deleteMany({ where: { targetUserId } }).catch(() => {});
-  await db.subscriptionInvoice.deleteMany({ where: { userId: targetUserId } }).catch(() => {});
-  await db.workspaceMember.deleteMany({ where: { userId: targetUserId } }).catch(() => {});
-  await db.workspace.deleteMany({ where: { ownerId: targetUserId } }).catch(() => {});
-  await db.userSettings.deleteMany({ where: { userId: targetUserId } }).catch(() => {});
-
-  // Delete the user record
-  await db.user.delete({ where: { id: targetUserId } });
-
-  // Audit log the deletion
-  const admin = await db.user.findUnique({ where: { id: adminId }, select: { email: true } });
-  await db.adminAuditLog.create({
-    data: {
-      actorId: adminId,
-      actorEmail: admin?.email || "admin@nexusaios.space",
-      targetUserId,
-      targetUserEmail: target.email,
-      action: "DELETE_USER",
-      reason: `Permanently deleted user account ${target.email} (${target.id})`,
-    },
+  // Dependents use foreign-key cascades. Keep the immutable audit history and
+  // commit the deletion and its audit row together so neither can be lost.
+  await db.$transaction(async tx => {
+    const admin = await tx.user.findUniqueOrThrow({ where: { id: adminId }, select: { email: true } });
+    await tx.user.delete({ where: { id: targetUserId } });
+    await tx.adminAuditLog.create({
+      data: {
+        actorId: adminId,
+        actorEmail: admin.email,
+        targetUserId,
+        targetUserEmail: target.email,
+        action: "DELETE_USER",
+        reason: `Permanently deleted user account ${target.email} (${target.id})`,
+      },
+    });
   });
 
   return { success: true, message: `User ${target.email} was successfully deleted.` };

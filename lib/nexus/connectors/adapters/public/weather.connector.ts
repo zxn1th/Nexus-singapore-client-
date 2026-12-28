@@ -7,6 +7,8 @@ import {
   ConnectorConnectionTestResult,
 } from "../../core/types";
 import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { errorMessage } from "@/lib/error-message";
+import { errorNumber, errorString } from "@/lib/error-details";
 
 export class WeatherConnector implements NexusConnector {
   readonly key = "public_weather";
@@ -42,7 +44,7 @@ export class WeatherConnector implements NexusConnector {
         };
       }
 
-      const data = (await res.json()) as any;
+      const data: { current_weather?: { temperature?: number } } = await res.json();
       return {
         success: true,
         status: "CONNECTED",
@@ -50,12 +52,12 @@ export class WeatherConnector implements NexusConnector {
         latencyMs: Date.now() - startTime,
         message: `Verified live weather telemetry (Singapore: ${data.current_weather?.temperature}°C).`,
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "ERROR",
         latencyMs: Date.now() - startTime,
-        error: err.message,
+        error: errorMessage(err, ""),
       };
     }
   }
@@ -94,7 +96,7 @@ export class WeatherConnector implements NexusConnector {
     ];
   }
 
-  private async resolveCoordinates(input: Record<string, any>): Promise<{ lat: number; lon: number; locationName: string }> {
+  private async resolveCoordinates(input: Record<string, unknown>): Promise<{ lat: number; lon: number; locationName: string }> {
     if (typeof input.latitude === "number" && typeof input.longitude === "number") {
       return {
         lat: input.latitude,
@@ -103,14 +105,14 @@ export class WeatherConnector implements NexusConnector {
       };
     }
 
-    if (input.city && input.city.trim().length > 0) {
+    if (typeof input.city === "string" && input.city.trim().length > 0) {
       const geoUrl = `${WeatherConnector.GEOCODING_URL}?name=${encodeURIComponent(
         input.city.trim()
       )}&count=1&language=en&format=json`;
 
       const res = await connectorFetch(geoUrl);
       if (res.ok) {
-        const data = (await res.json()) as any;
+        const data: { results?: { latitude: number; longitude: number; name: string; country?: string }[] } = await res.json();
         if (data.results && data.results.length > 0) {
           const top = data.results[0];
           return {
@@ -133,7 +135,7 @@ export class WeatherConnector implements NexusConnector {
   async executeTool(
     toolKey: string,
     _context: ConnectorExecutionContext,
-    input: Record<string, any>
+    input: Record<string, unknown>
   ): Promise<ConnectorToolResult> {
     try {
       const coords = await this.resolveCoordinates(input);
@@ -145,7 +147,7 @@ export class WeatherConnector implements NexusConnector {
 
           if (!res.ok) throw new ConnectorHttpError(res.status, "WEATHER_API_FAILED", "Failed to get current weather.");
 
-          const data = (await res.json()) as any;
+          const data: { current?: { temperature_2m?: number; apparent_temperature?: number; relative_humidity_2m?: number; precipitation?: number; wind_speed_10m?: number; weather_code?: number; time?: string } } = await res.json();
           const cur = data.current || {};
 
           return {
@@ -171,13 +173,13 @@ export class WeatherConnector implements NexusConnector {
         }
 
         case "weather.forecast": {
-          const days = Math.min(input.days || 7, 14);
+          const days = Math.min(Number(input.days) || 7, 14);
           const url = `${WeatherConnector.FORECAST_URL}?latitude=${coords.lat}&longitude=${coords.lon}&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,weather_code&forecast_days=${days}&timezone=auto`;
           const res = await connectorFetch(url);
 
           if (!res.ok) throw new ConnectorHttpError(res.status, "WEATHER_API_FAILED", "Failed to get forecast.");
 
-          const data = (await res.json()) as any;
+          const data: { daily?: { time?: string[]; temperature_2m_max?: number[]; temperature_2m_min?: number[]; precipitation_sum?: number[]; weather_code?: number[] } } = await res.json();
           const daily = data.daily || {};
           const forecastDays = (daily.time || []).map((dateStr: string, idx: number) => ({
             date: dateStr,
@@ -213,14 +215,14 @@ export class WeatherConnector implements NexusConnector {
             isLive: true,
           };
       }
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "FAILED",
         error: {
-          code: err.code || "CONNECTOR_ERROR",
-          message: err.message || "Weather query error.",
-          retryAfterMs: err.retryAfterMs,
+          code: errorString(err, "code") || "CONNECTOR_ERROR",
+          message: errorMessage(err, "Weather query error."),
+          retryAfterMs: errorNumber(err, "retryAfterMs"),
         },
         fetchedAt: new Date().toISOString(),
         isLive: true,

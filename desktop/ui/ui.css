@@ -1,14 +1,15 @@
 :root {
-  --bg: #102940;
-  --panel: #193851;
-  --line: #37607b;
+  --bg: #0d2031;
+  --panel: #132d43;
+  --line: #46667f;
   --text: #f3f9ff;
   --muted: #b5ccdb;
   --accent: #79e0c9;
   --accent-strong: #b2f4e7;
-  --danger: #ff7b8a;
+  --danger: #ff9ca6;
   --ok: #7fd1a7;
-  font-family: "Segoe UI", system-ui, -apple-system, Inter, Roboto, sans-serif;
+  color-scheme: dark;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
 }
 
 * { box-sizing: border-box; }
@@ -28,8 +29,10 @@ html, body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 28px 32px;
-  gap: 18px;
+  padding: 24px clamp(18px, 6vw, 32px);
+  gap: 20px;
+  background: radial-gradient(ellipse at 14% 0, #1e4a604d, transparent 68%),
+    linear-gradient(155deg, #102940, var(--bg) 85%);
 }
 
 .brand {
@@ -38,17 +41,28 @@ html, body {
   gap: 14px;
 }
 
-.brand svg { width: 44px; height: 44px; flex: none; }
+main:not(.splash) .brand { width: min(440px, 100%); }
+.brand svg {
+  width: 48px;
+  height: 48px;
+  flex: none;
+  background: linear-gradient(145deg, #22546a, #0c2336 95%);
+  border: 1px solid #6295977d;
+  border-radius: 14px;
+  box-shadow: 0 6px 13px #061b2c70, inset 0 1px #c7fff938, inset 0 -2px #04243c70;
+}
+.brand svg g { transform: translate(4px, 4px) scale(1.23); transform-origin: 16px 16px; }
 
 .brand h1 {
   margin: 0;
-  font-size: 20px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
+  font-size: 22px;
+  font-weight: 680;
+  letter-spacing: -0.025em;
 }
 
 .brand p {
-  margin: 2px 0 0;
+  margin: 4px 0 0;
+  line-height: 1.4;
   color: var(--muted);
   font-size: 13px;
 }
@@ -61,7 +75,7 @@ html, body {
 }
 
 .bar {
-  width: 100%;
+  width: min(280px, 100%);
   height: 3px;
   background: var(--line);
   border-radius: 2px;
@@ -73,7 +87,7 @@ html, body {
   display: block;
   width: 36%;
   height: 100%;
-  background: var(--accent);
+  background: linear-gradient(90deg, transparent, var(--accent), var(--accent-strong), transparent);
   animation: slide 1.4s ease-in-out infinite;
 }
 
@@ -89,50 +103,66 @@ form {
   gap: 14px;
 }
 
+.optional-fields {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 178px), 1fr));
+}
+
 label {
   display: grid;
+  min-width: 0;
   gap: 6px;
   font-size: 13px;
-  color: var(--muted);
+  font-weight: 530;
+  color: var(--text);
 }
 
 input {
+  min-width: 0;
   width: 100%;
   padding: 11px 12px;
   border-radius: 8px;
   border: 1px solid var(--line);
-  background: var(--panel);
+  background: #0d2134;
+  box-shadow: inset 0 2px 5px #07162659;
   color: var(--text);
+  font-family: inherit;
   font-size: 15px;
-  outline: none;
   -webkit-user-select: text;
   user-select: text;
 }
 
+input::placeholder { color: #96aec0; }
 input:focus { border-color: var(--accent); }
 
-.hint { font-size: 12px; color: var(--muted); margin: -6px 0 0; }
+.hint { line-height: 1.45; font-size: 12px; color: var(--muted); margin: -6px 0 0; }
 
-label.check { display: flex; align-items: flex-start; gap: 10px; line-height: 1.45; }
-label.check input { width: auto; margin: 2px 0 0; padding: 0; accent-color: var(--accent); }
+label.check { font-weight: 420; color: var(--muted); cursor: pointer; display: flex; align-items: flex-start; gap: 10px; line-height: 1.45; }
+label.check input { flex: none; width: 16px; height: 16px; margin: 2px 0 0; padding: 0; accent-color: var(--accent); }
 
 button {
   margin-top: 6px;
   padding: 12px 16px;
   border: 0;
   border-radius: 8px;
-  background: var(--accent);
-  color: #0b0a14;
+  background: linear-gradient(#96ebd8, var(--accent));
+  box-shadow: inset 0 1px #fff6, 0 2px 0 #339989, 0 5px 10px #04152352;
+  color: #09293c;
+  font-family: inherit;
   font-size: 15px;
   font-weight: 600;
   cursor: pointer;
 }
 
-button:hover { background: var(--accent-strong); }
+button:hover:enabled { background: var(--accent-strong); }
+button:active:enabled { box-shadow: inset 0 2px 3px #02273329; }
 button[disabled] { opacity: 0.55; cursor: default; }
 
+.error, .success, .note { margin: 0; user-select: text; overflow-wrap: anywhere; }
 .error { color: var(--danger); font-size: 13px; min-height: 18px; }
 .success { color: var(--ok); font-size: 13px; }
+.error:empty, .success:empty { position: absolute; width: 1px; min-height: 1px; overflow: hidden; }
 
 .note {
   max-width: 440px;
@@ -144,5 +174,5 @@ button[disabled] { opacity: 0.55; cursor: default; }
 
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 @media (prefers-reduced-motion: reduce) {
-  .bar::after { animation: none; width: 100%; }
+  .bar::after { animation: none; width: 100%; background: var(--accent); }
 }

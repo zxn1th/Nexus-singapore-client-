@@ -30,6 +30,7 @@ const {
 const { ensurePersonalWorkspace, createBusinessWorkspace, archiveWorkspace } = await import("../lib/workspaces/workspace.service.ts");
 const { getStableAgentPosition } = await import("../lib/nexus/seed.ts");
 const { OFFICIAL_AGENT_CATALOGUE, MODERN_AGENT_CATALOGUE, NEXUSBOT_AGENT_CATALOGUE } = await import("../lib/workspaces/agent-catalog.data.ts");
+const { productProfile } = await import("../lib/nexus/product-profile.ts");
 const { nexusBotRegistry } = await import("../lib/nexus/nexusbot/index.ts");
 
 const CATALOGUE = [...OFFICIAL_AGENT_CATALOGUE, ...MODERN_AGENT_CATALOGUE, ...(NEXUSBOT_AGENT_CATALOGUE || [])];
@@ -156,8 +157,13 @@ async function runTests() {
     const businessCompatible = businessCatalogue.filter(c => c.isCompatible);
     const personalCompatible = personalCatalogue.filter(c => c.isCompatible);
 
-    const fitsBusiness = activeCatalogue.filter(d => d.workspaceType === "BUSINESS" || d.workspaceType === "BOTH").map(d => d.key).sort();
-    const fitsPersonal = activeCatalogue.filter(d => d.workspaceType === "PERSONAL" || d.workspaceType === "BOTH").map(d => d.key).sort();
+    const profile = productProfile();
+    const offered = activeCatalogue.filter(d =>
+      (d.key !== "property_agent_assistant" || ["property", "legacy"].includes(profile)) &&
+      (d.key !== "wsh_coordinator" || ["site-safety", "legacy"].includes(profile))
+    );
+    const fitsBusiness = offered.filter(d => d.workspaceType === "BUSINESS" || d.workspaceType === "BOTH").map(d => d.key).sort();
+    const fitsPersonal = offered.filter(d => d.workspaceType === "PERSONAL" || d.workspaceType === "BOTH").map(d => d.key).sort();
     assert.deepEqual(businessCompatible.map(c => c.key).sort(), fitsBusiness, "Business workspace offers exactly the agents marked for business");
     assert.deepEqual(personalCompatible.map(c => c.key).sort(), fitsPersonal, "Personal workspace offers exactly the agents marked for personal use");
     for (const key of NEW_SMALL_BUSINESS_KEYS) {

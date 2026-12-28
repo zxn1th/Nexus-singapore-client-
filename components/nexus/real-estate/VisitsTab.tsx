@@ -1,5 +1,7 @@
 "use client";
 
+import { startPageRequest } from "../start-page-request";
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { LeadView, ListingView, VisitView } from "@/lib/nexus/real-estate/service";
@@ -52,26 +54,25 @@ export default function VisitsTab({ workspaceId, presetLeadId, onOpenLead, onCha
     return { from, days };
   }, [mode, anchor]);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     try {
-      const res = await reaGet<VisitsResponse>(workspaceId, "visits", { from: range.from, to: addDays(range.from, range.days) });
+      const res = await reaGet<VisitsResponse>(workspaceId, "visits", { from: range.from, to: addDays(range.from, range.days) }, signal);
+      if (signal?.aborted) return;
       setData(res);
       setError(null);
     } catch (err) {
+      if (signal?.aborted) return;
       setError(errorText(err));
     }
   }, [workspaceId, range]);
   useEffect(() => {
-    void load();
+    return startPageRequest(signal => void load(signal));
   }, [load]);
   useEffect(() => {
     reaGet<{ leads: LeadView[] }>(workspaceId, "leads")
       .then((res) => setLeads(res.leads))
       .catch(() => setLeads([]));
   }, [workspaceId]);
-  useEffect(() => {
-    if (presetLeadId) setForm((f) => ({ ...f, leadId: presetLeadId }));
-  }, [presetLeadId]);
 
   const bookable = leads.filter((l) => l.band === "HOT" || l.band === "WARM");
 

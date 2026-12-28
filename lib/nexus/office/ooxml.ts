@@ -85,7 +85,6 @@ export function zip(entries: ZipEntry[]): Buffer {
 /** Text made safe for XML: special characters escaped, characters XML does not allow removed. */
 export function xml(text: unknown): string {
   return String(text ?? "")
-    // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g, "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")

@@ -301,6 +301,9 @@ await check("an update carries user content over from every older copy, then rem
   const stuck = path.join(old.runtimeRoot, "stuck-build");
   write(stuck, "data/second-brain/only-here.md", "only in the unfinished copy (synthetic)\n");
   write(stuck, "data/second-brain/notes/plan.md", "an older plan (synthetic)\n");
+  write(stuck, "prisma/nexus.db", "a different database");
+  write(stuck, "prisma/nexus.db-wal", "its matching journal");
+  write(old.target, ".env", "SYNTHETIC_CONNECTOR_KEY=fixture\n");
   const past = new Date(Date.now() - 3600_000);
   fs.utimesSync(stuck, past, past);
 
@@ -314,6 +317,14 @@ await check("an update carries user content over from every older copy, then rem
   assertUserFilesSafe(c.target, "after the update");
   assert.equal(read(c.target, "data/second-brain/only-here.md"), "only in the unfinished copy (synthetic)\n");
   assert.equal(read(c.target, "data/second-brain/notes/plan.md"), USER_FILES["data/second-brain/notes/plan.md"], "the newest copy of a file wins");
+  assert.equal(read(c.target, ".env"), "SYNTHETIC_CONNECTOR_KEY=fixture\n");
+  assert.ok(!exists(c.target, "prisma/nexus.db-wal"), "a different database's journal stays with that database");
+  const recoveryRoot = path.join(path.dirname(c.runtimeRoot), "runtime-recovery");
+  const [recovered] = fs.readdirSync(recoveryRoot);
+  const recoveredDir = path.join(recoveryRoot, recovered);
+  assert.equal(read(recoveredDir, "data/second-brain/notes/plan.md"), "an older plan (synthetic)\n");
+  assert.equal(read(recoveredDir, "prisma/nexus.db"), "a different database");
+  assert.equal(read(recoveredDir, "prisma/nexus.db-wal"), "its matching journal");
   assert.deepEqual(fs.readdirSync(c.runtimeRoot), ["new1"], "old copies are removed only after the new one is ready");
   assert.ok(exists(c.target, MARKER));
 });
@@ -338,8 +349,34 @@ await check("files that must never ship are not copied even if they are in the b
   write(c.source, ".env", "SYNTHETIC=1");
   write(c.source, "prisma/nexus.db", "db");
   write(c.source, "data/second-brain/from-bundle.md", "x");
+  write(c.source, ".next/cache/fetch-cache/fixture", "stale cache");
   await launch(c, recorder());
-  for (const rel of [".env", "prisma/nexus.db", "data/second-brain/from-bundle.md"]) assert.ok(!exists(c.target, rel), `${rel} was not copied`);
+  for (const rel of [".env", "prisma/nexus.db", "data/second-brain/from-bundle.md", ".next/cache/fetch-cache/fixture"]) {
+    assert.ok(!exists(c.target, rel), `${rel} was not copied`);
+  }
+  assert.equal(read(c.source, ".next/cache/fetch-cache/fixture"), "stale cache", "the source cache stays in place");
+});
+
+await check("running in place preserves source data and leaves managed copies alone", async () => {
+  const c = makeCase("in-place");
+  await launch(c, recorder());
+  write(c.target, "data/artifacts/managed.txt", "keep the managed copy");
+  write(c.source, ".next/cache/fetch-cache/local", "keep the source cache");
+  write(c.source, "data/artifacts/source.txt", "keep the source data");
+  const previous = process.env.NEXUS_DESKTOP_RUN_IN_PLACE;
+  process.env.NEXUS_DESKTOP_RUN_IN_PLACE = "1";
+  try {
+    const installed = await launch(c, recorder());
+    assert.equal(installed.dir, c.target, "installed apps never run against read-only resources");
+    const run = await launch(c, recorder(), { packaged: false });
+    assert.equal(run.dir, c.source);
+    assert.equal(read(c.source, ".next/cache/fetch-cache/local"), "keep the source cache");
+    assert.equal(read(c.source, "data/artifacts/source.txt"), "keep the source data");
+    assert.equal(read(c.target, "data/artifacts/managed.txt"), "keep the managed copy");
+  } finally {
+    if (previous === undefined) delete process.env.NEXUS_DESKTOP_RUN_IN_PLACE;
+    else process.env.NEXUS_DESKTOP_RUN_IN_PLACE = previous;
+  }
 });
 
 await check("a bundle from before 0.1.27 (no file list) still starts, and its old repair still works", async () => {

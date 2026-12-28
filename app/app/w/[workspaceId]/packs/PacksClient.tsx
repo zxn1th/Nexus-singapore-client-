@@ -203,7 +203,7 @@ export default function PacksClient({ workspace }: { workspace: WorkspaceViewMod
   return (
     <div className="workspace-subpage-layout">
       <WorkspaceSubpageHeader workspace={workspace} activeTab="packs" />
-      <main className="subpage-content" style={{ padding: "28px 36px", maxWidth: "1100px", margin: "0 auto" }}>
+      <main className="subpage-content" style={{ maxWidth: "1100px", margin: "0 auto" }}>
         <div style={{ marginBottom: "20px" }}>
           <h1 style={{ fontSize: "24px", fontWeight: 600, color: "#f8fafc", margin: "0 0 6px", display: "flex", alignItems: "center", gap: "10px" }}>
             <Briefcase size={22} color="#4ecdc4" /> Trade packs

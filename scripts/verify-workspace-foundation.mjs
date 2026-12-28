@@ -12,11 +12,7 @@ import {
   getWorkspaceMembers,
   getOwnerWorkspaceOverview,
 } from "../lib/workspaces/workspace.service.ts";
-import {
-  requireWorkspaceAccess,
-  requireWorkspaceRole,
-  WorkspaceAccessError,
-} from "../lib/workspaces/authorization.ts";
+import { requireWorkspaceAccess, WorkspaceAccessError } from "../lib/workspaces/authorization.ts";
 import { mapWorkspacesToSpatial } from "../lib/workspaces/graph.ts";
 
 const db = new PrismaClient();

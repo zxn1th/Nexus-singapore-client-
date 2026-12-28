@@ -1,10 +1,10 @@
 "use client";
 
-import Link from "next/link";
-import { Crown, Shield, ShieldCheck, Users } from "lucide-react";
 import type { WorkspaceMemberViewModel, WorkspaceViewModel } from "@/lib/workspaces/types";
 import WorkspaceSubpageHeader from "@/components/nexus/WorkspaceSubpageHeader";
 import { NexusBadge } from "@/components/nexus/ui";
+
+const roleLabels = { OWNER: "Owner", ADMIN: "Admin", MANAGER: "Manager", MEMBER: "Member" };
 
 export default function WorkspaceMembersClient({
   workspace,
@@ -13,134 +13,45 @@ export default function WorkspaceMembersClient({
   workspace: WorkspaceViewModel;
   members: WorkspaceMemberViewModel[];
 }) {
-  const isPersonal = workspace.type === "PERSONAL";
+  const joinedDate = new Intl.DateTimeFormat("en-SG", {
+    dateStyle: "medium",
+    timeZone: workspace.timezone,
+  });
 
   return (
     <div className="workspace-subpage-shell">
-      {/* Sticky Top Header Navigation */}
       <WorkspaceSubpageHeader workspace={workspace} activeTab="members" />
-
-      {/* Main Content Container */}
-      <div className="workspace-subpage-container narrow">
-        {/* Hero Section */}
-        <div className="workspace-subpage-hero">
-          <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "16px", flexWrap: "wrap" }}>
-            <div>
-              <div className="hero-eyebrow">
-                <span className="hero-eyebrow-dot" />
-                <span>ACCESS & TENANCY ROSTER</span>
-              </div>
-              <h1 className="hero-title">Members & Access</h1>
-              <p className="hero-subtitle">
-                {isPersonal
-                  ? `Your Personal workspace (${workspace.name}) is restricted exclusively to your own account.`
-                  : `Authorized operators and cryptographically verified roles for ${workspace.name}.`}
-              </p>
-            </div>
-
-            <div className="filter-meta-tag" style={{ background: "rgba(255, 255, 255, 0.04)", padding: "6px 14px", borderRadius: "8px", border: "1px solid rgba(255, 255, 255, 0.08)" }}>
-              <span>Active Operators:</span>
-              <strong>{members.length}</strong>
-            </div>
+      <main className="workspace-subpage-container narrow">
+        <header className="workspace-subpage-hero">
+          <h1 className="hero-title">Members &amp; Access</h1>
+          <p className="hero-subtitle">People who have access to {workspace.name} and their workspace roles.</p>
+        </header>
+        <section className="workspace-member-section" aria-labelledby="workspace-member-heading">
+          <div className="workspace-member-heading">
+            <h2 id="workspace-member-heading">Members</h2>
+            <span>{members.length} {members.length === 1 ? "person" : "people"}</span>
           </div>
-        </div>
-
-        {/* Members Surface */}
-        <div className="auth-surface glass" style={{ width: "100%", padding: "26px", borderRadius: "14px", border: "1px solid rgba(255, 255, 255, 0.08)" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "18px" }}>
-            <h2 style={{ fontSize: "17px", margin: 0, color: "#ffffff", fontWeight: 600 }}>Domain Operators</h2>
-            <span style={{ fontSize: "12px", color: "rgba(255, 255, 255, 0.5)" }}>
-              {members.length} {members.length === 1 ? "operator" : "operators"} enrolled
-            </span>
-          </div>
-
-          <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-            {members.map(member => {
-              const displayName = member.user.displayName || member.user.email.split("@")[0];
-              const isOwner = member.role === "OWNER";
-
+          <ul className="workspace-member-list">
+            {members.map((member) => {
+              const name = member.user.displayName || member.user.email.split("@")[0];
+              const variant = member.role === "OWNER" ? "owner" : member.role === "ADMIN" ? "admin" : "member";
               return (
-                <div
-                  key={member.id}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    background: "rgba(13, 14, 22, 0.65)",
-                    border: "1px solid rgba(255, 255, 255, 0.07)",
-                    borderRadius: "10px",
-                    padding: "14px 18px",
-                    transition: "border-color 0.2s ease",
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
-                    <div
-                      style={{
-                        width: "38px",
-                        height: "38px",
-                        borderRadius: "50%",
-                        background: "linear-gradient(135deg, rgba(149, 133, 240, 0.25), rgba(78, 205, 196, 0.25))",
-                        border: "1px solid rgba(255, 255, 255, 0.15)",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        fontWeight: 600,
-                        color: "#ffffff",
-                        fontSize: "14px",
-                      }}
-                    >
-                      {displayName.charAt(0).toUpperCase()}
-                    </div>
-                    <div>
-                      <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                        <strong style={{ color: "#ffffff", fontSize: "14px", fontWeight: 600 }}>{displayName}</strong>
-                        {isOwner && (
-                          <NexusBadge variant="owner">
-                            <Crown size={10} style={{ marginRight: "3px" }} /> Owner
-                          </NexusBadge>
-                        )}
-                      </div>
-                      <span style={{ color: "rgba(255, 255, 255, 0.5)", fontSize: "12px" }}>{member.user.email}</span>
-                    </div>
+                <li className="workspace-member-row" key={member.id}>
+                  <span className="workspace-member-avatar" aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span>
+                  <div className="workspace-member-name">
+                    <strong>{name}</strong>
+                    <span>{member.user.email}</span>
                   </div>
-
-                  <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
-                    <div style={{ textAlign: "right" }}>
-                      <NexusBadge
-                        variant={isOwner ? "owner" : member.role === "ADMIN" ? "admin" : "member"}
-                      >
-                        {member.role}
-                      </NexusBadge>
-                      <span style={{ display: "block", color: "rgba(255, 255, 255, 0.4)", fontSize: "11px", marginTop: "3px" }}>
-                        Joined {new Date(member.joinedAt).toLocaleDateString()}
-                      </span>
-                    </div>
-                    <div
-                      style={{
-                        width: "8px",
-                        height: "8px",
-                        borderRadius: "50%",
-                        background: member.status === "ACTIVE" ? "#4ecdc4" : "#8b74a6",
-                        boxShadow: member.status === "ACTIVE" ? "0 0 8px #4ecdc4" : "none",
-                      }}
-                      title={member.status}
-                    />
+                  <div className="workspace-member-role">
+                    <NexusBadge variant={variant}>{roleLabels[member.role]}</NexusBadge>
+                    <time dateTime={member.joinedAt}>Joined {joinedDate.format(new Date(member.joinedAt))}</time>
                   </div>
-                </div>
+                </li>
               );
             })}
-          </div>
-
-          <div className="auth-security-strip" style={{ marginTop: "24px", marginBottom: 0, padding: "12px 16px", borderRadius: "8px", background: "rgba(255, 255, 255, 0.02)", border: "1px solid rgba(255, 255, 255, 0.05)" }}>
-            <span className="security-item" style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "rgba(255, 255, 255, 0.6)" }}>
-              <ShieldCheck size={14} style={{ color: "#4ecdc4" }} /> Role-Based Access Control
-            </span>
-            <span className="security-item" style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "rgba(255, 255, 255, 0.6)" }}>
-              <Shield size={14} style={{ color: "#b4a2f5" }} /> Strict Tenant Boundary
-            </span>
-          </div>
-        </div>
-      </div>
+          </ul>
+        </section>
+      </main>
     </div>
   );
 }

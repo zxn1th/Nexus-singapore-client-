@@ -1,5 +1,6 @@
 import { prisma } from "../../prisma";
 import { connectorFetch } from "../connectors/core/http-client";
+import { errorMessage } from "@/lib/error-message";
 
 /**
  * Flat watch: the user names an HDB flat once; NEXUS looks it up on the public valuation
@@ -59,9 +60,9 @@ export async function lookupFlat(text: string): Promise<FlatValue | FlatQuestion
     timeoutMs: LOOKUP_TIMEOUT_MS,
     maxRetries: 1,
   });
-  const data = (await res.json().catch(() => ({}))) as any;
+  const data = (await res.json().catch(() => ({}))) as (FlatValue | FlatQuestion | { ok?: false }) & { message?: string };
   if (!res.ok || !data?.ok) throw new Error(data?.message || `The flat valuation service did not answer (HTTP ${res.status}).`);
-  return data as FlatValue | FlatQuestion;
+  return data;
 }
 
 export const isQuestion = (v: FlatValue | FlatQuestion): v is FlatQuestion => "needs" in v;
@@ -147,8 +148,8 @@ export async function refreshWatches(workspaceId: string): Promise<FlatWatchLine
       if (value.rent.range) parts.push(`rent about ${money(value.rent.range.median)}/month`);
       out.push({ id: w.id, label: w.label, line: `${w.label}: ${parts.join("; ")}.`, median, change });
       await prisma.flatWatch.update({ where: { id: w.id }, data: snapshot(value) });
-    } catch (err: any) {
-      out.push({ id: w.id, label: w.label, line: `${w.label}: couldn't check this morning (${err?.message || "no answer"}).`, median: null, change: null });
+    } catch (err) {
+      out.push({ id: w.id, label: w.label, line: `${w.label}: couldn't check this morning (${errorMessage(err, "no answer")}).`, median: null, change: null });
     }
   }
   return out;

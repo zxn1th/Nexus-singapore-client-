@@ -4,7 +4,7 @@
   overflow: auto;
   overscroll-behavior: contain;
   padding: 6px 5px 28px;
-  color: #122c42;
+  color: var(--text);
   scrollbar-width: thin;
   scrollbar-color: #a3b7bc transparent;
   scrollbar-gutter: stable;
@@ -21,26 +21,26 @@
   align-items: center;
   gap: 14px;
   padding: 22px 20px;
-  background: white;
-  color: #142d44;
-  border: 1px solid #d5e2e5;
-  box-shadow: 0 2px 4px #11264105;
-  border-radius: 13px;
+  background: linear-gradient(135deg, #173448, var(--panel));
+  color: var(--text);
+  border: 1px solid var(--border);
+  box-shadow: var(--panel-shadow);
+  border-radius: 16px;
   text-align: left;
   font: 650 16px/1.36 var(--font);
   overflow-wrap: anywhere;
   transition: background-color .15s ease, border-color .15s ease;
 }
-.card svg:first-child { width: 42px; height: 42px; padding: 10px; border-radius: 12px; color: #006d63; background: #daf5ed; }
-.card:nth-child(3n + 2) svg:first-child { color: #2b5481; background: #e1eefc; }
-.card:nth-child(3n + 3) svg:first-child { color: #83521b; background: #fff1d9; }
-.card svg:last-child { width: 17px; color: #547180; }
-.card small, .empty { display: block; font: 450 13px/1.5 var(--font); color: #526877; margin-top: 3px; }
-.card:hover { border-color: #53a79e; background-color: #f9fffe; }
+.card svg:first-child { width: 42px; height: 42px; padding: 10px; border-radius: 12px; color: #8ceddb; background: #1b4b50; box-shadow: inset 0 1px 1px #ffffff30, 0 3px 5px #0002; }
+.card:nth-child(3n + 2) svg:first-child { color: #9bcdff; background: #203f62; }
+.card:nth-child(3n + 3) svg:first-child { color: #ffd696; background: #4b4035; }
+.card svg:last-child { width: 17px; color: var(--quiet); }
+.card small, .empty { display: block; font: 450 13px/1.5 var(--font); color: var(--muted); margin-top: 3px; }
+.card:hover { border-color: #53a79e; box-shadow: inset 0 0 0 1px #53a79e, var(--panel-shadow); }
 .link, .add { font: 600 14px/1.35 var(--font); padding: 10px 14px; border-radius: 9px; }
-.add { color: white; background: #006e63; }
-.add:hover { background: #005349; }
-.link { color: #00675e; padding-inline: 5px; }
+.add { color: #0c2839; background: var(--energy); box-shadow: inset 0 1px 0 #fff6, 0 2px 0 #327c77; }
+.add:hover { background: var(--energy-bright); }
+.link { color: var(--energy); padding-inline: 5px; }
 .link:hover { text-decoration: underline; }
 .brief { color: #f0f8ff; }
 .brief:not(:empty) { padding: 15px; background: #102940; border-radius: 12px; margin-top: 18px; }

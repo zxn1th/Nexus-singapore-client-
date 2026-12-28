@@ -249,6 +249,32 @@ async function runSmokeTest(ctx) {
       username: meUser && meUser.username,
       isAdmin: meUser && meUser.isAdmin,
     });
+    const runtimeRoot = path.join(fs.realpathSync(paths.userData), "runtime");
+    const managedRuntime = fs.realpathSync(runtime.dir).startsWith(runtimeRoot + path.sep);
+    const cacheFile = path.join(runtime.dir, ".next", "cache", "fetch-cache", "storage-smoke-fixture");
+    const cacheFixture = "Synthetic disposable cache";
+    if (managedRuntime) {
+      fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+      fs.writeFileSync(cacheFile, cacheFixture);
+    }
+    const storage = await request(`${origin}/api/me/desktop-storage`, {
+      headers: { cookie: `nexus_session=${sessionToken}` },
+    }).catch(() => ({ status: 0, body: "" }));
+    let usage;
+    try { usage = JSON.parse(storage.body).usage; } catch {}
+    step("device storage reports the packaged runtime and workspace data",
+      storage.status === 200 && usage?.workspaceBytes > 0 && usage.runtimeBytes === (buildInfo?.bundleBytes ?? null),
+      { status: storage.status, runtimeBytes: usage?.runtimeBytes });
+    if (managedRuntime) {
+      const cleanup = await request(`${origin}/api/me/desktop-storage`, {
+        method: "POST",
+        headers: { cookie: `nexus_session=${sessionToken}`, origin },
+      }).catch(() => ({ status: 0 }));
+      step("device storage measures and clears regenerable cache",
+        usage?.cacheBytes >= Buffer.byteLength(cacheFixture) && cleanup.status === 200 && !fs.existsSync(cacheFile),
+        { cacheBytes: usage?.cacheBytes, cleanupStatus: cleanup.status });
+    }
+
     if (process.env.NEXUS_SMOKE_CASES === "1") {
       await smokeCases({ origin, sessionToken, first: created, step, createIntakeWindow: ctx.createIntakeWindow });
     }

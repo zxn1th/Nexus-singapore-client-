@@ -38,21 +38,10 @@ export interface ModelMessage {
   name?: string;
 }
 
-export interface NexusToolParameterProperty {
-  type: string;
-  description?: string;
-  enum?: string[];
-  items?: NexusToolParameterProperty;
-}
-
 export interface NexusToolDefinition {
   name: string;
   description: string;
-  parameters: {
-    type: "object";
-    properties: Record<string, NexusToolParameterProperty>;
-    required?: string[];
-  };
+  parameters: z.core.JSONSchema.ObjectSchema;
 }
 
 export interface ModelUsage {
@@ -69,6 +58,7 @@ export interface GenerateOptions {
   timeoutMs?: number;
   tools?: NexusToolDefinition[];
   toolChoice?: "auto" | "none" | "required";
+  signal?: AbortSignal;
 }
 
 export interface GenerateResult {
@@ -81,7 +71,7 @@ export interface GenerateResult {
 }
 
 export interface GenerateStructuredOptions<T> extends GenerateOptions {
-  schema: z.ZodType<T, any, any>;
+  schema: z.ZodType<T>;
   schemaName?: string;
   schemaDescription?: string;
 }

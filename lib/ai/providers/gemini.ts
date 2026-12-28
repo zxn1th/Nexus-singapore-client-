@@ -109,7 +109,7 @@ export class GeminiProvider implements AIProvider {
         usage: result.usage,
         model: result.model,
       };
-    } catch (parseError) {
+    } catch {
       // Retry once with explicit format repair instruction
       const repairMessages: ModelMessage[] = [
         ...messages,

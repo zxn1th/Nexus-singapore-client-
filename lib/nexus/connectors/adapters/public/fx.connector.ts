@@ -7,6 +7,8 @@ import {
   ConnectorConnectionTestResult,
 } from "../../core/types";
 import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { errorMessage } from "@/lib/error-message";
+import { errorNumber, errorString } from "@/lib/error-details";
 
 export class FxCurrencyConnector implements NexusConnector {
   readonly key = "public_fx";
@@ -35,7 +37,7 @@ export class FxCurrencyConnector implements NexusConnector {
         };
       }
 
-      const data = (await res.json()) as any;
+      const data: { base?: string; date?: string; rates?: Record<string, number> } = await res.json();
       return {
         success: true,
         status: "CONNECTED",
@@ -43,12 +45,12 @@ export class FxCurrencyConnector implements NexusConnector {
         latencyMs: Date.now() - startTime,
         message: `Verified live FX rates (1 SGD = ${data.rates?.USD} USD).`,
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "ERROR",
         latencyMs: Date.now() - startTime,
-        error: err.message,
+        error: errorMessage(err, ""),
       };
     }
   }
@@ -100,10 +102,10 @@ export class FxCurrencyConnector implements NexusConnector {
   async executeTool(
     toolKey: string,
     _context: ConnectorExecutionContext,
-    input: Record<string, any>
+    input: Record<string, unknown>
   ): Promise<ConnectorToolResult> {
     try {
-      const from = (input.from || "SGD").toUpperCase();
+      const from = String(input.from || "SGD").toUpperCase();
 
       switch (toolKey) {
         case "fx.get_rate": {
@@ -119,7 +121,7 @@ export class FxCurrencyConnector implements NexusConnector {
           const res = await connectorFetch(url);
           if (!res.ok) throw new ConnectorHttpError(res.status, "FX_API_FAILED", "Failed to get FX rates.");
 
-          const data = (await res.json()) as any;
+          const data: { base?: string; date?: string; rates?: Record<string, number> } = await res.json();
           return {
             success: true,
             status: "SUCCESS",
@@ -137,8 +139,9 @@ export class FxCurrencyConnector implements NexusConnector {
 
         case "convert_currency":
         case "fx.convert": {
-          const to = (input.to || "USD").toUpperCase();
-          const amount = input.amount;
+          const to = String(input.to || "USD").toUpperCase();
+          const amount = Number(input.amount);
+          if (!Number.isFinite(amount)) throw new Error("Enter a valid amount to convert.");
 
           if (from === to) {
             return {
@@ -165,7 +168,7 @@ export class FxCurrencyConnector implements NexusConnector {
           const res = await connectorFetch(url);
           if (!res.ok) throw new ConnectorHttpError(res.status, "FX_API_FAILED", "Currency conversion failed.");
 
-          const data = (await res.json()) as any;
+          const data: { base?: string; date?: string; rates?: Record<string, number> } = await res.json();
           const rate = data.rates?.[to];
 
           return {
@@ -195,14 +198,14 @@ export class FxCurrencyConnector implements NexusConnector {
             isLive: true,
           };
       }
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "FAILED",
         error: {
-          code: err.code || "CONNECTOR_ERROR",
-          message: err.message || "Currency exchange error.",
-          retryAfterMs: err.retryAfterMs,
+          code: errorString(err, "code") || "CONNECTOR_ERROR",
+          message: errorMessage(err, "Currency exchange error."),
+          retryAfterMs: errorNumber(err, "retryAfterMs"),
         },
         fetchedAt: new Date().toISOString(),
         isLive: true,

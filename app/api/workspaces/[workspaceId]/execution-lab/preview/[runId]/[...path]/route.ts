@@ -4,6 +4,7 @@ import { getCurrentUser } from "@/lib/auth/server";
 import { requireWorkspaceAccess } from "@/lib/workspaces/authorization";
 import { executionLabService } from "@/lib/nexus/execution-lab/lab-service";
 import { checkExecutionLabGate } from "../../../_guard";
+import { errorMessage } from "@/lib/error-message";
 
 export const runtime = "nodejs";
 
@@ -86,8 +87,8 @@ async function proxyPreviewRequest(
         proxyReq.end();
       }
     });
-  } catch (err: any) {
-    return new NextResponse(`Preview forbidden: ${err.message}`, { status: 403 });
+  } catch (err) {
+    return new NextResponse(`Preview forbidden: ${errorMessage(err, "")}`, { status: 403 });
   }
 }
 

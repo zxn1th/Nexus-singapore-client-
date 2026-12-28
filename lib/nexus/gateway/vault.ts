@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { VaultCredentialRecord, IntegrationScope } from "./types";
+import { IntegrationScope } from "./types";
 import { prisma } from "../../prisma";
 
 /**
@@ -80,7 +80,7 @@ export class CredentialVault {
     userId: string;
     scope: IntegrationScope;
     credentialType: "OAUTH2" | "API_KEY" | "SERVICE_ACCOUNT" | "CUSTOM";
-    credentials: Record<string, any>;
+    credentials: Record<string, unknown>;
     refreshToken?: string;
     tokenExpiry?: Date;
     scopes?: string[];
@@ -175,7 +175,7 @@ export class CredentialVault {
     userId: string;
     targetScope?: IntegrationScope;
   }): Promise<{
-    credentials: Record<string, any>;
+    credentials: Record<string, unknown>;
     connectionId: string;
     scope: IntegrationScope;
     accountIdentifier?: string;

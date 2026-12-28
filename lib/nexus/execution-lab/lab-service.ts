@@ -118,7 +118,7 @@ export class ExecutionLabService {
 
   async cancelCommand(processId: string, workspaceId: string, runId: string): Promise<boolean> {
     const run = this.getRun(workspaceId, runId);
-    const success = await executionLabProcessRunner.cancelCommand(processId);
+    const success = await executionLabProcessRunner.cancelCommand(processId, workspaceId, runId);
     if (run && success) {
       run.status = "CANCELLED";
       run.updatedAt = new Date().toISOString();

@@ -4,6 +4,8 @@ import { prisma } from "@/lib/prisma";
 import { connectorRegistry } from "@/lib/nexus/connectors/registry";
 import { connectorAvailable } from "@/lib/nexus/product-profile";
 import { connectorService } from "@/lib/nexus/connectors/service";
+import { parseAllowedToolKeys } from "@/lib/nexus/connectors/permission-keys";
+import { z } from "zod";
 
 export const runtime = "nodejs";
 
@@ -15,6 +17,15 @@ export async function GET(
     const user = await apiUser();
     const { workspaceId } = await props.params;
     await requireWorkspaceAccess(user.id, workspaceId);
+
+    const statusKey = new URL(request.url).searchParams.get("statusFor");
+    if (statusKey) {
+      const connections = await prisma.connectorConnection.findMany({
+        where: { workspaceId, connectorDefinition: { key: statusKey } },
+        select: { id: true, status: true, accountIdentifier: true, lastSuccessfulAt: true },
+      });
+      return json({ connections });
+    }
 
     const connections = await prisma.connectorConnection.findMany({
       where: { workspaceId },
@@ -62,7 +73,7 @@ export async function GET(
           agentDeploymentId: p.agentDeploymentId,
           agentName: p.agentDeployment.agentDefinition.name,
           agentKey: p.agentDeployment.agentDefinition.key,
-          allowedToolKeys: p.allowedToolKeys ? JSON.parse(p.allowedToolKeys) : [],
+          allowedToolKeys: parseAllowedToolKeys(p.allowedToolKeys),
           status: p.status,
         })),
       };
@@ -84,25 +95,21 @@ export async function POST(
     const { workspaceId } = await props.params;
     await requireWorkspaceRole(user.id, workspaceId, ["OWNER", "ADMIN"]);
 
-    const body = await readJson<{
-      connectorKey: string;
-      displayName: string;
-      credentials: Record<string, any>;
-      config?: Record<string, any>;
-    }>(request);
-
-    if (!body.connectorKey || !body.displayName || !body.credentials) {
-      return json({ error: "Missing required fields." }, 400);
-    }
+    const body = z.object({
+      connectorKey: z.string().min(1),
+      displayName: z.string().trim().min(1).max(100),
+      credentials: z.record(z.string(), z.unknown()),
+      config: z.record(z.string(), z.unknown()).optional(),
+    }).parse(await readJson(request));
 
     const adapter = connectorRegistry.get(body.connectorKey);
     if (!adapter) {
       return json({ error: `Connector '${body.connectorKey}' not recognized.` }, 404);
     }
 
-    if (adapter.status === "COMING_SOON") {
+    if (adapter.status !== "ACTIVE" && adapter.status !== "BETA") {
       return json(
-        { error: `Connector '${adapter.name}' is coming soon and cannot be connected.` },
+        { error: `Connector '${adapter.name}' is unavailable.` },
         400
       );
     }
@@ -118,6 +125,8 @@ export async function POST(
         400
       );
     }
+
+    await connectorRegistry.ensureDefinitions();
 
     // 2. Save encrypted connection
     const connection = await connectorService.saveConnection({

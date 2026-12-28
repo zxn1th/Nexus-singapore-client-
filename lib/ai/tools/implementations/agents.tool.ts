@@ -24,12 +24,12 @@ export const listDeployedAgentsTool: NexusTool<ListAgentsInput> = {
       throw new Error("No active workspace in execution context.");
     }
 
-    const statusFilter = input.status === "ALL" ? undefined : input.status || "ACTIVE";
+    const statusFilter = input.status === "ALL" ? undefined : input.status === "PAUSED" ? "PAUSED" : "DEPLOYED";
 
     const deployments = await prisma.agentDeployment.findMany({
       where: {
         workspaceId: context.workspaceId,
-        ...(statusFilter ? { status: statusFilter as any } : {}),
+        ...(statusFilter ? { status: statusFilter } : {}),
       },
       include: {
         agentDefinition: true,

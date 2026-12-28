@@ -1,18 +1,15 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { errorMessage } from "@/lib/error-message";
+import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import {
   Activity,
   ArrowRight,
-  ArrowUpRight,
   Bot,
   Check,
-  CheckCircle2,
   CircleCheck,
   Clipboard,
-  Clock,
-  Code2,
   Cpu,
   Database,
   Download,
@@ -23,32 +20,23 @@ import {
   Key,
   Layers3,
   LockKeyhole,
-  Mail,
   MessageSquare,
   Pause,
-  Pencil,
   Play,
   Plug,
   RefreshCw,
   Send,
-  Share2,
-  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Terminal,
   Trash2,
   X,
-  Zap,
-  Copy,
-  Eye,
-  EyeOff,
   Settings,
 } from "lucide-react";
-import { NexusButton, NexusInput, useNexusToast } from "@/components/nexus/ui";
+import { NexusButton } from "@/components/nexus/ui";
 import { useNexus } from "@/lib/nexus/store";
-import { localDate, localTime } from "@/lib/nexus/format";
-import type { Artifact, Execution } from "@/lib/nexus/types";
+import type { Artifact } from "@/lib/nexus/types";
 import { Control, Layer, NexusMark } from "./Primitives";
 import Link from "next/link";
 import { useAuth } from "@/components/auth/AuthProvider";
@@ -56,6 +44,17 @@ import { userName } from "@/lib/auth/types";
 import SpatialApproval from "./SpatialApproval";
 import NexusBotExecutionPanel from "./NexusBotExecutionPanel";
 import { dedupeConnectionsByAccount } from "@/lib/nexus/connectors/connection-dedupe";
+
+interface ListedConnection {
+  id: string;
+  connectorKey: string;
+  connectorName: string;
+  displayName: string | null;
+  accountIdentifier?: string | null;
+  category: string;
+  toolKeys?: string[];
+  tools?: unknown[];
+}
 
 function AgentView() {
   const router = useRouter();
@@ -70,30 +69,30 @@ function AgentView() {
   const [actionLoading, setActionLoading] = useState(false);
   const [actionError, setActionError] = useState("");
   const [directPrompt, setDirectPrompt] = useState("");
-  const [workspaceConnectors, setWorkspaceConnectors] = useState<any[]>([]);
-  const [loadingConnectors, setLoadingConnectors] = useState(false);
+  const [connectorResult, setConnectorResult] = useState<{ key: string; connections: ListedConnection[] } | null>(null);
 
   const agent = realWorkforce.find(a => a.id === selectedId || a.agentKey === selectedId);
 
-  // Only the connections this agent's role can call (same rules as the runtime)
+  const agentId = agent?.id;
+  const connectorKey = `${workspaceId}/${agentId}`;
+  const currentConnections = connectorResult?.key === connectorKey ? connectorResult.connections : null;
+  const workspaceConnectors = currentConnections || [];
+  const loadingConnectors = Boolean(workspaceId && agentId && !currentConnections);
+
   useEffect(() => {
-    if (!workspaceId || !agent?.id) return;
-    let cancelled = false;
-    setLoadingConnectors(true);
-    setWorkspaceConnectors([]);
-    fetch(`/api/workspaces/${workspaceId}/deployments/${agent.id}/connector-access`)
-      .then(res => (res.ok ? res.json() : { connections: [] }))
-      .then((data: any) => {
-        if (!cancelled) setWorkspaceConnectors(data?.connections || []);
+    if (!workspaceId || !agentId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    fetch(`/api/workspaces/${workspaceId}/deployments/${agentId}/connector-access`, { signal })
+      .then(res => (res.ok ? res.json() : {}))
+      .then((data: { connections?: ListedConnection[] }) => {
+        if (!signal.aborted) setConnectorResult({ key: connectorKey, connections: data.connections || [] });
       })
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setLoadingConnectors(false);
+      .catch(() => {
+        if (!signal.aborted) setConnectorResult({ key: connectorKey, connections: [] });
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [workspaceId, agent?.id]);
+    return () => controller.abort();
+  }, [workspaceId, agentId, connectorKey]);
 
   if (!agent) return null;
 
@@ -114,8 +113,8 @@ function AgentView() {
         throw new Error(err.error || "Action failed");
       }
       await loadWorkforce(workspaceId);
-    } catch (e: any) {
-      setActionError(e.message || "Failed to update deployment");
+    } catch (e) {
+      setActionError(errorMessage(e, "Failed to update deployment"));
     } finally {
       setActionLoading(false);
     }
@@ -135,8 +134,8 @@ function AgentView() {
       }
       await loadWorkforce(workspaceId);
       useNexus.setState({ selectedId: null, panel: null });
-    } catch (e: any) {
-      setActionError(e.message || "Failed to retire agent");
+    } catch (e) {
+      setActionError(errorMessage(e, "Failed to retire agent"));
     } finally {
       setActionLoading(false);
     }
@@ -497,25 +496,23 @@ function ActivityView() {
 function ConnectionsView() {
   const router = useRouter();
   const workspaceId = useNexus(s => s.workspaceId);
-  const [connections, setConnections] = useState<any[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [connectorResult, setConnectorResult] = useState<{ workspaceId: string; connections: ListedConnection[] } | null>(null);
+  const connections = connectorResult?.workspaceId === workspaceId ? connectorResult.connections : [];
+  const loading = Boolean(workspaceId && connectorResult?.workspaceId !== workspaceId);
 
   useEffect(() => {
     if (!workspaceId) return;
-    let cancelled = false;
-    setLoading(true);
-    fetch(`/api/workspaces/${workspaceId}/connectors`)
-      .then(res => (res.ok ? res.json() : { connections: [] }))
-      .then((data: any) => {
-        if (!cancelled) setConnections(dedupeConnectionsByAccount(data?.connections || []));
+    const controller = new AbortController();
+    const { signal } = controller;
+    fetch(`/api/workspaces/${workspaceId}/connectors`, { signal })
+      .then(res => (res.ok ? res.json() : {}))
+      .then((data: { connections?: ListedConnection[] }) => {
+        if (!signal.aborted) setConnectorResult({ workspaceId, connections: dedupeConnectionsByAccount(data.connections || []) });
       })
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+      .catch(() => {
+        if (!signal.aborted) setConnectorResult({ workspaceId, connections: [] });
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [workspaceId]);
 
   const popularConnectors = [
@@ -785,17 +782,19 @@ function ResultView() {
   const [copiedCodeIndex, setCopiedCodeIndex] = useState<number | null>(null);
   const [elapsed, setElapsed] = useState(0);
 
+  const phase = execution?.phase;
+  const startedAt = execution?.startedAt;
   // Live timer while running
   useEffect(() => {
-    if (!execution || ["complete", "rejected", "idle"].includes(execution.phase)) {
+    if (!startedAt || !phase || ["complete", "rejected", "idle"].includes(phase)) {
       return;
     }
-    const start = new Date(execution.startedAt).getTime();
+    const start = Date.parse(startedAt);
     const interval = setInterval(() => {
       setElapsed(Math.max(0, Math.round((Date.now() - start) / 1000)));
     }, 500);
     return () => clearInterval(interval);
-  }, [execution?.phase, execution?.startedAt]);
+  }, [phase, startedAt]);
 
   // 1. Empty State (No execution yet)
   if (!execution) {
@@ -1680,58 +1679,7 @@ function SettingsView() {
   const { user, logout } = useAuth();
   const workspaceId = useNexus(s => s.workspaceId);
   const router = useRouter();
-  const { addToast } = useNexusToast();
-
-  const [googleClientId, setGoogleClientId] = useState("");
-  const [googleClientSecret, setGoogleClientSecret] = useState("");
-  const [googleHasSecret, setGoogleHasSecret] = useState(false);
-  const [showSecret, setShowSecret] = useState(false);
-  const [savingGoogle, setSavingGoogle] = useState(false);
-  const [copiedRedirect, setCopiedRedirect] = useState(false);
   const [error, setError] = useState("");
-
-  useEffect(() => {
-    fetch("/api/settings/google-oauth")
-      .then(res => (res.ok ? res.json() : null))
-      .then((data: any) => {
-        if (data) {
-          if (data.clientId) setGoogleClientId(data.clientId);
-          if (data.hasSecret) setGoogleHasSecret(true);
-        }
-      })
-      .catch(() => {});
-  }, []);
-
-  const handleSaveGoogleOAuth = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingGoogle(true);
-    try {
-      const endpoint = workspaceId
-        ? `/api/workspaces/${workspaceId}/settings/google-oauth`
-        : "/api/settings/google-oauth";
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          clientId: googleClientId,
-          clientSecret: googleClientSecret,
-        }),
-      });
-      const data = (await res.json()) as any;
-      if (!res.ok) throw new Error(data.error || "Failed to save Google OAuth settings.");
-      if (data.hasSecret) setGoogleHasSecret(true);
-      setGoogleClientSecret("");
-      addToast({
-        type: "success",
-        title: "Google OAuth Saved",
-        description: "Credentials active for Google Gmail, Calendar, and Drive.",
-      });
-    } catch (err: any) {
-      addToast({ type: "error", title: "Save Failed", description: err.message });
-    } finally {
-      setSavingGoogle(false);
-    }
-  };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
@@ -1879,146 +1827,11 @@ function SettingsView() {
         </div>
       )}
 
-      {/* Google OAuth 2.0 Credentials Card */}
-      <div
-        style={{
-          padding: "16px",
-          background: "rgba(66, 133, 244, 0.04)",
-          border: "1px solid rgba(66, 133, 244, 0.2)",
-          borderRadius: "12px",
-          display: "flex",
-          flexDirection: "column",
-          gap: "12px",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <div
-              style={{
-                width: "26px",
-                height: "26px",
-                borderRadius: "6px",
-                background: "rgba(66, 133, 244, 0.15)",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                color: "#4285F4",
-              }}
-            >
-              <Key size={14} />
-            </div>
-            <div>
-              <h4 style={{ margin: 0, fontSize: "13px", fontWeight: 600, color: "#fff" }}>
-                Google OAuth & Services
-              </h4>
-              <span style={{ fontSize: "10.5px", color: "rgba(255, 255, 255, 0.5)" }}>
-                Gmail · Calendar · Drive
-              </span>
-            </div>
-          </div>
-          <span
-            style={{
-              fontSize: "10px",
-              fontWeight: 600,
-              padding: "2px 8px",
-              borderRadius: "999px",
-              background: googleClientId && googleHasSecret ? "rgba(105, 240, 174, 0.15)" : "rgba(255, 171, 64, 0.15)",
-              color: googleClientId && googleHasSecret ? "#69F0AE" : "#FFAB40",
-              border: googleClientId && googleHasSecret ? "1px solid rgba(105, 240, 174, 0.3)" : "1px solid rgba(255, 171, 64, 0.3)",
-            }}
-          >
-            {googleClientId && googleHasSecret ? "Configured" : "Setup Required"}
-          </span>
-        </div>
-
-        <p style={{ fontSize: "11px", color: "rgba(255, 255, 255, 0.6)", margin: 0, lineHeight: 1.5 }}>
-          Required to connect Google Workspace tools. Changes are saved to runtime environment and persisted in <code>.env</code>.
-        </p>
-
-        <form onSubmit={handleSaveGoogleOAuth} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-          <div>
-            <NexusInput
-              id="ctx-google-client-id"
-              label="Google Client ID"
-              type="text"
-              value={googleClientId}
-              onChange={e => setGoogleClientId(e.target.value)}
-              placeholder="YOUR_CLIENT_ID.apps.googleusercontent.com"
-              disabled={savingGoogle}
-            />
-          </div>
-
-          <div>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "4px" }}>
-              <label style={{ fontSize: "11px", fontWeight: 500, color: "rgba(255, 255, 255, 0.7)" }}>
-                Google Client Secret {googleHasSecret && !googleClientSecret && <span style={{ color: "#69F0AE" }}>• Saved</span>}
-              </label>
-              <button
-                type="button"
-                onClick={() => setShowSecret(!showSecret)}
-                style={{ background: "transparent", border: "none", color: "#76b7ce", fontSize: "10px", cursor: "pointer", display: "flex", alignItems: "center", gap: "3px" }}
-              >
-                {showSecret ? <EyeOff size={11} /> : <Eye size={11} />}
-                <span>{showSecret ? "Hide" : "Show"}</span>
-              </button>
-            </div>
-            <NexusInput
-              id="ctx-google-client-secret"
-              type={showSecret ? "text" : "password"}
-              value={googleClientSecret}
-              onChange={e => setGoogleClientSecret(e.target.value)}
-              placeholder={googleHasSecret ? "•••••••••••••••••••••••• (saved)" : "GOCSPX-YOUR_CLIENT_SECRET"}
-              disabled={savingGoogle}
-            />
-          </div>
-
-          {/* Copy Redirect URI */}
-          <div
-            style={{
-              background: "rgba(0, 0, 0, 0.35)",
-              border: "1px solid rgba(255, 255, 255, 0.08)",
-              borderRadius: "6px",
-              padding: "8px 10px",
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "3px" }}>
-              <span style={{ fontSize: "9.5px", fontWeight: 600, color: "rgba(255, 255, 255, 0.5)", textTransform: "uppercase" }}>
-                Authorized Redirect URI
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  void navigator.clipboard.writeText("http://localhost:3000/api/connectors/oauth/callback");
-                  setCopiedRedirect(true);
-                  setTimeout(() => setCopiedRedirect(false), 2000);
-                }}
-                style={{
-                  background: "transparent",
-                  border: "none",
-                  color: copiedRedirect ? "#69F0AE" : "#76b7ce",
-                  fontSize: "10px",
-                  cursor: "pointer",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "3px",
-                }}
-              >
-                {copiedRedirect ? <Check size={11} /> : <Copy size={11} />}
-                <span>{copiedRedirect ? "Copied" : "Copy"}</span>
-              </button>
-            </div>
-            <code style={{ fontSize: "10px", color: "#00E5FF", fontFamily: "monospace", display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              http://localhost:3000/api/connectors/oauth/callback
-            </code>
-          </div>
-
-          <div style={{ marginTop: "4px" }}>
-            <NexusButton type="submit" variant="primary" size="sm" loading={savingGoogle} style={{ width: "100%" }}>
-              Save Google Credentials
-            </NexusButton>
-          </div>
-        </form>
-      </div>
+      {user.isAdmin && (
+        <Link href="/app/settings#google-connections" className="control secondary">
+          <Key size={16} /> Google server credentials
+        </Link>
+      )}
 
       {/* Preferences Info */}
       <div

@@ -8,7 +8,6 @@ const { DatabaseSync } = require("node:sqlite");
 const USERNAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{2,31}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const { MIN_PASSWORD_LENGTH, passwordProblem } = require("./password-policy");
-// eslint-disable-next-line @typescript-eslint/no-require-imports -- Electron main process (CommonJS), like the lines above
 const { RESERVED_EMAIL_MESSAGE, RESERVED_NAME_MESSAGE, isReservedEmail, isReservedUsername } = require("./reserved-identity");
 
 function openDb(dbPath) {

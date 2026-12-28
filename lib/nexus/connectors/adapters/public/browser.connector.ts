@@ -6,9 +6,24 @@ import {
   ConnectorToolResult,
   ConnectorConnectionTestResult,
 } from "../../core/types";
-import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { connectorFetch } from "../../core/http-client";
 import { parsePublicUrl, safePublicFetch, urlMayCarryData } from "../../core/safe-url";
 import { extractPageBasics, type PageBasics } from "./page-basics";
+import { errorMessage } from "@/lib/error-message";
+
+interface DuckDuckGoTopic {
+  Text?: string;
+  FirstURL?: string;
+  Topics?: DuckDuckGoTopic[];
+}
+interface DuckDuckGoAnswer {
+  Heading?: string;
+  Answer?: string;
+  AbstractText?: string;
+  AbstractURL?: string;
+  AbstractSource?: string;
+  RelatedTopics?: DuckDuckGoTopic[];
+}
 
 export class DuckDuckGoBrowserConnector implements NexusConnector {
   readonly key = "public_browser";
@@ -44,7 +59,7 @@ export class DuckDuckGoBrowserConnector implements NexusConnector {
         };
       }
 
-      const data = (await res.json()) as any;
+      const data: DuckDuckGoAnswer = await res.json();
       return {
         success: true,
         status: "CONNECTED",
@@ -52,12 +67,12 @@ export class DuckDuckGoBrowserConnector implements NexusConnector {
         latencyMs: Date.now() - startTime,
         message: `Verified DuckDuckGo search connection (${data.Heading || "Active"}).`,
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "ERROR",
         latencyMs: Date.now() - startTime,
-        error: err.message,
+        error: errorMessage(err, ""),
       };
     }
   }
@@ -106,7 +121,7 @@ export class DuckDuckGoBrowserConnector implements NexusConnector {
         requiredScopes: [],
         // Reading a page is harmless; an address that can carry data out is not. A hidden instruction in
         // an email or file could otherwise make the AI "visit" https://bad.example/?d=<private data>.
-        approvalWhen: (input: { url?: string }) => urlMayCarryData(input?.url),
+        approvalWhen: (input) => urlMayCarryData(typeof input.url === "string" ? input.url : undefined),
         inputSchema: z.object({
           url: z.string().url().describe("The public HTTP or HTTPS web page URL to inspect"),
           maxCharacters: z
@@ -125,9 +140,8 @@ export class DuckDuckGoBrowserConnector implements NexusConnector {
   async executeTool(
     toolKey: string,
     context: ConnectorExecutionContext,
-    input: any
+    input: Record<string, unknown>
   ): Promise<ConnectorToolResult> {
-    const startTime = Date.now();
 
     try {
       switch (toolKey) {
@@ -155,7 +169,7 @@ export class DuckDuckGoBrowserConnector implements NexusConnector {
             });
 
             if (instantRes.ok) {
-              const data = (await instantRes.json()) as any;
+              const data: DuckDuckGoAnswer = await instantRes.json();
               if (data.Answer) {
                 directAnswer = data.Answer;
               }
@@ -240,7 +254,7 @@ export class DuckDuckGoBrowserConnector implements NexusConnector {
         }
 
         case "browser.quick_answer": {
-          const query = input.query.trim();
+          const query = String(input.query || "").trim();
           const instantUrl = `${DuckDuckGoBrowserConnector.DDG_INSTANT_API}?q=${encodeURIComponent(
             query
           )}&format=json&no_html=1&skip_disambig=1`;
@@ -254,7 +268,7 @@ export class DuckDuckGoBrowserConnector implements NexusConnector {
             throw new Error(`DuckDuckGo Instant API returned HTTP ${res.status}`);
           }
 
-          const data = (await res.json()) as any;
+          const data: DuckDuckGoAnswer = await res.json();
 
           return {
             success: true,
@@ -343,13 +357,13 @@ export class DuckDuckGoBrowserConnector implements NexusConnector {
             isLive: false,
           };
       }
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "FAILED",
         error: {
           code: "EXECUTION_FAILED",
-          message: err.message || "Browser operation failed.",
+          message: errorMessage(err, "Browser operation failed."),
         },
         fetchedAt: new Date().toISOString(),
         isLive: false,
@@ -379,7 +393,7 @@ export class DuckDuckGoBrowserConnector implements NexusConnector {
       );
       if (!linkMatch) continue;
 
-      let rawUrl = linkMatch[1];
+      const rawUrl = linkMatch[1];
       const rawTitle = linkMatch[2];
 
       // DDG redirects URLs via /l/?uddg=<encoded_url>

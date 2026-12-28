@@ -190,6 +190,50 @@ async function runSecuritySuite() {
   });
   assert.equal(revokedResult.success, false, "Revoked agent must fail");
   assert.equal(revokedResult.error?.code, "TOOL_NOT_AUTHORIZED", "Must return TOOL_NOT_AUTHORIZED");
+  const permissionsForDeployment = () => connectorService.getPermittedToolsForAgent({
+    workspaceId: workspaceA,
+    agentDeploymentId: testDeployment.id,
+  });
+  assert.ok(!(await permissionsForDeployment()).some((tool) => tool.connectionId === connectionA.id),
+    "Revoked connection must not be advertised as callable");
+
+  async function attemptRead() {
+    return connectorService.executeTool({
+      workspaceId: workspaceA,
+      userId: testUser,
+      connectionId: connectionA.id,
+      agentDeploymentId: testDeployment.id,
+      toolKey: "github.list_repositories",
+      input: {},
+    });
+  }
+  await connectorService.setAgentPermissions({
+    workspaceId: workspaceA,
+    agentDeploymentId: testDeployment.id,
+    connectorConnectionId: connectionA.id,
+    allowedToolKeys: [],
+  });
+  assert.equal((await attemptRead()).error?.code, "TOOL_KEY_DENIED", "An empty allowlist grants no tools");
+  const permissionWhere = {
+    agentDeploymentId_connectorConnectionId: {
+      agentDeploymentId: testDeployment.id,
+      connectorConnectionId: connectionA.id,
+    },
+  };
+  await prisma.agentConnectorPermission.update({ where: permissionWhere, data: { allowedToolKeys: "null" } });
+  assert.equal((await attemptRead()).error?.code, "TOOL_KEY_DENIED", "Invalid stored permissions deny safely");
+  assert.ok(!(await permissionsForDeployment()).some((tool) => tool.connectionId === connectionA.id));
+
+  await assert.rejects(connectorService.setAgentPermissionsBatch({
+    workspaceId: workspaceA,
+    connectorConnectionId: connectionA.id,
+    updates: [
+      { agentDeploymentId: testDeployment.id, allowedToolKeys: ["github.list_repositories"] },
+      { agentDeploymentId: "missing-deployment", allowedToolKeys: [] },
+    ],
+  }));
+  assert.equal((await prisma.agentConnectorPermission.findUniqueOrThrow({ where: permissionWhere })).allowedToolKeys,
+    "null", "A rejected batch must leave every original grant intact");
   console.log("   ✓ Revoked permission enforced: agent denied (TOOL_NOT_AUTHORIZED)");
 
   // 4. High-Impact Action Safety (Phase 6 Approval Readiness)

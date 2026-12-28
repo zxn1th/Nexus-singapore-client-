@@ -155,12 +155,11 @@ export const terminalGetStatusTool: NexusTool = {
   requiredPermissions: ["READ_LOCAL"],
   inputSchema: z.object({
     processId: z.string().describe("Process identifier"),
+    runId: z.string().optional().describe("Run identifier"),
   }),
-  execute: async (_context: NexusToolContext, input: { processId: string }) => {
-    const state = executionLabService["runs"];
-    // Lookup across active runner processes
+  execute: async (context: NexusToolContext, input: { processId: string; runId?: string }) => {
     const { executionLabProcessRunner } = await import("@/lib/nexus/execution-lab/process-runner");
-    const proc = executionLabProcessRunner.getProcessStatus(input.processId);
+    const proc = executionLabProcessRunner.getProcessStatus(input.processId, context.workspaceId, input.runId || context.commandId || "default");
     if (!proc) {
       return { found: false, message: `Process ${input.processId} not found or has finished.` };
     }

@@ -3,9 +3,9 @@
 // Creates its own throwaway database, so it can run on any machine:
 //   npm run test:ai-setup
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { migrateDatabase } from "./lib/migrate-db.mjs";
 import fs from "node:fs";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
@@ -13,6 +13,7 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ai-setup-test-"));
 const DB_URL = `file:${path.join(TMP, "test.db").replace(/\\/g, "/")}`;
 migrateDatabase(DB_URL);
 process.env.DATABASE_URL = DB_URL;
+process.env.NEXUS_CREDENTIAL_ENCRYPTION_KEY = randomBytes(32).toString("hex");
 process.env.NEXUS_AI_SETTINGS_PATH = path.join(TMP, "no-settings.json");
 for (const key of ["AI_PROVIDER", "NEXUS_ALLOW_DETERMINISTIC", "NVIDIA_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"]) {
   delete process.env[key];
@@ -40,11 +41,11 @@ function withNodeEnv(value, fn) {
   }
 }
 
-const ollamaRunning = await new Promise((resolve) => {
-  const socket = net.connect(11434, "127.0.0.1");
-  socket.once("connect", () => (socket.destroy(), resolve(true)));
-  socket.once("error", () => resolve(false));
-});
+// Make the no-provider checks independent of any real Ollama installation on the machine.
+const { universalProviderRegistry } = await import("../lib/ai/universal-registry.ts");
+const ollama = universalProviderRegistry.getAdapter("OLLAMA");
+const testOllama = ollama.testConnection;
+ollama.testConnection = async () => ({ success: false, latencyMs: 0, status: "UNREACHABLE" });
 
 const RUN = `aisetup_${Date.now()}`;
 const userId = `${RUN}_user`;
@@ -116,53 +117,84 @@ try {
     assert.match(err.message, /free/);
   });
 
-  if (ollamaRunning) {
-    console.log("skip - a local Ollama is running, so this PC does have an AI; the no-AI checks below need it stopped");
-  } else {
-    await check("with no AI anywhere, the shipped app refuses instead of answering with canned text", async () => {
-      process.env.NODE_ENV = "production";
-      await assert.rejects(ai.connectionService.resolveActiveProvider(workspaceId, { userId }), (err) => ai.isAiNotConfigured(err));
+  await check("a workspace never borrows another workspace's AI credentials", async () => {
+    const anotherWorkspaceId = `${RUN}_other_ws`;
+    await prisma.workspace.create({
+      data: { id: anotherWorkspaceId, name: "Other Workspace", slug: anotherWorkspaceId, type: "BUSINESS", ownerId: userId },
+    });
+    await prisma.workspaceMember.create({ data: { workspaceId: anotherWorkspaceId, userId, role: "OWNER" } });
+    const stored = await import("../lib/ai/store.ts");
+    const fixtureKey = "fixture-credential-for-other-workspace";
+    const connection = await ai.connectionService.saveConnection(anotherWorkspaceId, userId, {
+      name: "Fixture OpenAI",
+      providerType: "OPENAI",
+      defaultModel: "gpt-4o-mini",
+      apiKey: fixtureKey,
+      isDefault: true,
     });
 
-    await check("a command typed with no AI gets the 'connect an AI' reply and a link to AI Setup", async () => {
-      process.env.NODE_ENV = "production";
-      const events = [];
-      const res = await executeNexusCommand({
-        userId,
-        workspaceId,
-        contextType: "WORKSPACE",
-        command: "Write a caption for my bakery",
-        onEvent: (e) => events.push(e),
-      });
-      // The SSE route streams these events as they happen, then the returned result as command.result,
-      // so the browser sees command.failed first; it must already carry the setup route.
-      const failed = events.find((e) => e.type === "command.failed");
-      assert.ok(failed, "command.failed is streamed before the final result");
-      assert.equal(failed.payload?.status, "AI_NOT_CONFIGURED");
-      assert.equal(failed.actionRoute, `/app/w/${workspaceId}/ai`);
-      assert.equal(failed.message, ai.AI_NOT_CONFIGURED_MESSAGE);
-      assert.equal(res.status, "FAILED");
-      assert.equal(res.result.status, "AI_NOT_CONFIGURED");
-      assert.equal(res.result.content, ai.AI_NOT_CONFIGURED_MESSAGE);
-      assert.equal(res.result.navigationRoute, `/app/w/${workspaceId}/ai`);
-      const reply = await prisma.message.findFirst({ where: { conversationId: res.conversationId, role: "NEXUS" } });
-      assert.equal(reply.content, ai.AI_NOT_CONFIGURED_MESSAGE, "the conversation shows the same plain message");
-    });
+    try {
+      stored.saveStoredSettings(anotherWorkspaceId, { provider: "openai", apiKey: fixtureKey });
+      assert.equal(stored.getStoredSettings(anotherWorkspaceId)?.apiKey, fixtureKey);
+      assert.equal(stored.getStoredSettings(workspaceId), null);
+      assert.equal(stored.getStoredSettings(), null);
+      stored.resetStoredSettings(anotherWorkspaceId);
 
-    await check("in development the template engine still stands in, and says it is the template engine", async () => {
-      process.env.NODE_ENV = "development";
-      const runtime = await ai.connectionService.resolveActiveProvider(workspaceId, { userId });
-      assert.equal(runtime.providerType, "DETERMINISTIC", "so features like reel captions can tell it is not a real model");
-    });
+      const own = await ai.connectionService.resolveActiveProvider(anotherWorkspaceId, { userId });
+      assert.equal(own.connectionId, connection.id);
+      const current = await ai.connectionService.resolveActiveProvider(workspaceId, { userId });
+      assert.notEqual(current.connectionId, connection.id);
+      assert.notEqual(current.config.apiKey, fixtureKey);
+    } finally {
+      stored.resetStoredSettings(anotherWorkspaceId);
+      await ai.connectionService.deleteConnection(connection.id, anotherWorkspaceId);
+    }
+  });
 
-    await check("the Getting started tour only runs on a real AI, never the template engine", async () => {
-      process.env.NODE_ENV = "production";
-      assert.equal(await setupAi.resolveTourAi(workspaceId, userId), null, "no AI: the tour sends you to the setup guide");
-      process.env.NODE_ENV = "development";
-      assert.equal(await setupAi.resolveTourAi(workspaceId, userId), null, "the template engine doesn't count as your AI");
+  await check("with no AI anywhere, the shipped app refuses instead of answering with canned text", async () => {
+    process.env.NODE_ENV = "production";
+    await assert.rejects(ai.connectionService.resolveActiveProvider(workspaceId, { userId }), (err) => ai.isAiNotConfigured(err));
+  });
+
+  await check("a command typed with no AI gets the 'connect an AI' reply and a link to AI Setup", async () => {
+    process.env.NODE_ENV = "production";
+    const events = [];
+    const res = await executeNexusCommand({
+      userId,
+      workspaceId,
+      contextType: "WORKSPACE",
+      command: "Write a caption for my bakery",
+      onEvent: (e) => events.push(e),
     });
-  }
+    // The SSE route streams these events as they happen, then the returned result as command.result,
+    // so the browser sees command.failed first; it must already carry the setup route.
+    const failed = events.find((e) => e.type === "command.failed");
+    assert.ok(failed, "command.failed is streamed before the final result");
+    assert.equal(failed.payload?.status, "AI_NOT_CONFIGURED");
+    assert.equal(failed.actionRoute, `/app/w/${workspaceId}/ai`);
+    assert.equal(failed.message, ai.AI_NOT_CONFIGURED_MESSAGE);
+    assert.equal(res.status, "FAILED");
+    assert.equal(res.result.status, "AI_NOT_CONFIGURED");
+    assert.equal(res.result.content, ai.AI_NOT_CONFIGURED_MESSAGE);
+    assert.equal(res.result.navigationRoute, `/app/w/${workspaceId}/ai`);
+    const reply = await prisma.message.findFirst({ where: { conversationId: res.conversationId, role: "NEXUS" } });
+    assert.equal(reply.content, ai.AI_NOT_CONFIGURED_MESSAGE, "the conversation shows the same plain message");
+  });
+
+  await check("in development the template engine still stands in, and says it is the template engine", async () => {
+    process.env.NODE_ENV = "development";
+    const runtime = await ai.connectionService.resolveActiveProvider(workspaceId, { userId });
+    assert.equal(runtime.providerType, "DETERMINISTIC", "so features like reel captions can tell it is not a real model");
+  });
+
+  await check("the Getting started tour only runs on a real AI, never the template engine", async () => {
+    process.env.NODE_ENV = "production";
+    assert.equal(await setupAi.resolveTourAi(workspaceId, userId), null, "no AI: the tour sends you to the setup guide");
+    process.env.NODE_ENV = "development";
+    assert.equal(await setupAi.resolveTourAi(workspaceId, userId), null, "the template engine doesn't count as your AI");
+  });
 } finally {
+  ollama.testConnection = testOllama;
   process.env.NODE_ENV = "development";
   await prisma.$disconnect();
   fs.rmSync(TMP, { recursive: true, force: true });

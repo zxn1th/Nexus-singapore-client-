@@ -5,10 +5,7 @@ import {
   requireActiveSubscription,
   SubscriptionAccessError,
 } from "../lib/auth/subscription.ts";
-import {
-  syncIdentity,
-  serializeUser,
-} from "../lib/auth/server.ts";
+import { syncIdentity } from "../lib/auth/server.ts";
 import {
   grantOrExtendTrial,
   approveAndActivateUser,

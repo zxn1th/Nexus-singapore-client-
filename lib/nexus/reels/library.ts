@@ -1,3 +1,4 @@
+import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -122,7 +123,7 @@ export async function streamVideoFile(folder: string, fileName: string, body: Re
     },
   });
   try {
-    await pipeline(Readable.fromWeb(body as any), limiter, fs.createWriteStream(temp));
+    await pipeline(Readable.fromWeb(body as NodeReadableStream<Uint8Array>), limiter, fs.createWriteStream(temp));
     const handle = await fsp.open(temp, "r");
     const head = Buffer.alloc(16);
     try {

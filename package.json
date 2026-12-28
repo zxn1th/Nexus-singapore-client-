@@ -51,13 +51,21 @@
     "test:telemetry": "node --import tsx scripts/verify-telemetry.mjs",
     "test:memory": "node --import tsx scripts/verify-memory.mjs",
     "test:connectors": "node --import tsx scripts/verify-connectors.mjs",
+    "test:mcp": "node --import tsx scripts/verify-mcp.mjs",
     "test:oauth": "node --import tsx scripts/verify-oauth.mjs",
     "test:connector-security": "node --import tsx scripts/verify-connector-security.mjs",
     "test:workflows": "node --import tsx scripts/verify-workflows-e2e.mjs",
     "test:hub-panel": "node --import tsx scripts/verify-integration-hub-and-panel.mjs",
     "test:execution-lab": "node --import tsx scripts/verify-execution-lab.mjs",
     "test:tool-activity": "node --import tsx scripts/verify-tool-activity-stream.mjs",
-    "test:agents": "node scripts/test-all-51-agents-live.mjs",
+    "test:desktop-lifecycle": "node desktop/scripts/verify-lifecycle.mjs",
+    "test:desktop-storage": "node --import tsx scripts/verify-desktop-storage.mjs",
+    "test:workspace-boundaries": "node --import tsx scripts/verify-workspace-boundaries.mjs",
+    "test:command-stream": "node --import tsx scripts/verify-command-stream.mjs",
+    "test:page-import": "node --import tsx scripts/verify-page-import.mjs",
+    "test:brain-storage": "node --import tsx scripts/verify-brain-storage.mjs",
+    "test:agent-runtime": "node --import tsx scripts/verify-agent-runtime.mjs",
+    "test:agents": "node --import tsx scripts/verify-nexusbot-ecosystem.mjs",
     "nexus:grant-agent": "node --import tsx scripts/grant-agent.mjs",
     "desktop:icon": "node desktop/scripts/make-icon.mjs",
     "desktop:prepare": "node desktop/scripts/prepare-standalone.mjs",
@@ -111,18 +119,18 @@
     "date-fns": "^4.4.0",
     "drizzle-orm": "0.45.2",
     "embla-carousel-react": "^8.6.0",
-    "firebase": "^12.19.0",
-    "firebase-admin": "^14.5.0",
+    "firebase": "^13.5.1",
+    "firebase-admin": "^14.7.0",
     "input-otp": "^1.4.2",
     "lucide-react": "^1.31.0",
     "motion": "^12.23.0",
-    "next": "16.4.6",
+    "next": "16.5.3",
     "next-themes": "^0.4.6",
     "qrcode": "1.5.4",
     "radix-ui": "^1.6.7",
-    "react": "19.2.6",
+    "react": "19.2.9",
     "react-day-picker": "^10.0.1",
-    "react-dom": "19.2.6",
+    "react-dom": "19.2.9",
     "react-hook-form": "^7.85.0",
     "react-resizable-panels": "^4.12.2",
     "recharts": "^3.8.0",
@@ -134,7 +142,7 @@
     "three": "^0.180.0",
     "unpdf": "3.1.0",
     "vaul": "^1.1.2",
-    "zod": "^3.25.76",
+    "zod": "^4.6.7",
     "zustand": "^5.0.8"
   },
   "devDependencies": {
@@ -154,7 +162,7 @@
     "electron": "^45.0.0",
     "electron-builder": "^26.18.0",
     "eslint": "9.39.4",
-    "eslint-config-next": "16.4.6",
+    "eslint-config-next": "16.5.3",
     "firebase-tools": "^15.32.1",
     "json-rpc-2.0": "1.7.1",
     "jsqr": "1.4.0",
@@ -162,19 +170,32 @@
     "prettier": "^3.8.3",
     "prisma": "^6.19.3",
     "raw-body": "3.0.2",
-    "react-server-dom-webpack": "19.2.6",
+    "react-server-dom-webpack": "19.2.9",
     "tailwindcss": "4.2.1",
     "tsx": "^4.23.15",
     "tw-animate-css": "^1.4.0",
     "typescript": "5.9.3",
     "vinext": "1.0.0-beta.5",
-    "vite": "8.0.13",
+    "vite": "8.1.7",
     "wrangler": "4.92.0"
   },
   "type": "module",
   "overrides": {
     "miniflare": {
-      "sharp": "0.35.5"
+      "sharp": "0.35.5",
+      "undici": "^7.30.1",
+      "ws": "^8.23.4"
+    },
+    "@prisma/config": {
+      "deepmerge-ts": "^8.0.1",
+      "effect": "^3.22.1"
+    },
+    "@cloudflare/vite-plugin": {
+      "ws": "^8.23.4"
+    },
+    "brace-expansion@^1.1.0": "^1.1.22",
+    "vinext": {
+      "image-size": "^2.4.0"
     }
   }
 }

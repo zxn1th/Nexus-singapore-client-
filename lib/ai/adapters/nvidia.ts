@@ -1,3 +1,4 @@
+import { chatCompletion, toolArguments } from "./chat-wire";
 import type {
   UniversalLLMAdapter,
   AdapterConfig,
@@ -10,6 +11,8 @@ import type {
 } from "../types";
 import { NVIDIA_DEFAULT_MODEL } from "../starter-models";
 import { validateAndNormalizeBaseUrl } from "../security";
+import { errorMessage } from "@/lib/error-message";
+import { errorString } from "@/lib/error-details";
 
 export class NvidiaAdapter implements UniversalLLMAdapter {
   type = "NVIDIA" as const;
@@ -95,15 +98,15 @@ export class NvidiaAdapter implements UniversalLLMAdapter {
         message: "NVIDIA API endpoint connected and validated.",
         toolCallingVerified: true,
       };
-    } catch (err: any) {
+    } catch (err) {
       const latencyMs = Date.now() - start;
-      const isAbort = err.name === "AbortError";
+      const isAbort = errorString(err, "name") === "AbortError";
       return {
         success: false,
         latencyMs,
         status: isAbort ? "UNREACHABLE" : "ERROR",
         model: config.defaultModel || NVIDIA_DEFAULT_MODEL,
-        error: isAbort ? "Connection timed out." : err.message || "Failed to reach NVIDIA endpoint.",
+        error: isAbort ? "Connection timed out." : errorMessage(err, "Failed to reach NVIDIA endpoint."),
       };
     } finally {
       clearTimeout(timer);
@@ -194,7 +197,7 @@ export class NvidiaAdapter implements UniversalLLMAdapter {
           ...(config.customHeaders || {}),
         },
         body: JSON.stringify(payload),
-        signal: controller.signal,
+        signal: options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal,
       });
 
       if (!response.ok) {
@@ -202,7 +205,7 @@ export class NvidiaAdapter implements UniversalLLMAdapter {
         throw new Error(`NVIDIA API HTTP ${response.status}: ${errorText.slice(0, 300)}`);
       }
 
-      const data = (await response.json()) as any;
+      const data = chatCompletion.parse(await response.json());
       const choice = data.choices?.[0];
       const message = choice?.message;
 
@@ -211,22 +214,16 @@ export class NvidiaAdapter implements UniversalLLMAdapter {
         // NVIDIA NIM model constraint: "This model only supports single tool-calls at once!"
         const singleCallList = message.tool_calls.slice(0, 1);
         for (const tc of singleCallList) {
-          let parsedArgs = {};
-          try {
-            parsedArgs = typeof tc.function?.arguments === "string" ? JSON.parse(tc.function.arguments) : tc.function?.arguments || {};
-          } catch {
-            parsedArgs = {};
-          }
           toolCalls.push({
             id: tc.id || `tc_${Date.now()}`,
             name: tc.function?.name || "unknown",
-            arguments: parsedArgs,
+            arguments: toolArguments(tc.function?.arguments),
           });
         }
       }
 
       return {
-        text: message?.content || (message as any)?.reasoning_content || "",
+        text: message?.content || message?.reasoning_content || "",
         toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
         finishReason: choice?.finish_reason,
         model: data.model || model,
@@ -242,7 +239,7 @@ export class NvidiaAdapter implements UniversalLLMAdapter {
     }
   }
 
-  private formatMessages(messages: ModelMessage[]): any[] {
+  private formatMessages(messages: ModelMessage[]) {
     return messages.map((m) => {
       if (m.role === "tool") {
         return {

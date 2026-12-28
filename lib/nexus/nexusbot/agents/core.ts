@@ -218,7 +218,7 @@ export const aiDataAgent: NexusBotAgentContract = {
     analysisType: z.enum(["SUMMARY", "RUNWAY", "COHORT", "ANOMALY", "CORRELATION"]).default("SUMMARY"),
   }),
   outputSchema: z.object({
-    computedMetrics: z.record(z.any()),
+    computedMetrics: z.record(z.string(), z.unknown()),
     statisticalAnomalies: z.array(z.string()),
     projections: z.string(),
     recommendations: z.array(z.string()),
@@ -421,7 +421,7 @@ export const aiAutomationAgent: NexusBotAgentContract = {
     maxRetries: z.number().default(3),
   }),
   outputSchema: z.object({
-    workflowDag: z.record(z.any()),
+    workflowDag: z.record(z.string(), z.unknown()),
     errorHandlingPolicy: z.string(),
     payloadSchema: z.string(),
   }),
@@ -669,7 +669,7 @@ export const aiMarketingAgent: NexusBotAgentContract = {
   outputSchema: z.object({
     gtmPlaybook: z.string(),
     icpProfiles: z.array(z.string()),
-    channelAllocation: z.record(z.string()),
+    channelAllocation: z.record(z.string(), z.string()),
     kpiMilestones: z.array(z.string()),
   }),
   instructions: `You are the NEXUS Marketing Specialist.
@@ -772,7 +772,7 @@ export const aiTravelPlanningAgent: NexusBotAgentContract = {
   outputSchema: z.object({
     destinationOverview: z.string(),
     dailyItinerary: z.array(z.object({ day: z.number(), morning: z.string(), afternoon: z.string(), evening: z.string() })),
-    budgetEstimates: z.record(z.string()),
+    budgetEstimates: z.record(z.string(), z.string()),
   }),
   instructions: `You are the NEXUS Travel Planning Specialist.
 1. Construct Day-by-Day travel itineraries organized by geographic proximity to minimize unnecessary transit times.

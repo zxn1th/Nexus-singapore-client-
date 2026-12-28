@@ -1,7 +1,6 @@
-import { ensureArtifactsDir } from "../artifact-store";
+import { z } from "zod";
+import type { AIProvider } from "@/lib/ai/types";
 import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import {
   DEMO_BANNER_MD,
   DEMO_SUMMARY_PREFIX,
@@ -15,6 +14,9 @@ import type { ToolExecutionEvent } from "@/lib/ai/tools/executor";
 
 const publicBrowserConnector = new DuckDuckGoBrowserConnector();
 const fxConnector = new FxCurrencyConnector();
+const rateValue = z.union([z.number(), z.string()]);
+const exchangeRate = z.object({ impliedRate: rateValue.optional(), rate: rateValue.optional() });
+const travelSearch = z.object({ results: z.array(z.object({ title: z.string().optional(), url: z.string().optional() })).optional() });
 
 type ConnectorCallResult = { success: boolean; data?: unknown; error?: { code: string; message: string } };
 
@@ -64,7 +66,7 @@ export interface TravelPreferences {
 
 export async function executeTravelPlanningWorkflow(options?: {
   preferences?: Partial<TravelPreferences>;
-  aiProvider?: any;
+  aiProvider?: Pick<AIProvider, "generate">;
   onToolEvent?: (event: ToolExecutionEvent) => void;
 }): Promise<WorkflowExecutionResult> {
   const prefs: TravelPreferences = {
@@ -95,7 +97,8 @@ export async function executeTravelPlanningWorkflow(options?: {
       )
     );
     // fx.convert reports the rate as impliedRate (rate only for same-currency parity).
-    const liveRate = Number((fxRes.data as any)?.impliedRate ?? (fxRes.data as any)?.rate);
+    const rate = exchangeRate.safeParse(fxRes.data).data;
+    const liveRate = Number(rate?.impliedRate ?? rate?.rate);
     if (fxRes.success && Number.isFinite(liveRate) && liveRate > 0) {
       eurToSgdRate = liveRate;
       fxIsLive = true;
@@ -146,8 +149,9 @@ export async function executeTravelPlanningWorkflow(options?: {
         searchInput
       )
     );
-    if (searchRes.success && Array.isArray((searchRes.data as any)?.results)) {
-      for (const r of (searchRes.data as any).results.slice(0, 2)) {
+    const results = travelSearch.safeParse(searchRes.data).data?.results;
+    if (searchRes.success && results) {
+      for (const r of results.slice(0, 2)) {
         if (r.url && r.title) {
           sources.push({ title: r.title, url: r.url });
         }
@@ -256,17 +260,6 @@ export async function executeTravelPlanningWorkflow(options?: {
 ${sources.map((s) => `- [${s.title}](${s.url})`).join("\n")}
 `;
 
-  // Write artifact to disk
-  const artifactsDir = ensureArtifactsDir();
-  try {
-    if (!fs.existsSync(artifactsDir)) {
-      fs.mkdirSync(artifactsDir, { recursive: true });
-    }
-    fs.writeFileSync(path.join(artifactsDir, "vienna_hallstatt_travel_itinerary.md"), itineraryMd, "utf8");
-  } catch (err) {
-    console.warn("[TravelWorkflow] Disk write warning:", err);
-  }
-
   const checksum = crypto.createHash("sha256").update(itineraryMd).digest("hex").slice(0, 16);
 
   const artifacts: WorkflowDeliverable[] = [
@@ -274,7 +267,6 @@ ${sources.map((s) => `- [${s.title}](${s.url})`).join("\n")}
       name: "vienna_hallstatt_travel_itinerary.md",
       type: "markdown",
       content: itineraryMd,
-      downloadUrl: "/artifacts/vienna_hallstatt_travel_itinerary.md",
       fileSize: Buffer.byteLength(itineraryMd, "utf8"),
       checksum,
       validationStatus: "VALIDATED",

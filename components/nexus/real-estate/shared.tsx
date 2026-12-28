@@ -7,9 +7,9 @@ import { hint } from "@/components/nexus/safety/styles";
 
 export const reaApi = (workspaceId: string) => `/api/workspaces/${workspaceId}/real-estate`;
 
-export async function reaGet<T>(workspaceId: string, view: string, params: Record<string, string> = {}): Promise<T> {
+export async function reaGet<T>(workspaceId: string, view: string, params: Record<string, string> = {}, signal?: AbortSignal): Promise<T> {
   const query = new URLSearchParams({ view, ...params }).toString();
-  const res = await fetch(`${reaApi(workspaceId)}?${query}`);
+  const res = await fetch(`${reaApi(workspaceId)}?${query}`, { signal });
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) throw new Error(data.error || "NEXUS could not load that. Please try again.");
   return data;

@@ -1,27 +1,22 @@
 "use client";
 
+import { errorMessage } from "@/lib/error-message";
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import { useExecutionElapsed } from "./use-execution-elapsed";
 import { useNexus } from "@/lib/nexus/store";
 import {
-  Activity,
   Bot,
   Check,
   ChevronRight,
   Download,
   Eye,
-  FileCheck2,
   FileText,
   GripHorizontal,
   Maximize2,
   Minimize2,
   Network,
-  Plug,
   Route,
   ShieldAlert,
-  ShieldCheck,
-  Sparkles,
-  X,
-  Zap,
 } from "lucide-react";
 import type { Artifact } from "@/lib/nexus/types";
 import {
@@ -84,27 +79,17 @@ export default function FloatingExecutionHUD() {
   }, [dimensions.width, dimensions.height]);
 
   // Tag positions
-  const [positions, setPositions] = useState<{
-    executing: Position;
-    approval: Position;
-    route: Position;
-    deliverable: Position;
-  }>({
-    executing: { x: 70, y: 140 },
-    approval: { x: 500, y: 110 },
-    route: { x: 60, y: 460 },
-    deliverable: { x: 480, y: 520 },
-  });
-
-  // Calculate default fan-out positions based on screen size
-  useEffect(() => {
-    setPositions({
-      executing: { x: Math.max(30, Math.floor(dimensions.width * 0.08)), y: Math.max(110, Math.floor(dimensions.height * 0.16)) },
-      approval: { x: Math.max(120, Math.floor(dimensions.width * 0.42)), y: Math.max(90, Math.floor(dimensions.height * 0.12)) },
-      route: { x: Math.max(30, Math.floor(dimensions.width * 0.07)), y: Math.max(260, Math.floor(dimensions.height * 0.52)) },
-      deliverable: { x: Math.max(180, Math.floor(dimensions.width * 0.42)), y: Math.max(300, Math.floor(dimensions.height * 0.58)) },
-    });
-  }, [dimensions.width, dimensions.height]);
+  const viewport = `${dimensions.width}x${dimensions.height}`;
+  const [positionOverrides, setPositionOverrides] = useState<{ viewport: string; values: Record<string, Position> } | null>(null);
+  const defaultPositions = {
+    executing: { x: Math.max(30, Math.floor(dimensions.width * 0.08)), y: Math.max(110, Math.floor(dimensions.height * 0.16)) },
+    approval: { x: Math.max(120, Math.floor(dimensions.width * 0.42)), y: Math.max(90, Math.floor(dimensions.height * 0.12)) },
+    route: { x: Math.max(30, Math.floor(dimensions.width * 0.07)), y: Math.max(260, Math.floor(dimensions.height * 0.52)) },
+    deliverable: { x: Math.max(180, Math.floor(dimensions.width * 0.42)), y: Math.max(300, Math.floor(dimensions.height * 0.58)) },
+  };
+  const positions = positionOverrides?.viewport === viewport
+    ? { ...defaultPositions, ...positionOverrides.values }
+    : defaultPositions;
 
   // Dragging state
   const dragRef = useRef<{
@@ -143,9 +128,12 @@ export default function FloatingExecutionHUD() {
       const newX = Math.max(10, Math.min(dimensions.width - 260, dragRef.current.initialPos.x + dx));
       const newY = Math.max(70, Math.min(dimensions.height - 120, dragRef.current.initialPos.y + dy));
 
-      setPositions((prev) => ({
-        ...prev,
-        [dragRef.current.activeKey!]: { x: newX, y: newY },
+      setPositionOverrides(previous => ({
+        viewport,
+        values: {
+          ...(previous?.viewport === viewport ? previous.values : {}),
+          [key]: { x: newX, y: newY },
+        },
       }));
     };
 
@@ -159,21 +147,7 @@ export default function FloatingExecutionHUD() {
     window.addEventListener("pointerup", handlePointerUp);
   };
 
-  // Live stopwatch timer driven by actual backend execution
-  const [elapsedMs, setElapsedMs] = useState(0);
-  useEffect(() => {
-    if (!execution?.startedAt) return;
-    const start = new Date(execution.startedAt).getTime();
-    const isRunning = !["complete", "rejected"].includes(execution.phase);
-    if (!isRunning) {
-      setElapsedMs(Math.max(100, Date.now() - start));
-      return;
-    }
-    const interval = setInterval(() => {
-      setElapsedMs(Math.max(0, Date.now() - start));
-    }, 100);
-    return () => clearInterval(interval);
-  }, [execution?.phase, execution?.startedAt]);
+  const elapsedMs = useExecutionElapsed(execution);
 
   const formattedTimer = useMemo(() => {
     const totalSeconds = Math.floor(elapsedMs / 1000);
@@ -208,11 +182,11 @@ export default function FloatingExecutionHUD() {
         role: execution.specialistRole || "Autonomous Task Execution",
       }
     );
-  }, [execution?.agentIds, execution?.specialistName, execution?.specialistRole, workforce]);
+  }, [execution, workforce]);
 
   // Open panel on a specific tab
   const openPanelTab = (targetTab: string) => {
-    useNexus.setState({ panel: "result", liveWorkWindowOpen: true } as any);
+    useNexus.setState({ panel: "result", liveWorkWindowOpen: true });
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("nexus:open-tab", { detail: { tab: targetTab } }));
     }
@@ -249,8 +223,8 @@ export default function FloatingExecutionHUD() {
         }));
         setApprovalFeedback(null);
       }, APPROVAL_OUTCOME_VISIBLE_MS);
-    } catch (e: any) {
-      setApprovalFeedback(`Error: ${e.message}`);
+    } catch (e) {
+      setApprovalFeedback(`Error: ${errorMessage(e)}`);
     } finally {
       setApprovalResolving(false);
     }
@@ -991,12 +965,7 @@ export default function FloatingExecutionHUD() {
             <span style={{ color: "rgba(255, 255, 255, 0.2)" }}>·</span>
             <button
               onClick={() => {
-                setPositions({
-                  executing: { x: Math.floor(dimensions.width * 0.08), y: Math.floor(dimensions.height * 0.16) },
-                  approval: { x: Math.floor(dimensions.width * 0.42), y: Math.floor(dimensions.height * 0.12) },
-                  route: { x: Math.floor(dimensions.width * 0.07), y: Math.floor(dimensions.height * 0.52) },
-                  deliverable: { x: Math.floor(dimensions.width * 0.42), y: Math.floor(dimensions.height * 0.58) },
-                });
+                setPositionOverrides(null);
               }}
               style={{ background: "none", border: "none", color: "#9594a8", cursor: "pointer", padding: "1px 4px", fontSize: "10px" }}
             >

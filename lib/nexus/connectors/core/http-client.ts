@@ -1,3 +1,6 @@
+import { errorMessage } from "@/lib/error-message";
+import { errorString } from "@/lib/error-details";
+
 export class ConnectorHttpError extends Error {
   constructor(
     public status: number,
@@ -29,7 +32,7 @@ export async function connectorFetch(
   const maxSizeBytes = options.maxSizeBytes ?? DEFAULT_MAX_SIZE_BYTES;
 
   let attempt = 0;
-  let lastError: Error | null = null;
+  let lastError: unknown;
 
   while (attempt <= maxRetries) {
     attempt++;
@@ -87,13 +90,13 @@ export async function connectorFetch(
       }
 
       return response;
-    } catch (err: any) {
+    } catch (err) {
       clearTimeout(timer);
       if (err instanceof ConnectorHttpError) {
         throw err;
       }
       lastError = err;
-      if (err.name === "AbortError") {
+      if (errorString(err, "name") === "AbortError") {
         throw new ConnectorHttpError(408, "TIMEOUT", `Request to external provider timed out after ${timeoutMs}ms.`);
       }
       if (attempt <= maxRetries) {
@@ -103,7 +106,7 @@ export async function connectorFetch(
     }
   }
 
-  throw new ConnectorHttpError(500, "NETWORK_ERROR", lastError?.message || "Failed to communicate with provider.");
+  throw new ConnectorHttpError(500, "NETWORK_ERROR", errorMessage(lastError, "Failed to communicate with provider."));
 }
 
 /**

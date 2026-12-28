@@ -1,0 +1,247 @@
+.content {
+  width: min(100%, 1340px);
+  min-width: 0;
+  margin-inline: auto;
+  padding: clamp(18px, 3vw, 36px);
+  color: var(--text, #f0f7fd);
+  overflow-wrap: anywhere;
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 14px;
+  margin-bottom: 22px;
+}
+
+.header h1 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: clamp(24px, 3vw, 32px);
+  font-weight: 680;
+  letter-spacing: -.025em;
+}
+
+.header h1 svg {
+  color: var(--energy, #79e0c9);
+}
+
+.header p {
+  margin: 6px 0 0;
+  color: var(--muted, #afc3d2);
+}
+
+.toolbar, .empty, .oauthDetails {
+  background: var(--surface, #132d43);
+  border: 1px solid var(--border, #ddeefa24);
+  border-radius: 12px;
+  padding: 15px;
+}
+
+.toolbar {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin-bottom: 16px;
+}
+
+.searchControls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.searchControls > * {
+  min-width: 0;
+}
+
+.select {
+  min-height: 36px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong, #ddeefa3d);
+  border-radius: 8px;
+  color: var(--text, #f0f7fd);
+  background: var(--bg, #0d2031);
+}
+
+.categories {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.categories button {
+  min-height: 34px;
+  padding: 5px 10px;
+  border: 1px solid var(--border, #ddeefa24);
+  border-radius: 8px;
+  color: var(--muted, #afc3d2);
+  font-size: 12px;
+}
+
+.categories button:hover, .categories button[aria-pressed="true"] {
+  border-color: #68c5bb;
+  color: #a9f1df;
+  background: #20455b;
+}
+
+.results {
+  margin: 0;
+  color: var(--muted, #afc3d2);
+  font-size: 12px;
+}
+
+.grid, .sampleGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: 15px;
+}
+
+.sampleGrid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+  gap: 8px;
+}
+
+.card {
+  min-width: 0;
+}
+
+.cardHeading, .cardActions, .account {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cardHeading {
+  margin-bottom: 12px;
+}
+
+.cardTitle {
+  color: var(--text, #f0f7fd);
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.cardActions {
+  justify-content: flex-start;
+  padding-top: 12px;
+  margin-top: 12px;
+  border-top: 1px solid var(--border, #ddeefa24);
+}
+
+.account {
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  background: #0b2236;
+  border-radius: 7px;
+  font-size: 13px;
+}
+
+.account small {
+  display: block;
+  color: var(--muted, #afc3d2);
+}
+
+.empty {
+  min-height: 132px;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 10px;
+  color: var(--muted, #afc3d2);
+  text-align: center;
+}
+
+.notice, .feedback, .success {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #1e425b;
+}
+
+.notice > div, .oauthDetails p:last-child {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.feedback {
+  color: #fecaca;
+  background: #572f3b;
+}
+
+.success {
+  justify-content: flex-start;
+  color: #b4ead7;
+  background: #1a483f;
+}
+
+.form {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.form .feedback {
+  margin: 0;
+}
+
+.formActions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.formActions :global(.nexus-btn-content) {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.oauthDetails p {
+  margin-top: 8px;
+  color: var(--muted, #afc3d2);
+  font-size: 14px;
+}
+
+.oauthDetails svg, .cardHeading svg {
+  flex-shrink: 0;
+}
+
+.permissionsHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.permissionsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
+  gap: 5px;
+}
+
+@media (max-width: 480px) {
+  .searchControls {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .searchControls > :first-child {
+    grid-column: 1 / -1;
+  }
+}

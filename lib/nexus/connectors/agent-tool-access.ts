@@ -1,4 +1,5 @@
 import { connectorService } from "./service";
+import { errorMessage } from "@/lib/error-message";
 
 /**
  * Helpers with one narrow job get a fixed, short list of connector tools and nothing else.
@@ -28,16 +29,31 @@ const NARROW_ROLE_CONNECTOR_TOOLS: Record<string, (toolKey: string) => boolean> 
  * tools that fit its job. Keeps tool lists small for weaker models and stops
  * e.g. a finance agent from receiving GitHub tools.
  */
-export function filterConnectorToolKeysForRole(agentKey: string, toolKeys: string[]): string[] {
+export function filterConnectorToolKeysForRole(
+  agentKey: string,
+  toolKeys: string[],
+  grantedToolKeys?: ReadonlySet<string>
+): string[] {
   const key = (agentKey || "").toLowerCase();
   // Own keys only: an agent key such as "constructor" must not pick up a built-in object member.
   if (Object.hasOwn(NARROW_ROLE_CONNECTOR_TOOLS, key)) return toolKeys.filter(NARROW_ROLE_CONNECTOR_TOOLS[key]);
   const has = (...needles: string[]) => needles.some((n) => key.includes(n));
 
   return toolKeys.filter((k) => {
+    // No role implicitly grants access to an arbitrary remote MCP server.
+    // Narrow helpers above must still obey their fixed lists even after a grant.
+    if (k.startsWith("mcp.")) return grantedToolKeys?.has(k) === true;
     // Real Estate Automator tools go to the Property Agent Assistant only (its own entry above).
     if (k.startsWith("realestate.")) return false;
-    if (k.startsWith("github.") && !has("code", "automation", "general")) return false;
+    if (k.startsWith("github.")) {
+      if (key === "nb-commit-archaeologist") {
+        return ["github.list_repositories", "github.list_commits", "github.list_pull_requests", "github.get_file"].includes(k);
+      }
+      if (key === "nb-dependency-doctor") {
+        return ["github.list_repositories", "github.get_file"].includes(k);
+      }
+      if (!has("code", "automation", "general")) return false;
+    }
     if (k.startsWith("telegram.") && !has("communication", "social", "general")) return false;
     if (k.startsWith("instagram.") && !has("instagram", "social", "marketing", "creative", "general")) return false;
     // TikTok: Shiok Gadgets SG product videos only (the brand rule is checked inside the tools).
@@ -102,7 +118,10 @@ export async function resolveConnectorToolAccess(params: {
 
     const toolKeys = filterConnectorToolKeysForRole(
       params.agentKey,
-      permitted.map((p) => p.toolKey)
+      permitted.map((p) => p.toolKey),
+      // getPermittedToolsForAgent only returns grant-required tools for active,
+      // explicit permissions on this deployment and connection.
+      new Set(permitted.filter((p) => p.tool.requiresAgentGrant && p.connectionId !== "public_virtual").map((p) => p.toolKey))
     );
     const allowed = new Set(toolKeys);
     const connectorNames = Array.from(
@@ -129,9 +148,9 @@ export async function resolveConnectorToolAccess(params: {
     }
 
     return { toolKeys: Array.from(allowed), connectorNames, connections: Array.from(byConnection.values()) };
-  } catch (err: any) {
+  } catch (err) {
     console.warn(
-      `[NEXUS ConnectorAccess] Could not resolve connector tools for agent ${params.agentKey}: ${err?.message || err}`
+      `[NEXUS ConnectorAccess] Could not resolve connector tools for agent ${params.agentKey}: ${errorMessage(err, "") || err}`
     );
     return { toolKeys: [], connectorNames: [], connections: [] };
   }

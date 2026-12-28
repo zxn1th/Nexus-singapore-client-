@@ -1,5 +1,4 @@
-import {
-  NexusBotAgentContract,
+import type {
   NexusBotAgentOutput,
   NexusBotChildRunState,
   NexusBotExecuteInput,
@@ -21,13 +20,14 @@ export interface ParallelSchedulerOptions {
   stopOnFirstFailure?: boolean;
 }
 
+const MAX_RETAINED_RUNS = 16;
+
 export class NexusBotParallelScheduler {
-  private activeParentRuns = new Map<string, NexusBotParentRunState>();
+  private parentRuns = new Map<string, NexusBotParentRunState>();
 
   /**
-   * Schedules and executes an arbitrary batch of tasks (from 1 to 50 concurrent tasks).
-   * Fully respects bounded worker pool limits, task dependency order, cancellation,
-   * timeouts, and partial failure isolation.
+   * Execute a dependency graph with bounded concurrency. Failed prerequisites
+   * cancel their dependents. Independent subtasks can still finish.
    */
   async executeBatch(
     params: {
@@ -40,8 +40,29 @@ export class NexusBotParallelScheduler {
     options?: ParallelSchedulerOptions
   ): Promise<NexusBotParentRunState> {
     const parentId = params.parentRunId || crypto.randomUUID();
-    const concurrency = Math.min(Math.max(options?.maxConcurrency || 10, 1), 50);
-    const timeoutMs = options?.timeoutMs || 120000;
+    if (this.parentRuns.get(parentId)?.status === "RUNNING") {
+      throw new Error(`Parent run '${parentId}' is already running.`);
+    }
+    const requestedConcurrency = options?.maxConcurrency ?? 10;
+    const concurrency = Number.isFinite(requestedConcurrency)
+      ? Math.min(Math.max(Math.floor(requestedConcurrency), 1), 50)
+      : 10;
+    const requestedTimeout = options?.timeoutMs ?? 120_000;
+    const timeoutMs = Number.isFinite(requestedTimeout)
+      ? Math.max(1, Math.min(requestedTimeout, 2_147_483_647))
+      : 120_000;
+
+    const children = params.tasks.map((task, index): NexusBotChildRunState => ({
+      id: task.subtaskId || `${parentId}-sub-${index + 1}`,
+      agentId: task.agentId,
+      agentName: nexusBotRegistry.get(task.agentId)?.name || task.agentId,
+      status: "QUEUED",
+      inputTask: task.task,
+    }));
+    const childrenById = new Map(children.map((child) => [child.id, child]));
+    if (childrenById.size !== children.length) {
+      throw new Error("Subtask IDs must be unique within a batch.");
+    }
 
     const parentState: NexusBotParentRunState = {
       id: parentId,
@@ -50,151 +71,126 @@ export class NexusBotParallelScheduler {
       goal: params.goal,
       status: "RUNNING",
       concurrencyLimit: concurrency,
-      totalSubtasks: params.tasks.length,
+      totalSubtasks: children.length,
       completedSubtasks: 0,
-      children: params.tasks.map((t, idx) => ({
-        id: t.subtaskId || `${parentId}-sub-${idx + 1}`,
-        agentId: t.agentId,
-        agentName: nexusBotRegistry.get(t.agentId)?.name || t.agentId,
-        status: "QUEUED",
-        inputTask: t.task,
-      })),
+      children,
       startedAt: new Date().toISOString(),
     };
+    this.parentRuns.delete(parentId);
+    this.parentRuns.set(parentId, parentState);
 
-    this.activeParentRuns.set(parentId, parentState);
+    const pending = new Map(children.map((child, index) => [child.id, params.tasks[index]]));
+    const running = new Map<string, Promise<void>>();
+    const cancelled = new AbortController();
+    const finishChild = (child: NexusBotChildRunState, status: "COMPLETED" | "FAILED" | "CANCELLED", error?: string) => {
+      child.status = status;
+      child.completedAt = new Date().toISOString();
+      child.error = error;
+      parentState.completedSubtasks++;
+      if (status === "FAILED" && options?.stopOnFirstFailure) {
+        cancelled.abort(new Error("Stopped after a subtask failed."));
+      }
+    };
 
-    const taskMap = new Map<string, ScheduledTaskRequest>();
-    params.tasks.forEach((t, idx) => {
-      const childId = parentState.children[idx].id;
-      taskMap.set(childId, t);
-    });
-
-    const completedResults = new Map<string, NexusBotAgentOutput>();
-    const pendingIds = new Set<string>(parentState.children.map((c) => c.id));
-    const runningIds = new Set<string>();
-
-    const executeChild = async (childId: string): Promise<void> => {
-      const childState = parentState.children.find((c) => c.id === childId);
-      const taskReq = taskMap.get(childId);
-      if (!childState || !taskReq) return;
-
-      const agent = nexusBotRegistry.get(taskReq.agentId);
-      childState.status = "RUNNING";
-      childState.startedAt = new Date().toISOString();
-      runningIds.add(childId);
-      pendingIds.delete(childId);
-
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-
+    const executeChild = async (child: NexusBotChildRunState, task: ScheduledTaskRequest): Promise<void> => {
+      child.status = "RUNNING";
+      child.startedAt = new Date().toISOString();
+      const timeout = new AbortController();
+      const signal = AbortSignal.any([cancelled.signal, timeout.signal]);
+      const timer = setTimeout(() => {
+        timeout.abort(new Error(`Subtask exceeded its ${timeoutMs}ms time limit.`));
+      }, timeoutMs);
+      let onAbort: (() => void) | undefined;
       try {
-        if (!agent) {
-          throw new Error(`Agent ${taskReq.agentId} is not registered in NexusBot.`);
-        }
+        const agent = nexusBotRegistry.get(task.agentId);
+        if (!agent) throw new Error(`Agent '${task.agentId}' is not registered.`);
 
         const input: NexusBotExecuteInput = {
           userId: params.userId,
           workspaceId: params.workspaceId,
-          task: taskReq.task,
-          parameters: taskReq.parameters,
-          signal: controller.signal,
+          agentKey: agent.id,
+          task: task.task,
+          parameters: task.parameters,
+          signal,
         };
-
-        const result = await agent.execute(input);
-        childState.status = result.status === "COMPLETED" ? "COMPLETED" : "FAILED";
-        childState.output = result;
-        childState.completedAt = new Date().toISOString();
-        completedResults.set(childId, result);
-        parentState.completedSubtasks++;
-      } catch (err: any) {
-        childState.status = "FAILED";
-        childState.error = err.message || "Execution failed";
-        childState.completedAt = new Date().toISOString();
-        childState.output = {
-          status: "FAILED",
-          summary: `Subtask ${childId} failed`,
-          content: `Failure: ${err.message || "Unknown error"}`,
-        };
+        const aborted = new Promise<never>((_resolve, reject) => {
+          onAbort = () => reject(signal.reason);
+          signal.addEventListener("abort", onAbort, { once: true });
+        });
+        const result: NexusBotAgentOutput = await Promise.race([aborted, agent.execute(input)]);
+        signal.throwIfAborted();
+        child.output = result;
+        finishChild(child, result.status === "COMPLETED" ? "COMPLETED" : "FAILED");
+      } catch (error) {
+        finishChild(child, cancelled.signal.aborted ? "CANCELLED" : "FAILED", error instanceof Error ? error.message : "Execution failed.");
       } finally {
         clearTimeout(timer);
-        runningIds.delete(childId);
+        if (onAbort) signal.removeEventListener("abort", onAbort);
       }
     };
 
-    // Worker pool execution loop supporting up to 50 parallel runs with dependency checks
-    while (pendingIds.size > 0 || runningIds.size > 0) {
-      // Find candidate tasks whose dependencies have been satisfied
-      const readyToRun: string[] = [];
-      for (const cid of pendingIds) {
-        const req = taskMap.get(cid);
-        const deps = req?.dependsOn || [];
-        const allDepsComplete = deps.every((depId) => completedResults.has(depId));
-        if (allDepsComplete) {
-          readyToRun.push(cid);
+    while (pending.size > 0 || running.size > 0) {
+      const pendingCount = pending.size;
+      for (const [childId, task] of pending) {
+        const child = childrenById.get(childId)!;
+        const dependencies = (task.dependsOn ?? []).map((id) => childrenById.get(id));
+
+        if (cancelled.signal.aborted) {
+          finishChild(child, "CANCELLED", String(cancelled.signal.reason.message));
+        } else if (dependencies.some((dependency) => !dependency)) {
+          finishChild(child, "FAILED", "One or more prerequisite subtasks do not exist.");
+        } else if (dependencies.some((dependency) => dependency?.status === "FAILED" || dependency?.status === "CANCELLED")) {
+          finishChild(child, "CANCELLED", "A prerequisite subtask did not complete.");
+        } else if (running.size < concurrency && dependencies.every((dependency) => dependency?.status === "COMPLETED")) {
+          const promise = executeChild(child, task).finally(() => running.delete(childId));
+          running.set(childId, promise);
+        } else {
+          continue;
         }
+
+        pending.delete(childId);
       }
 
-      // Check for deadlock (pending tasks with unmet dependencies)
-      if (readyToRun.length === 0 && runningIds.size === 0 && pendingIds.size > 0) {
-        // Mark remaining orphaned tasks as failed due to unsatisfied dependencies
-        for (const cid of pendingIds) {
-          const childState = parentState.children.find((c) => c.id === cid);
-          if (childState) {
-            childState.status = "FAILED";
-            childState.error = "Unsatisfied parent dependencies.";
-          }
+      if (running.size > 0) {
+        await Promise.race(running.values());
+      } else if (pending.size === pendingCount) {
+        for (const childId of pending.keys()) {
+          finishChild(childrenById.get(childId)!, "FAILED", "Subtask dependency cycle.");
         }
-        break;
-      }
-
-      // Bounded concurrency dispatch
-      while (runningIds.size < concurrency && readyToRun.length > 0) {
-        const nextId = readyToRun.shift()!;
-        void executeChild(nextId);
-      }
-
-      // Wait 100ms for active workers
-      if (runningIds.size > 0) {
-        await new Promise((r) => setTimeout(r, 100));
+        pending.clear();
       }
     }
 
     parentState.completedAt = new Date().toISOString();
-    const successfulCount = parentState.children.filter((c) => c.status === "COMPLETED").length;
-    const failedCount = parentState.children.filter((c) => c.status === "FAILED").length;
+    const successful = children.filter((child) => child.status === "COMPLETED").length;
+    const failed = children.filter((child) => child.status === "FAILED").length;
+    const skipped = children.length - successful - failed;
+    parentState.status = successful === children.length && successful > 0
+      ? "COMPLETED"
+      : successful > 0 ? "PARTIAL_SUCCESS" : "FAILED";
 
-    if (failedCount === 0 && successfulCount > 0) {
-      parentState.status = "COMPLETED";
-    } else if (successfulCount > 0 && failedCount > 0) {
-      parentState.status = "PARTIAL_SUCCESS";
-    } else {
-      parentState.status = "FAILED";
-    }
-
-    // Synthesize outputs
     const lines = [
       `### NexusBot Execution Report (${parentState.status})`,
       `**Goal:** ${params.goal}`,
-      `**Subtasks:** ${successfulCount} succeeded, ${failedCount} failed of ${parentState.totalSubtasks} total.\n`,
+      `**Subtasks:** ${successful} succeeded, ${failed} failed, ${skipped} cancelled of ${children.length} total.\n`,
     ];
 
-    for (const child of parentState.children) {
-      lines.push(`#### [${child.agentName}] - Subtask ${child.id} (${child.status})`);
-      if (child.output?.content) {
-        lines.push(child.output.content);
-      } else if (child.error) {
-        lines.push(`*Error:* ${child.error}`);
-      }
-      lines.push("");
+    for (const child of children) {
+      lines.push(`#### [${child.agentName}] - Subtask ${child.id} (${child.status})`, child.output?.content || child.error || "", "");
     }
 
     parentState.finalSynthesizedOutput = lines.join("\n");
+    const completedIds = Array.from(this.parentRuns.values())
+      .filter((run) => run.status !== "RUNNING")
+      .map((run) => run.id);
+    for (const id of completedIds.slice(0, Math.max(0, completedIds.length - MAX_RETAINED_RUNS))) {
+      this.parentRuns.delete(id);
+    }
     return parentState;
   }
 
   getParentRun(parentId: string): NexusBotParentRunState | undefined {
-    return this.activeParentRuns.get(parentId);
+    return this.parentRuns.get(parentId);
   }
 }
 

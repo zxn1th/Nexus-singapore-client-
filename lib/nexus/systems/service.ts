@@ -1,4 +1,5 @@
 import { prisma } from "../../prisma";
+import { getAvailableAgentSummaries } from "../../workspaces/agent.service";
 import { requireWorkspaceAccess, requireWorkspaceRole } from "../../workspaces/authorization";
 import { addDays, sgToday } from "../invoices/invoices";
 import { mondayOf } from "../money/chaser-rules";
@@ -142,11 +143,8 @@ function textToRow(text: SystemText) {
 /** Helpers that a Try it chat button needs and that are not deployed in this workspace. */
 async function missingHelpers(workspaceId: string): Promise<Set<string>> {
   const keys = [...new Set(SYSTEMS.flatMap((s) => s.tryIts.map((t) => t.agentKey).filter((k): k is string => Boolean(k))))];
-  const deployed = await prisma.agentDeployment.findMany({
-    where: { workspaceId, status: "DEPLOYED", agentDefinition: { key: { in: keys } } },
-    select: { agentDefinition: { select: { key: true } } },
-  });
-  const have = new Set(deployed.map((d) => d.agentDefinition.key));
+  const deployed = await getAvailableAgentSummaries(workspaceId);
+  const have = new Set(deployed.map(agent => agent.key));
   return new Set(keys.filter((k) => !have.has(k)));
 }
 

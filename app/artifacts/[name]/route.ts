@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import { getCurrentUser } from "@/lib/auth/server";
-import { artifactPath, safeArtifactName } from "@/lib/nexus/artifact-store";
+import { artifactPath } from "@/lib/nexus/artifact-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -25,17 +25,16 @@ export async function GET(_request: Request, props: { params: Promise<{ name: st
   if (!user) return plain("Sign in to NEXUS to open this file.", 401);
 
   const { name } = await props.params;
-  const safe = safeArtifactName(name);
-  const full = safe ? artifactPath(safe) : null;
-  if (!safe || !full) return plain("That file isn't here any more.", 404);
-
-  const ext = safe.includes(".") ? safe.slice(safe.lastIndexOf(".")).toLowerCase() : "";
-  const body = await fs.readFile(full);
+  const file = artifactPath(user.id, name);
+  if (!file) return plain("That file isn't here any more.", 404);
+  const ext = file.name.includes(".") ? file.name.slice(file.name.lastIndexOf(".")).toLowerCase() : "";
+  const body = await fs.readFile(file.full).catch(() => null);
+  if (!body) return plain("That file isn't here any more.", 404);
   return new Response(new Uint8Array(body), {
     status: 200,
     headers: {
       "Content-Type": TEXT_TYPES[ext] || "application/octet-stream",
-      "Content-Disposition": `attachment; filename="${safe}"`,
+      "Content-Disposition": `attachment; filename="${file.name}"`,
       "X-Content-Type-Options": "nosniff",
       "Content-Security-Policy": "sandbox; default-src 'none'",
       "Cache-Control": "no-store",

@@ -3,6 +3,7 @@ import { getCurrentUser } from "@/lib/auth/server";
 import { requireWorkspaceAccess } from "@/lib/workspaces/authorization";
 import { executionLabService } from "@/lib/nexus/execution-lab/lab-service";
 import { checkExecutionLabGate } from "../_guard";
+import { errorMessage } from "@/lib/error-message";
 
 export const runtime = "nodejs";
 
@@ -34,7 +35,7 @@ export async function GET(
         "Content-Length": String(zipBuffer.length),
       },
     });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Failed to export project ZIP" }, { status: 500 });
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err, "Failed to export project ZIP") }, { status: 500 });
   }
 }

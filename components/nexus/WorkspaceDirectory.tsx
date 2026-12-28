@@ -21,6 +21,7 @@ export default function WorkspaceDirectory({ immigrationIds }: { immigrationIds:
   const workspaceId = useNexus(state => state.workspaceId);
   const workspaces = useNexus(state => state.workspaces);
   const agents = useNexus(state => state.workforce);
+  const workforceStatus = useNexus(state => state.workforceStatus);
   const select = useNexus(state => state.selectNode);
   const openWorkspace = (id: string) => {
     if (useNexus.getState().enterWorkspace(id)) {
@@ -67,7 +68,13 @@ export default function WorkspaceDirectory({ immigrationIds }: { immigrationIds:
           <h2>Your agents</h2>
           <button type="button" className={s.link} onClick={() => router.push(path + "workforce/catalogue")}>Browse catalogue <ArrowUpRight size={15}/></button>
         </div>
-        {agents.length ? <div className={s.grid}>
+        {workforceStatus === "failed" ? (
+          <p className={s.empty} role="alert">
+            Couldn’t load agents.{" "}
+            <button type="button" className={s.link} onClick={() => void useNexus.getState().loadWorkforce(workspaceId)}>Retry</button>
+          </p>
+        ) : workforceStatus === "loading" && !agents.length ? <p className={s.empty} role="status">Loading agents…</p>
+          : agents.length ? <div className={s.grid}>
           {agents.map(agent => <button type="button" className={s.card} key={agent.id} onClick={() => select(agent.id)}>
             <Bot aria-hidden="true"/>
             <span>{agent.displayName || agent.name}<small>{agent.status === "PAUSED" ? "Paused" : agent.role}</small></span>

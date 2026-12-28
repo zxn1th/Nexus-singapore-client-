@@ -9,6 +9,55 @@ import {
 } from "../../core/types";
 import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
 import { GoogleAuthHelper } from "./google-auth";
+import { errorMessage } from "@/lib/error-message";
+import { errorNumber, errorString } from "@/lib/error-details";
+
+const listEventsInput = z.object({
+  timeMin: z.string().optional().describe("ISO datetime string for start of window (default: now)"),
+  timeMax: z.string().optional().describe("ISO datetime string for end of window (default: 7 days from now)"),
+  query: z.string().optional().describe("Free text search terms to filter events"),
+  maxResults: z.number().int().min(1).max(50).default(20),
+});
+
+const getEventInput = z.object({
+  eventId: z.string().describe("Google Calendar event ID"),
+});
+
+const findFreeTimeInput = z.object({
+  startDate: z.iso.date().describe("Start date YYYY-MM-DD"),
+  endDate: z.iso.date().describe("End date YYYY-MM-DD"),
+  durationMinutes: z.number().int().min(15).max(240).default(60),
+  timeZone: z.string().default("Asia/Singapore"),
+});
+
+const createEventInput = z.object({
+  summary: z.string().describe("Event title"),
+  startDateTime: z.string().describe("ISO 8601 start datetime (e.g. 2026-10-15T14:00:00+08:00)"),
+  endDateTime: z.string().describe("ISO 8601 end datetime (e.g. 2026-10-15T15:00:00+08:00)"),
+  description: z.string().optional().describe("Event notes or agenda"),
+  location: z.string().optional().describe("Location or meeting link"),
+  attendees: z.array(z.string().email()).optional().describe("List of attendee email addresses"),
+  timeZone: z.string().default("Asia/Singapore"),
+});
+
+const deleteEventInput = z.object({
+  eventId: z.string().describe("ID of the event to delete"),
+});
+
+const calendarInfo = z.object({ id: z.string(), summary: z.string().optional(), timeZone: z.string().optional() });
+const eventTime = z.object({ dateTime: z.string().optional(), date: z.string().optional(), timeZone: z.string().optional() });
+const calendarEvent = z.object({
+  id: z.string(),
+  summary: z.string().optional(),
+  description: z.string().optional(),
+  location: z.string().optional(),
+  status: z.string().optional(),
+  start: eventTime.optional(),
+  end: eventTime.optional(),
+  attendees: z.array(z.object({ email: z.string().optional(), responseStatus: z.string().optional() })).optional(),
+  htmlLink: z.string().optional(),
+});
+const eventList = z.object({ items: z.array(calendarEvent).optional(), timeZone: z.string().optional() });
 
 export class GoogleCalendarConnector implements NexusConnector {
   readonly key = "google_calendar";
@@ -55,7 +104,7 @@ export class GoogleCalendarConnector implements NexusConnector {
         headers: { Authorization: `Bearer ${tokens.accessToken}` },
       });
       if (calRes.ok) {
-        const cal = (await calRes.json()) as any;
+        const cal = calendarInfo.parse(await calRes.json());
         accountIdentifier = cal.id;
       }
     } catch {
@@ -71,8 +120,8 @@ export class GoogleCalendarConnector implements NexusConnector {
     };
   }
 
-  async refreshCredentials(credentials: Record<string, any>): Promise<OAuthTokenResult> {
-    if (!credentials.refreshToken) {
+  async refreshCredentials(credentials: Record<string, unknown>): Promise<OAuthTokenResult> {
+    if (typeof credentials.refreshToken !== "string" || !credentials.refreshToken) {
       throw new Error("No refresh token available for Google Calendar connection.");
     }
     const refreshed = await GoogleAuthHelper.refreshAccessToken(credentials.refreshToken);
@@ -84,7 +133,7 @@ export class GoogleCalendarConnector implements NexusConnector {
   }
 
   async testConnection(
-    credentials: Record<string, any>
+    credentials: Record<string, unknown>
   ): Promise<ConnectorConnectionTestResult> {
     const startTime = Date.now();
     try {
@@ -101,7 +150,7 @@ export class GoogleCalendarConnector implements NexusConnector {
         };
       }
 
-      const cal = (await res.json()) as any;
+      const cal = calendarInfo.parse(await res.json());
       return {
         success: true,
         status: "CONNECTED",
@@ -109,12 +158,12 @@ export class GoogleCalendarConnector implements NexusConnector {
         latencyMs: Date.now() - startTime,
         message: `Connected calendar: ${cal.summary || cal.id} (${cal.timeZone || "Asia/Singapore"}).`,
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "ERROR",
         latencyMs: Date.now() - startTime,
-        error: err.message,
+        error: errorMessage(err, ""),
       };
     }
   }
@@ -129,12 +178,7 @@ export class GoogleCalendarConnector implements NexusConnector {
         actionClass: "READ_EXTERNAL",
         riskLevel: "LOW",
         requiredScopes: ["https://www.googleapis.com/auth/calendar.readonly"],
-        inputSchema: z.object({
-          timeMin: z.string().optional().describe("ISO datetime string for start of window (default: now)"),
-          timeMax: z.string().optional().describe("ISO datetime string for end of window (default: 7 days from now)"),
-          query: z.string().optional().describe("Free text search terms to filter events"),
-          maxResults: z.number().int().min(1).max(50).default(20),
-        }),
+        inputSchema: listEventsInput,
       },
       {
         key: "calendar.get_event",
@@ -143,9 +187,7 @@ export class GoogleCalendarConnector implements NexusConnector {
         actionClass: "READ_EXTERNAL",
         riskLevel: "LOW",
         requiredScopes: ["https://www.googleapis.com/auth/calendar.readonly"],
-        inputSchema: z.object({
-          eventId: z.string().describe("Google Calendar event ID"),
-        }),
+        inputSchema: getEventInput,
       },
       {
         key: "calendar.find_free_time",
@@ -155,12 +197,7 @@ export class GoogleCalendarConnector implements NexusConnector {
         actionClass: "READ_EXTERNAL",
         riskLevel: "LOW",
         requiredScopes: ["https://www.googleapis.com/auth/calendar.readonly"],
-        inputSchema: z.object({
-          startDate: z.string().describe("Start date YYYY-MM-DD"),
-          endDate: z.string().describe("End date YYYY-MM-DD"),
-          durationMinutes: z.number().int().min(15).max(240).default(60),
-          timeZone: z.string().default("Asia/Singapore"),
-        }),
+        inputSchema: findFreeTimeInput,
       },
       {
         key: "calendar.create_event",
@@ -170,17 +207,9 @@ export class GoogleCalendarConnector implements NexusConnector {
         actionClass: "WRITE_EXTERNAL",
         riskLevel: "MEDIUM",
         requiredScopes: ["https://www.googleapis.com/auth/calendar.events"],
-        inputSchema: z.object({
-          summary: z.string().describe("Event title"),
-          startDateTime: z.string().describe("ISO 8601 start datetime (e.g. 2026-10-15T14:00:00+08:00)"),
-          endDateTime: z.string().describe("ISO 8601 end datetime (e.g. 2026-10-15T15:00:00+08:00)"),
-          description: z.string().optional().describe("Event notes or agenda"),
-          location: z.string().optional().describe("Location or meeting link"),
-          attendees: z.array(z.string().email()).optional().describe("List of attendee email addresses"),
-          timeZone: z.string().default("Asia/Singapore"),
-        }),
+        inputSchema: createEventInput,
         // Inviting attendees emails them, so that needs the user's approval; a private event does not.
-        approvalWhen: (input: { attendees?: string[] }) => Array.isArray(input?.attendees) && input.attendees.length > 0,
+        approvalWhen: (input) => Array.isArray(input?.attendees) && input.attendees.length > 0,
       },
       {
         key: "calendar.delete_event",
@@ -189,9 +218,7 @@ export class GoogleCalendarConnector implements NexusConnector {
         actionClass: "DELETE_EXTERNAL",
         riskLevel: "HIGH",
         requiredScopes: ["https://www.googleapis.com/auth/calendar.events"],
-        inputSchema: z.object({
-          eventId: z.string().describe("ID of the event to delete"),
-        }),
+        inputSchema: deleteEventInput,
       },
     ];
   }
@@ -199,10 +226,10 @@ export class GoogleCalendarConnector implements NexusConnector {
   async executeTool(
     toolKey: string,
     context: ConnectorExecutionContext,
-    input: Record<string, any>
+    input: Record<string, unknown>
   ): Promise<ConnectorToolResult> {
     const token = context.credentials.accessToken;
-    if (!token) {
+    if (typeof token !== "string" || !token) {
       return {
         success: false,
         status: "FAILED",
@@ -217,17 +244,15 @@ export class GoogleCalendarConnector implements NexusConnector {
         case "calendar.list_events": {
           const now = new Date();
           const in7Days = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-          const timeMin = input.timeMin || now.toISOString();
-          const timeMax = input.timeMax || in7Days.toISOString();
-          const maxResults = Math.min(input.maxResults || 20, 50);
+          const { timeMin, timeMax, maxResults, query } = listEventsInput.parse(input);
 
           const url = new URL(`${GoogleCalendarConnector.BASE_URL}/events`);
-          url.searchParams.set("timeMin", timeMin);
-          url.searchParams.set("timeMax", timeMax);
+          url.searchParams.set("timeMin", timeMin || now.toISOString());
+          url.searchParams.set("timeMax", timeMax || in7Days.toISOString());
           url.searchParams.set("singleEvents", "true");
           url.searchParams.set("orderBy", "startTime");
           url.searchParams.set("maxResults", String(maxResults));
-          if (input.query) url.searchParams.set("q", input.query);
+          if (query) url.searchParams.set("q", query);
 
           const res = await connectorFetch(url.toString(), {
             headers: { Authorization: `Bearer ${token}` },
@@ -237,8 +262,8 @@ export class GoogleCalendarConnector implements NexusConnector {
             throw new ConnectorHttpError(res.status, "CALENDAR_FETCH_FAILED", "Failed to retrieve calendar events.");
           }
 
-          const data = (await res.json()) as any;
-          const normalized = (data.items || []).map((e: any) => ({
+          const data = eventList.parse(await res.json());
+          const normalized = (data.items || []).map((e) => ({
             id: e.id,
             summary: e.summary || "(No title)",
             start: e.start?.dateTime || e.start?.date,
@@ -264,16 +289,17 @@ export class GoogleCalendarConnector implements NexusConnector {
         }
 
         case "calendar.get_event": {
+          const { eventId } = getEventInput.parse(input);
           const res = await connectorFetch(
-            `${GoogleCalendarConnector.BASE_URL}/events/${encodeURIComponent(input.eventId)}`,
+            `${GoogleCalendarConnector.BASE_URL}/events/${encodeURIComponent(eventId)}`,
             { headers: { Authorization: `Bearer ${token}` } }
           );
 
           if (!res.ok) {
-            throw new ConnectorHttpError(res.status, "NOT_FOUND", `Event ${input.eventId} not found.`);
+            throw new ConnectorHttpError(res.status, "NOT_FOUND", `Event ${eventId} not found.`);
           }
 
-          const e = (await res.json()) as any;
+          const e = calendarEvent.parse(await res.json());
           return {
             success: true,
             status: "SUCCESS",
@@ -284,7 +310,7 @@ export class GoogleCalendarConnector implements NexusConnector {
               start: e.start?.dateTime || e.start?.date,
               end: e.end?.dateTime || e.end?.date,
               location: e.location,
-              attendees: (e.attendees || []).map((a: any) => ({ email: a.email, responseStatus: a.responseStatus })),
+              attendees: (e.attendees || []).map((a) => ({ email: a.email, responseStatus: a.responseStatus })),
               htmlLink: e.htmlLink,
               isUntrustedExternalData: true,
             },
@@ -294,9 +320,10 @@ export class GoogleCalendarConnector implements NexusConnector {
         }
 
         case "calendar.find_free_time": {
+          const { startDate, endDate, durationMinutes, timeZone } = findFreeTimeInput.parse(input);
           // List events in that range to compute open slots
-          const startIso = `${input.startDate}T00:00:00+08:00`;
-          const endIso = `${input.endDate}T23:59:59+08:00`;
+          const startIso = `${startDate}T00:00:00+08:00`;
+          const endIso = `${endDate}T23:59:59+08:00`;
 
           const url = new URL(`${GoogleCalendarConnector.BASE_URL}/events`);
           url.searchParams.set("timeMin", startIso);
@@ -312,18 +339,21 @@ export class GoogleCalendarConnector implements NexusConnector {
             throw new ConnectorHttpError(res.status, "CALENDAR_BUSY_FAILED", "Failed to calculate free time.");
           }
 
-          const data = (await res.json()) as any;
-          const busyIntervals = (data.items || []).map((e: any) => ({
-            start: new Date(e.start?.dateTime || e.start?.date).getTime(),
-            end: new Date(e.end?.dateTime || e.end?.date).getTime(),
-            summary: e.summary,
-          }));
+          const data = eventList.parse(await res.json());
+          const busyIntervals = (data.items || []).filter((event) => event.status !== "cancelled").map((event) => {
+            const start = Date.parse(event.start?.dateTime || event.start?.date || "");
+            const end = Date.parse(event.end?.dateTime || event.end?.date || "");
+            if (!Number.isFinite(start) || !Number.isFinite(end)) {
+              throw new Error("Google Calendar returned an event without valid start and end times.");
+            }
+            return { start, end };
+          });
 
           // Compute business hour slots (09:00 - 18:00 SGT)
           const freeSlots: Array<{ start: string; end: string; durationMinutes: number }> = [];
-          const cur = new Date(input.startDate);
-          const end = new Date(input.endDate);
-          const durationMs = (input.durationMinutes || 60) * 60 * 1000;
+          const cur = new Date(startDate);
+          const end = new Date(endDate);
+          const durationMs = (durationMinutes) * 60 * 1000;
 
           while (cur <= end) {
             const dateStr = cur.toISOString().split("T")[0];
@@ -335,13 +365,13 @@ export class GoogleCalendarConnector implements NexusConnector {
             while (slotStart + durationMs <= dayEndMs) {
               const slotEnd = slotStart + durationMs;
               const overlaps = busyIntervals.some(
-                (b: any) => slotStart < b.end && slotEnd > b.start
+                (b) => slotStart < b.end && slotEnd > b.start
               );
               if (!overlaps) {
                 freeSlots.push({
                   start: new Date(slotStart).toISOString(),
                   end: new Date(slotEnd).toISOString(),
-                  durationMinutes: input.durationMinutes || 60,
+                  durationMinutes,
                 });
                 if (freeSlots.length >= 10) break; // Limit suggestions
               }
@@ -357,7 +387,7 @@ export class GoogleCalendarConnector implements NexusConnector {
             success: true,
             status: "SUCCESS",
             data: {
-              timeZone: input.timeZone || "Asia/Singapore",
+              timeZone,
               freeSlotsCount: freeSlots.length,
               availableSlots: freeSlots,
             },
@@ -367,23 +397,15 @@ export class GoogleCalendarConnector implements NexusConnector {
         }
 
         case "calendar.create_event": {
-          const body: any = {
-            summary: input.summary,
-            description: input.description,
-            location: input.location,
-            start: {
-              dateTime: input.startDateTime,
-              timeZone: input.timeZone || "Asia/Singapore",
-            },
-            end: {
-              dateTime: input.endDateTime,
-              timeZone: input.timeZone || "Asia/Singapore",
-            },
+          const event = createEventInput.parse(input);
+          const body = {
+            summary: event.summary,
+            description: event.description,
+            location: event.location,
+            start: { dateTime: event.startDateTime, timeZone: event.timeZone },
+            end: { dateTime: event.endDateTime, timeZone: event.timeZone },
+            attendees: event.attendees?.length ? event.attendees.map((email) => ({ email })) : undefined,
           };
-
-          if (input.attendees && input.attendees.length > 0) {
-            body.attendees = input.attendees.map((email: string) => ({ email }));
-          }
 
           const res = await connectorFetch(`${GoogleCalendarConnector.BASE_URL}/events`, {
             method: "POST",
@@ -398,16 +420,16 @@ export class GoogleCalendarConnector implements NexusConnector {
             throw new ConnectorHttpError(res.status, "CREATE_EVENT_FAILED", "Failed to create event.");
           }
 
-          const created = (await res.json()) as any;
+          const created = calendarEvent.safeParse(await res.json().catch(() => null)).data;
           return {
             success: true,
             status: "SUCCESS",
             data: {
-              eventId: created.id,
-              summary: created.summary,
-              start: created.start?.dateTime,
-              end: created.end?.dateTime,
-              htmlLink: created.htmlLink,
+              eventId: created?.id,
+              summary: created?.summary,
+              start: created?.start?.dateTime,
+              end: created?.end?.dateTime,
+              htmlLink: created?.htmlLink,
               status: "CREATED",
             },
             fetchedAt: new Date().toISOString(),
@@ -416,13 +438,14 @@ export class GoogleCalendarConnector implements NexusConnector {
         }
 
         case "calendar.delete_event": {
-          if (!input.__nexus_approved) {
+          const { eventId } = deleteEventInput.parse(input);
+          if (input.__nexus_approved !== true) {
             return {
               success: false,
               status: "APPROVAL_REQUIRED",
               preparedPayload: {
                 action: "DELETE_CALENDAR_EVENT",
-                eventId: input.eventId,
+                eventId,
                 connectionId: context.connectionId,
               },
               data: {
@@ -434,7 +457,7 @@ export class GoogleCalendarConnector implements NexusConnector {
           }
 
           const res = await connectorFetch(
-            `${GoogleCalendarConnector.BASE_URL}/events/${encodeURIComponent(input.eventId)}`,
+            `${GoogleCalendarConnector.BASE_URL}/events/${encodeURIComponent(eventId)}`,
             {
               method: "DELETE",
               headers: { Authorization: `Bearer ${token}` },
@@ -448,7 +471,7 @@ export class GoogleCalendarConnector implements NexusConnector {
           return {
             success: true,
             status: "SUCCESS",
-            data: { eventId: input.eventId, status: "DELETED" },
+            data: { eventId, status: "DELETED" },
             fetchedAt: new Date().toISOString(),
             isLive: true,
           };
@@ -463,14 +486,14 @@ export class GoogleCalendarConnector implements NexusConnector {
             isLive: true,
           };
       }
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "FAILED",
         error: {
-          code: err.code || "CONNECTOR_ERROR",
-          message: err.message || "Google Calendar error.",
-          retryAfterMs: err.retryAfterMs,
+          code: errorString(err, "code") || "CONNECTOR_ERROR",
+          message: errorMessage(err, "Google Calendar error."),
+          retryAfterMs: errorNumber(err, "retryAfterMs"),
         },
         fetchedAt: new Date().toISOString(),
         isLive: true,

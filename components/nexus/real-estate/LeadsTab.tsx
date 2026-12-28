@@ -1,5 +1,7 @@
 "use client";
 
+import { startPageRequest } from "../start-page-request";
+
 import { useCallback, useEffect, useState } from "react";
 import { Download, Mail, Plus, RefreshCw } from "lucide-react";
 import type { LeadView } from "@/lib/nexus/real-estate/service";
@@ -36,16 +38,19 @@ export default function LeadsTab({ workspaceId, canManage, gmailConnected, onOpe
   const [includeBlocked, setIncludeBlocked] = useState(false);
   const [filter, setFilter] = useState("ALL");
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     try {
-      setLeads((await reaGet<{ leads: LeadView[] }>(workspaceId, "leads")).leads);
+      const { leads } = await reaGet<{ leads: LeadView[] }>(workspaceId, "leads", {}, signal);
+      if (signal?.aborted) return;
+      setLeads(leads);
       setError(null);
     } catch (err) {
+      if (signal?.aborted) return;
       setError(errorText(err));
     }
   }, [workspaceId]);
   useEffect(() => {
-    void load();
+    return startPageRequest(signal => void load(signal));
   }, [load]);
 
   const save = async (lead: Record<string, unknown>, choice: "ASK" | "ADD_SOURCE" | "ADD_ANYWAY") => {

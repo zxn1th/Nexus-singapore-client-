@@ -3,6 +3,7 @@ import { getCurrentUser } from "@/lib/auth/server";
 import { requireWorkspaceAccess } from "@/lib/workspaces/authorization";
 import { secondBrainStore } from "@/lib/nexus/second-brain/store";
 import { SupportedFileFormat } from "@/lib/nexus/second-brain/types";
+import { assertOrigin, failure } from "@/lib/auth/http";
 
 export const runtime = "nodejs";
 
@@ -25,6 +26,7 @@ export async function POST(
   context: { params: Promise<{ workspaceId: string }> }
 ) {
   try {
+    assertOrigin(req);
     const user = await getCurrentUser();
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -79,11 +81,11 @@ export async function POST(
       tags,
     });
 
-    return NextResponse.json({
-      success: true,
-      document: doc,
-    });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "File ingestion failed" }, { status: 500 });
+    if (doc.status !== "INDEXED") {
+      return NextResponse.json({ success: false, error: "The document could not be indexed. Check its format and try again.", document: doc }, { status: 422 });
+    }
+    return NextResponse.json({ success: true, document: doc });
+  } catch (err) {
+    return failure(err);
   }
 }

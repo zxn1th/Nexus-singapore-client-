@@ -1,13 +1,4 @@
-import type {
-  UniversalLLMAdapter,
-  AdapterConfig,
-  ModelMessage,
-  GenerateOptions,
-  GenerateResult,
-  ModelDescriptor,
-  ConnectionTestResult,
-  NexusToolCall,
-} from "../types";
+import type { UniversalLLMAdapter, AdapterConfig, ModelMessage, GenerateOptions, GenerateResult, ModelDescriptor, ConnectionTestResult } from "../types";
 
 /**
  * NEXUS Built-in Deterministic Engine Adapter
@@ -34,7 +25,7 @@ export class DeterministicAdapter implements UniversalLLMAdapter {
     };
   }
 
-  async listModels(config?: AdapterConfig): Promise<ModelDescriptor[]> {
+  async listModels(): Promise<ModelDescriptor[]> {
     return [
       {
         id: "nexus-deterministic-v2",
@@ -47,18 +38,17 @@ export class DeterministicAdapter implements UniversalLLMAdapter {
     ];
   }
 
-  supportsTools(model: string, config?: AdapterConfig): boolean {
+  supportsTools(): boolean {
     return true;
   }
 
-  supportsStreaming(model: string, config?: AdapterConfig): boolean {
+  supportsStreaming(): boolean {
     return false;
   }
 
   async generate(
     messages: ModelMessage[],
-    options: GenerateOptions,
-    config: AdapterConfig
+    options: GenerateOptions
   ): Promise<GenerateResult> {
     const systemMsg = messages.find((m) => m.role === "system")?.content || "";
     const lastUserMsg = [...messages].reverse().find((m) => m.role === "user")?.content || "";
@@ -260,10 +250,10 @@ export class DeterministicAdapter implements UniversalLLMAdapter {
   private handleRoutingGeneration(lowerUser: string, systemMsg: string): GenerateResult {
     let mode: "SINGLE_AGENT" | "MULTI_AGENT" | "DIRECT_REPLY" | "CLARIFICATION" | "NAVIGATION" = "SINGLE_AGENT";
     let actionClass = "KNOWLEDGE_REASONING";
-    let intent = lowerUser.slice(0, 50);
+    const intent = lowerUser.slice(0, 50);
     const selectedAgentDeploymentIds: string[] = [];
     let requiresExternalData = false;
-    let requiredConnectors: string[] = [];
+    const requiredConnectors: string[] = [];
     let canExecuteNow = true;
     let approvalLikelyRequired = false;
     let reason = "Matched operational capabilities for task execution.";
@@ -343,7 +333,8 @@ export class DeterministicAdapter implements UniversalLLMAdapter {
       for (const a of availableAgents) {
         const nameOrCat = `${a.name} ${a.category || ""} ${a.role || ""} ${a.agentKey}`.toLowerCase();
         if (nameOrCat.includes("marketing") || nameOrCat.includes("operation") || nameOrCat.includes("financ")) {
-          selectedAgentDeploymentIds.push(a.agentKey || (a as any).deploymentId);
+          const identifier = a.agentKey || a.deploymentId;
+          if (identifier) selectedAgentDeploymentIds.push(identifier);
         }
       }
       reason = "Multi-agent orchestration selected for cross-functional launch strategy.";
@@ -357,15 +348,21 @@ export class DeterministicAdapter implements UniversalLLMAdapter {
         const isTravel = (lowerUser.includes("travel") || lowerUser.includes("japan") || lowerUser.includes("holiday") || lowerUser.includes("flight") || lowerUser.includes("itinerary") || lowerUser.includes("vienna") || lowerUser.includes("hallstatt") || lowerUser.includes("trip") || lowerUser.includes("singapore airlines") || lowerUser.includes("emirates")) && (nameOrCat.includes("travel") || nameOrCat.includes("daily"));
 
         if (isMarketing || isSales || isFinance || isOperations || isTravel) {
-          selectedAgentDeploymentIds.push(a.agentKey || (a as any).deploymentId);
+          const identifier = a.agentKey || a.deploymentId;
+          if (!identifier) continue;
+          selectedAgentDeploymentIds.push(identifier);
           reason = `${a.name} deployed agent matched request capabilities.`;
           break;
         }
       }
 
       if (selectedAgentDeploymentIds.length === 0 && availableAgents.length === 1) {
-        selectedAgentDeploymentIds.push(availableAgents[0].agentKey || (availableAgents[0] as any).deploymentId);
-        reason = `Assigned to deployed agent ${availableAgents[0].name}.`;
+        const agent = availableAgents[0];
+        const identifier = agent.agentKey || agent.deploymentId;
+        if (identifier) {
+          selectedAgentDeploymentIds.push(identifier);
+          reason = `Assigned to deployed agent ${agent.name}.`;
+        }
       }
     }
 

@@ -1,3 +1,4 @@
+import { ZodObject } from "zod";
 import { prisma } from "../../../prisma";
 import { connectorRegistry } from "../registry";
 import { connectorService } from "../service";
@@ -6,6 +7,7 @@ import type { NexusTool, NexusToolContext, ToolRiskLevel } from "../../../ai/too
 import type { ConnectorToolDefinition } from "../core/types";
 import { toolRequiresApproval } from "../approval-policy";
 import { pickConnection } from "./pick-connection";
+import { parseAllowedToolKeys } from "../permission-keys";
 
 export function createConnectorNexusTool(
   connectorKey: string,
@@ -24,7 +26,11 @@ export function createConnectorNexusTool(
         ? ["READ_EXTERNAL"]
         : ["WRITE_EXTERNAL"],
 
-    async execute(context: NexusToolContext, input: any) {
+    async execute(context: NexusToolContext, input: unknown) {
+      if (typeof input !== "object" || input === null || Array.isArray(input)) {
+        throw new Error(`'${toolDef.key}' requires object arguments.`);
+      }
+      const args = input as Record<string, unknown>;
       const adapter = connectorRegistry.get(connectorKey);
       if (!adapter) {
         throw new Error(`Connector adapter '${connectorKey}' is not registered.`);
@@ -33,7 +39,7 @@ export function createConnectorNexusTool(
       // If it's a no-auth public connector (e.g. weather, fx), execute directly.
       // These are read or link-only tools; anything needing approval must go through a connection.
       if (adapter.authType === "NO_AUTH") {
-        if (toolRequiresApproval(toolDef, input || {})) {
+        if (toolRequiresApproval(toolDef, args)) {
           throw new Error(`'${toolDef.key}' needs approval and cannot run as a public tool.`);
         }
         const result = await adapter.executeTool(
@@ -46,7 +52,7 @@ export function createConnectorNexusTool(
             connectionId: "public_virtual",
             credentials: {},
           },
-          input
+          args
         );
 
         if (!result.success) {
@@ -56,16 +62,33 @@ export function createConnectorNexusTool(
       }
 
       // For authenticated connectors, find the workspace's active connection(s)
-      const connections = await prisma.connectorConnection.findMany({
+      const rows = await prisma.connectorConnection.findMany({
         where: {
           workspaceId: context.workspaceId,
           connectorDefinition: { key: connectorKey },
           status: "CONNECTED",
         },
+        select: {
+          id: true,
+          displayName: true,
+          accountIdentifier: true,
+          permissions: context.agentDeploymentId ? {
+            where: { agentDeploymentId: context.agentDeploymentId },
+            select: { status: true, allowedToolKeys: true },
+          } : false,
+        },
         orderBy: { connectedAt: "asc" },
       });
-      const schemaShape = (toolDef.inputSchema as any)?.shape;
-      const connection = pickConnection(connections, input?.account, {
+      const connections = rows.filter((row) => {
+        const permission = row.permissions?.[0];
+        if (!permission) return !context.agentDeploymentId || !toolDef.requiresAgentGrant;
+        return permission.status === "ACTIVE" && parseAllowedToolKeys(permission.allowedToolKeys).includes(toolDef.key);
+      });
+      if (rows.length > 0 && connections.length === 0) {
+        throw new Error(`This agent does not have access to '${toolDef.name}' on ${adapter.name}.`);
+      }
+      const schemaShape = toolDef.inputSchema instanceof ZodObject ? toolDef.inputSchema.shape : undefined;
+      const connection = pickConnection(connections, args.account, {
         connectorName: adapter.name,
         requiresAccountChoice: Boolean(schemaShape && "account" in schemaShape),
       });
@@ -77,7 +100,7 @@ export function createConnectorNexusTool(
         connectionId: connection.id,
         agentDeploymentId: context.agentDeploymentId,
         toolKey: toolDef.key,
-        input,
+        input: args,
         commandId: context.commandId,
       });
 

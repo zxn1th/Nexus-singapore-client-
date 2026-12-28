@@ -2,13 +2,15 @@ import { create } from "zustand";
 import { agents, connectors, corePage, initialApproval } from "./seed";
 import { NAVIGATE_EVENT, OPEN_CHAT_EVENT } from "./chat-events";
 import { workforceService } from "./service";
-import type { ActivityEvent, Approval, Execution, ExecutionTimelineEvent, NexusEvent, Panel } from "./types";
+import type { ActivityEvent, Approval, ApprovalDetails, Execution, ExecutionTimelineEvent, NexusEvent, Panel } from "./types";
 import { applyToolInvoking, applyToolResult, mergeAvailableConnectors, settleOpenToolRoutes } from "./tool-routes";
 import type { WorkspaceViewModel } from "@/lib/workspaces/types";
 import { aiSetupHrefFromEvent } from "@/lib/ai/setup-guide";
 import type { AgentDeploymentViewModel } from "@/lib/workspaces/agent-types";
+import { errorMessage } from "@/lib/error-message";
 
 interface NexusState {
+  accountId: string | null;
   workspaceId: string | null;
   selectedId: string | null;
   panel: Panel;
@@ -38,6 +40,7 @@ interface NexusState {
   workspaces: WorkspaceViewModel[];
   createWorkspaceOpen: boolean;
   workforce: AgentDeploymentViewModel[];
+  workforceStatus: "idle" | "loading" | "ready" | "failed";
   setWorkspaces: (workspaces: WorkspaceViewModel[]) => void;
   setCreateWorkspaceOpen: (open: boolean) => void;
   loadWorkspaces: () => Promise<void>;
@@ -54,9 +57,48 @@ interface NexusState {
   resetDemo: () => void;
 }
 
+const LAST_RESULT_CACHE_LIMIT = 256 * 1024;
+
+function resultStorageKey(accountId: string) {
+  return `nexus.last-result.${accountId}`;
+}
+
+function cacheLastResult(accountId: string | null, result: Execution) {
+  if (!accountId || typeof window === "undefined") return;
+  const key = resultStorageKey(accountId);
+  try {
+    const serialized = JSON.stringify(result);
+    if (serialized.length <= LAST_RESULT_CACHE_LIMIT) localStorage.setItem(key, serialized);
+    else localStorage.removeItem(key);
+  } catch {
+    // The result remains available in memory when browser storage is unavailable.
+  }
+}
+
+function readApprovalDetails(data: Record<string, unknown>): ApprovalDetails {
+  const { recipient, connectorName, amount, totalAmountSgd, itemizedBreakdown, paymentMethodMasked } = data;
+  const breakdown: ApprovalDetails["itemizedBreakdown"] = Array.isArray(itemizedBreakdown)
+    ? (itemizedBreakdown as unknown[]).flatMap(row => {
+      if (!row || typeof row !== "object" || !("item" in row) || typeof row.item !== "string") return [];
+      if (!("amountSgd" in row) || typeof row.amountSgd !== "number" || !Number.isFinite(row.amountSgd)) return [];
+      return [{ item: row.item, amountSgd: row.amountSgd }];
+    })
+    : undefined;
+  return {
+    recipient: typeof recipient === "string" ? recipient : undefined,
+    connectorName: typeof connectorName === "string" ? connectorName : undefined,
+    amount: typeof amount === "number" && Number.isFinite(amount) ? amount : undefined,
+    totalAmountSgd: typeof totalAmountSgd === "number" && Number.isFinite(totalAmountSgd) ? totalAmountSgd : undefined,
+    itemizedBreakdown: breakdown?.length ? breakdown : undefined,
+    paymentMethodMasked: typeof paymentMethodMasked === "string" ? paymentMethodMasked : undefined,
+  };
+}
+
+let workforceRequest = 0;
 let currentCommandAbortController: AbortController | null = null;
 
 export const useNexus = create<NexusState>((set, get) => ({
+  accountId: null,
   workspaceId: null,
   selectedId: null,
   panel: null,
@@ -119,6 +161,7 @@ export const useNexus = create<NexusState>((set, get) => ({
   workspaces: [],
   createWorkspaceOpen: false,
   workforce: [],
+  workforceStatus: "idle",
 
   setWorkspaces(workspaces) {
     set({ workspaces });
@@ -129,19 +172,24 @@ export const useNexus = create<NexusState>((set, get) => ({
   },
 
   setWorkforce(workforce) {
-    set({ workforce });
+    ++workforceRequest;
+    set({ workforce, workforceStatus: "ready" });
   },
 
   async loadWorkforce(workspaceId: string) {
+    if (get().workspaceId !== workspaceId) return;
+    const revision = ++workforceRequest;
+    const current = () => get().workspaceId === workspaceId && workforceRequest === revision;
+    set({ workforceStatus: "loading" });
     try {
       const res = await fetch(`/api/workspaces/${workspaceId}/workforce`);
-      if (res.ok) {
-        const data = (await res.json()) as { deployments?: AgentDeploymentViewModel[] };
-        if (get().workspaceId === workspaceId && Array.isArray(data.deployments)) {
-          set({ workforce: data.deployments });
-        }
-      }
-    } catch {}
+      if (!res.ok) throw new Error("Workforce is unavailable");
+      const data = (await res.json()) as { deployments?: AgentDeploymentViewModel[] };
+      if (!Array.isArray(data.deployments)) throw new Error("Invalid agent list");
+      if (current()) set({ workforce: data.deployments, workforceStatus: "ready" });
+    } catch {
+      if (current()) set({ workforceStatus: "failed" });
+    }
   },
 
   async loadWorkspaces() {
@@ -150,15 +198,7 @@ export const useNexus = create<NexusState>((set, get) => ({
       if (res.ok) {
         const data = (await res.json()) as { workspaces?: WorkspaceViewModel[] };
         if (Array.isArray(data.workspaces) && data.workspaces.length > 0) {
-          const currentId = get().workspaceId;
-          const defaultId =
-            currentId && data.workspaces.some((w) => w.id === currentId)
-              ? currentId
-              : data.workspaces.find((w) => w.type === "PERSONAL")?.id || data.workspaces[0].id;
-          set({ workspaces: data.workspaces, workspaceId: defaultId });
-          if (defaultId) {
-            void get().loadWorkforce(defaultId);
-          }
+          set({ workspaces: data.workspaces });
         }
       }
     } catch {}
@@ -173,6 +213,7 @@ export const useNexus = create<NexusState>((set, get) => ({
     set({
       workspaceId: id,
       workforce: [],
+      workforceStatus: "idle",
       lastCompletedResult: null,
       resultWindowOpen: false,
       conversationId: null,
@@ -184,14 +225,13 @@ export const useNexus = create<NexusState>((set, get) => ({
     });
     if (id) {
       void get().loadWorkforce(id);
-      if (typeof window !== "undefined") {
+      const accountId = get().accountId;
+      if (accountId && typeof window !== "undefined") {
         try {
-          const saved = localStorage.getItem(`nexus_last_result_${id}`);
-          if (saved) {
-            const parsed = JSON.parse(saved);
-            if (parsed && parsed.result) {
-              set({ lastCompletedResult: parsed });
-            }
+          const saved = localStorage.getItem(resultStorageKey(accountId));
+          const parsed: Execution | null = saved ? JSON.parse(saved) : null;
+          if (parsed?.workspaceId === id && parsed.result) {
+            set({ lastCompletedResult: parsed });
           }
         } catch {}
       }
@@ -218,7 +258,9 @@ export const useNexus = create<NexusState>((set, get) => ({
     }
 
     if (get().workspaces.some((w) => w.id === id) || ["personal", "business", "ventures"].includes(id)) {
-      get().enterWorkspace(id);
+      if (get().enterWorkspace(id) && typeof window !== "undefined" && get().workspaces.some(w => w.id === id)) {
+        window.dispatchEvent(new CustomEvent(NAVIGATE_EVENT, { detail: "/app/w/" + encodeURIComponent(id) }));
+      }
       return;
     }
     const deployed = get().workforce.find((d) => d.id === id || d.agentKey === id);
@@ -240,7 +282,18 @@ export const useNexus = create<NexusState>((set, get) => ({
       set({ resultWindowOpen: true, resultWindowMinimized: false, panel: null });
       return;
     }
-    if (panel === "approvals" && get().workspaceId !== "business" && !get().enterWorkspace("business")) return;
+    if (panel === "approvals") {
+      const workspace = get().workspaceId;
+      if (typeof window !== "undefined") {
+        if (workspace) window.dispatchEvent(new CustomEvent(NAVIGATE_EVENT, {
+          detail: `/app/w/${encodeURIComponent(workspace)}/approvals`,
+        }));
+        else set({ notice: "Choose a workspace to view approvals." });
+        return;
+      }
+      // The offline simulation has one business-only finance proposal.
+      if (workspace !== "business") return;
+    }
     set({ panel, selectedId: panel === "approvals" ? "finance" : null });
   },
 
@@ -321,7 +374,9 @@ export const useNexus = create<NexusState>((set, get) => ({
         currentCommandAbortController.abort();
       } catch {}
     }
-    currentCommandAbortController = new AbortController();
+    const controller = new AbortController();
+    currentCommandAbortController = controller;
+    const stillCurrent = () => !controller.signal.aborted && get().execution?.id === execId;
 
     set({
       execution: initialExecution,
@@ -339,7 +394,7 @@ export const useNexus = create<NexusState>((set, get) => ({
           "Content-Type": "application/json",
           Accept: "text/event-stream",
         },
-        signal: currentCommandAbortController.signal,
+        signal: controller.signal,
         body: JSON.stringify({
           contextType,
           workspaceId: workspaceId || undefined,
@@ -350,18 +405,7 @@ export const useNexus = create<NexusState>((set, get) => ({
 
       if (!res.ok) {
         const errData = (await res.json().catch(() => ({}))) as { error?: string };
-        const errMsg = errData.error || "Command execution failed";
-        set({
-          notice: errMsg,
-          execution: {
-            ...initialExecution,
-            phase: "rejected",
-            label: "Execution rejected",
-            activeEdgeIds: [],
-            result: errMsg,
-          },
-        });
-        return;
+        throw new Error(errData.error || "Command execution failed");
       }
 
       if (!res.body) {
@@ -374,10 +418,12 @@ export const useNexus = create<NexusState>((set, get) => ({
 
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n\n");
+        if (!stillCurrent()) {
+          await reader.cancel();
+          return;
+        }
+        buffer += done ? decoder.decode() + "\n\n" : decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n\r?\n/);
         buffer = lines.pop() || "";
 
         for (const line of lines) {
@@ -389,7 +435,7 @@ export const useNexus = create<NexusState>((set, get) => ({
           try {
             const event = JSON.parse(jsonStr);
             const currentExec = get().execution;
-            if (!currentExec) continue;
+            if (!currentExec || !stillCurrent()) return;
 
             if (event.type === "command.received") {
               set({
@@ -513,31 +559,34 @@ export const useNexus = create<NexusState>((set, get) => ({
                 },
               });
             } else if (event.type === "verification.completed") {
+              const raw: unknown = event.payload?.checks;
+              const checks: string[] = Array.isArray(raw) ? raw.flatMap(check => {
+                if (typeof check === "string") return [check];
+                if (typeof check?.name !== "string" || !["PASS", "FAIL"].includes(check.status)) return [];
+                return [check.status + " · " + check.name];
+              }) : [];
+              const verified = event.payload?.verified === true && checks.length > 0 && !checks.some(check => check.startsWith("FAIL · "));
               const timelineEvent: ExecutionTimelineEvent = {
                 id: crypto.randomUUID(),
                 timestamp: event.timestamp || new Date().toISOString(),
-                stage: "Verification Passed",
-                message: event.message || "All completion criteria passed deterministically",
-                status: "SUCCEEDED",
+                stage: verified ? "Checks passed" : "Verification incomplete",
+                message: checks.join(", ") || "No checks reported",
+                status: verified ? "SUCCEEDED" : "FAILED",
               };
-
               set({
                 execution: {
                   ...currentExec,
-                  status: "VERIFIED",
-                  verification: {
-                    verified: Boolean(event.payload?.verified ?? true),
-                    checks: (event.payload?.checks as string[]) || ["Calculations verified", "Schema validated", "Files generated"],
-                  },
+                  verification: { verified, checks },
                   timeline: [...(currentExec.timeline || []), timelineEvent],
                 },
               });
             } else if (event.type === "artifact.generated") {
               const newArtifact = event.artifact;
+              if (!newArtifact) continue;
               const existingArtifacts = currentExec.artifacts || [];
-              const updatedArtifacts = existingArtifacts.some((a) => a.name === newArtifact?.name)
+              const updatedArtifacts = existingArtifacts.some((artifact) => artifact.name === newArtifact.name)
                 ? existingArtifacts
-                : [...existingArtifacts, newArtifact as any];
+                : [...existingArtifacts, { ...newArtifact, content: newArtifact.content ?? "" }];
 
               const timelineEvent: ExecutionTimelineEvent = {
                 id: crypto.randomUUID(),
@@ -579,7 +628,7 @@ export const useNexus = create<NexusState>((set, get) => ({
                         pendingActionId,
                         summary: ticket?.summary || event.message || "High-impact external action",
                         riskLevel: ticket?.riskLevel || event.riskLevel || "APPROVAL",
-                        details: ticket?.details || event.payload || {},
+                        details: readApprovalDetails(ticket?.details || event.payload || {}),
                       }
                     : currentExec.pendingApproval || null,
                   timeline: [...(currentExec.timeline || []), timelineEvent],
@@ -603,7 +652,10 @@ export const useNexus = create<NexusState>((set, get) => ({
               });
             } else if (event.type === "command.result") {
               const resData = event.result?.result;
-              let finalContent = resData?.content || "Command completed.";
+              if (typeof resData?.status !== "string") continue;
+              const failed = ["FAILED", "CANCELLED", "BLOCKED"].includes(event.result.status) ||
+                ["FAILED", "CANCELLED", "BLOCKED", "AI_NOT_CONFIGURED"].includes(resData.status);
+              let finalContent = resData.content || resData.summary || (failed ? "The command did not complete." : "Command completed.");
               let finalLabel = resData?.summary || "Work completed";
 
               try {
@@ -637,8 +689,7 @@ export const useNexus = create<NexusState>((set, get) => ({
               // No AI connected: show the plain message with a "Set up AI" button instead of
               // jumping straight to AI Setup, so the user knows why nothing happened.
               const aiSetupHref = aiSetupHrefFromEvent(event, currentExec.workspaceId);
-              const aiNotConfigured = resData?.status === "AI_NOT_CONFIGURED";
-              const resultFailed = resData?.status === "FAILED" || aiNotConfigured;
+              const resultFailed = failed;
 
               const finalExec: Execution = {
                 ...currentExec,
@@ -664,16 +715,9 @@ export const useNexus = create<NexusState>((set, get) => ({
                 lastCompletedResult: finalExec,
               });
 
-              if (typeof window !== "undefined") {
-                try {
-                  localStorage.setItem(
-                    `nexus_last_result_${currentExec.workspaceId || "personal"}`,
-                    JSON.stringify(finalExec)
-                  );
-                } catch {}
-              }
+              cacheLastResult(state.accountId, finalExec);
 
-              if (resData?.navigationRoute && !finalExec.aiSetupHref) {
+              if (!resultFailed && typeof resData.navigationRoute === "string" && resData.navigationRoute.startsWith("/app/") && !finalExec.aiSetupHref) {
                 window.location.href = resData.navigationRoute;
               }
             } else if (event.type === "command.failed") {
@@ -702,41 +746,41 @@ export const useNexus = create<NexusState>((set, get) => ({
                 lastCompletedResult: failedExec,
                 notice: event.error || "Execution failed",
               });
-              if (typeof window !== "undefined") {
-                try {
-                  localStorage.setItem(
-                    `nexus_last_result_${currentExec.workspaceId || "personal"}`,
-                    JSON.stringify(failedExec)
-                  );
-                } catch {}
-              }
+              cacheLastResult(state.accountId, failedExec);
             }
-          } catch (parseErr) {
-            console.warn("[NEXUS SSE] Failed to parse event JSON:", parseErr);
+          } catch {
+            // A malformed progress event cannot stand in for a terminal result.
+            console.warn("[NEXUS SSE] Invalid command event");
           }
         }
+        if (done) break;
       }
-    } catch (err: any) {
-      if (err.name === "AbortError") {
-        return;
+      if (stillCurrent() && !["complete", "rejected"].includes(get().execution!.phase)) {
+        throw new Error("The connection closed before a result arrived. Check run history before retrying.");
       }
-      console.error("[NEXUS Command] Execution error:", err);
+    } catch (err) {
+      if (!stillCurrent()) return;
+      const active = get().execution!;
+      if (["complete", "rejected"].includes(active.phase)) return;
       const errExec: Execution = {
-        ...initialExecution,
+        ...active,
         phase: "rejected",
         status: "FAILED",
         label: "Execution error",
         activeEdgeIds: [],
-        result: err.message || "A network or server error occurred.",
+        toolRoutes: settleOpenToolRoutes(active.toolRoutes),
+        result: errorMessage(err, "A network or server error occurred."),
       };
       set({
-        notice: err.message || "Failed to execute instruction",
+        notice: errExec.result,
         execution: errExec,
         agentWorkspaceOpen: false,
         resultWindowOpen: true,
         resultWindowMinimized: false,
         lastCompletedResult: errExec,
       });
+    } finally {
+      if (currentCommandAbortController === controller) currentCommandAbortController = null;
     }
   },
 
@@ -841,13 +885,23 @@ export const useNexus = create<NexusState>((set, get) => ({
 
   resetDemo() {
     workforceService.cancel();
+    currentCommandAbortController?.abort();
+    currentCommandAbortController = null;
     set({
+      accountId: null,
       workspaceId: null,
+      lastCompletedResult: null,
+      resultWindowOpen: false,
+      workspaces: [],
+      workforce: [],
       conversationId: null,
       selectedId: null,
       panel: null,
       execution: null,
-      approval: { ...initialApproval },
+      approval: { ...initialApproval, status: "approved" },
+      workspaceMenuOpen: false,
+      paletteOpen: false,
+      createWorkspaceOpen: false,
       events: [],
       disabledAgents: [],
       notice: null,

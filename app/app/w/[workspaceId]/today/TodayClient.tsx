@@ -1,5 +1,6 @@
 "use client";
 
+import styles from "./today.module.css";
 import { useState } from "react";
 import Link from "next/link";
 import { AlertCircle, CalendarClock, ChevronDown, ChevronRight, RefreshCw, Send, Sun } from "lucide-react";
@@ -144,7 +145,7 @@ function SettingsCard({
                 disabled={busy}
                 onChange={(e) => setChat(e.target.value)}
                 onBlur={() => chat.trim() !== (settings.telegramChatId || "") && onSave({ telegramChatId: chat.trim() || null })}
-                style={{ ...inputStyle, width: "240px" }}
+                style={{ ...inputStyle, width: "min(100%, 240px)" }}
               />
               {!telegram.hasChat && <span style={{ fontSize: "12px", color: "#fbbf24" }}>Needed: send your bot a message, then use @userinfobot to see your chat ID.</span>}
               <span style={{ fontSize: "12px", color: "#94a3b8", width: "100%" }}>Changing the chat ID switches sending off; switch it on again to OK the new chat.</span>
@@ -187,40 +188,40 @@ export default function TodayClient({ workspace }: { workspace: WorkspaceViewMod
   return (
     <div className="workspace-subpage-layout">
       <WorkspaceSubpageHeader workspace={workspace} activeTab="today" />
-      <main className="subpage-content" style={{ padding: "28px 36px", maxWidth: "1100px", margin: "0 auto" }}>
+      <main className="subpage-content" style={{ maxWidth: "1100px" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "24px", gap: "16px", flexWrap: "wrap" }}>
           <div>
             <h1 style={{ fontSize: "24px", fontWeight: 600, color: "#f8fafc", margin: "0 0 6px", display: "flex", alignItems: "center", gap: "10px" }}>
               <Sun size={22} color="#fbbf24" /> Today
             </h1>
             <p style={{ color: "#94a3b8", fontSize: "14px", margin: 0, maxWidth: "640px" }}>
-              A short brief each morning: what&apos;s waiting for you, what posts today, what&apos;s new, who paid and who messaged. It only lists what NEXUS actually found.
+              Review your tasks, messages and payments for the day.
             </p>
           </div>
-          <div style={{ display: "flex", gap: "8px" }}>
-            <NexusButton variant="ghost" size="sm" icon={<RefreshCw size={13} />} onClick={() => {
+          <div className={styles.actions}>
+            <NexusButton disabled={busy} variant="ghost" size="sm" icon={<RefreshCw size={13} />} onClick={() => {
               void load();
               setCardsKey((k) => k + 1);
             }}>
               Refresh
             </NexusButton>
-            <NexusButton variant="primary" size="sm" loading={busy} icon={<Sun size={13} />} onClick={onRun}>
+            <NexusButton variant="primary" size="sm" disabled={!data} loading={busy} icon={<Sun size={13} />} onClick={onRun}>
               {todays ? "Write it again now" : "Write today's brief now"}
             </NexusButton>
           </div>
         </div>
 
         {loadError && (
-          <div style={{ color: "#f87171", fontSize: "13px", marginBottom: "16px", display: "flex", gap: "8px", alignItems: "center" }}>
+          <div role="alert" className={styles.error}>
             <AlertCircle size={14} /> {loadError}
           </div>
         )}
 
-        <div style={{ display: "grid", gap: "18px", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", alignItems: "start" }}>
+        <div className={styles.board}>
           <section style={card} aria-label="Today's brief">
             <h2 style={{ fontSize: "15px", fontWeight: 600, color: "#f8fafc", margin: "0 0 4px" }}>{friendlyDate(today)}</h2>
             {!data ? (
-              <p style={{ fontSize: "13px", color: "#94a3b8" }}>Loading...</p>
+              <p role="status" className={styles.status}>{loadError ? "Use Refresh to retry." : "Loading your brief…"}</p>
             ) : todays ? (
               <>
                 <TelegramLine brief={todays} />

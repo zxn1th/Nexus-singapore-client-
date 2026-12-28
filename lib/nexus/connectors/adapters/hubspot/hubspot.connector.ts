@@ -7,6 +7,37 @@ import {
   ConnectorConnectionTestResult,
 } from "../../core/types";
 import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { errorMessage } from "@/lib/error-message";
+import { errorNumber, errorString } from "@/lib/error-details";
+
+const listContactsInput = z.object({
+  limit: z.number().int().min(1).max(50).default(15),
+});
+
+const searchContactsInput = z.object({
+  query: z.string().describe("Search term or email address"),
+  limit: z.number().int().min(1).max(20).default(10),
+});
+
+const listCompaniesInput = z.object({
+  limit: z.number().int().min(1).max(30).default(15),
+});
+
+const listDealsInput = z.object({
+  limit: z.number().int().min(1).max(30).default(15),
+});
+
+const createNoteInput = z.object({
+  contactId: z.string().optional().describe("Associated HubSpot contact ID"),
+  dealId: z.string().optional().describe("Associated HubSpot deal ID"),
+  noteContent: z.string().describe("The note text content to log"),
+});
+
+const hubspotRecord = z.object({
+  id: z.string(),
+  properties: z.record(z.string(), z.string().nullable()).optional(),
+});
+const hubspotRecords = z.object({ results: z.array(hubspotRecord).optional(), total: z.number().optional() });
 
 export class HubSpotConnector implements NexusConnector {
   readonly key = "hubspot";
@@ -22,14 +53,14 @@ export class HubSpotConnector implements NexusConnector {
 
   private static BASE_URL = "https://api.hubapi.com/crm/v3";
 
-  private getAuthHeader(credentials: Record<string, any>): string {
+  private getAuthHeader(credentials: Record<string, unknown>): string {
     const token = credentials.apiKey || credentials.accessToken || credentials.token;
-    if (!token) throw new Error("No HubSpot private app token provided.");
+    if (typeof token !== "string" || !token.trim()) throw new Error("No HubSpot private app token provided.");
     return `Bearer ${token}`;
   }
 
   async testConnection(
-    credentials: Record<string, any>
+    credentials: Record<string, unknown>
   ): Promise<ConnectorConnectionTestResult> {
     const startTime = Date.now();
     try {
@@ -57,12 +88,12 @@ export class HubSpotConnector implements NexusConnector {
         latencyMs: Date.now() - startTime,
         message: "Verified HubSpot CRM integration.",
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "ERROR",
         latencyMs: Date.now() - startTime,
-        error: err.message,
+        error: errorMessage(err, ""),
       };
     }
   }
@@ -76,9 +107,7 @@ export class HubSpotConnector implements NexusConnector {
         actionClass: "READ_EXTERNAL",
         riskLevel: "LOW",
         requiredScopes: [],
-        inputSchema: z.object({
-          limit: z.number().int().min(1).max(50).default(15),
-        }),
+        inputSchema: listContactsInput,
       },
       {
         key: "hubspot.search_contacts",
@@ -87,10 +116,7 @@ export class HubSpotConnector implements NexusConnector {
         actionClass: "READ_EXTERNAL",
         riskLevel: "LOW",
         requiredScopes: [],
-        inputSchema: z.object({
-          query: z.string().describe("Search term or email address"),
-          limit: z.number().int().min(1).max(20).default(10),
-        }),
+        inputSchema: searchContactsInput,
       },
       {
         key: "hubspot.list_companies",
@@ -99,9 +125,7 @@ export class HubSpotConnector implements NexusConnector {
         actionClass: "READ_EXTERNAL",
         riskLevel: "LOW",
         requiredScopes: [],
-        inputSchema: z.object({
-          limit: z.number().int().min(1).max(30).default(15),
-        }),
+        inputSchema: listCompaniesInput,
       },
       {
         key: "hubspot.list_deals",
@@ -110,9 +134,7 @@ export class HubSpotConnector implements NexusConnector {
         actionClass: "READ_EXTERNAL",
         riskLevel: "LOW",
         requiredScopes: [],
-        inputSchema: z.object({
-          limit: z.number().int().min(1).max(30).default(15),
-        }),
+        inputSchema: listDealsInput,
       },
       {
         key: "hubspot.create_note",
@@ -121,11 +143,7 @@ export class HubSpotConnector implements NexusConnector {
         actionClass: "WRITE_EXTERNAL",
         riskLevel: "MEDIUM",
         requiredScopes: [],
-        inputSchema: z.object({
-          contactId: z.string().optional().describe("Associated HubSpot contact ID"),
-          dealId: z.string().optional().describe("Associated HubSpot deal ID"),
-          noteContent: z.string().describe("The note text content to log"),
-        }),
+        inputSchema: createNoteInput,
       },
     ];
   }
@@ -133,7 +151,7 @@ export class HubSpotConnector implements NexusConnector {
   async executeTool(
     toolKey: string,
     context: ConnectorExecutionContext,
-    input: Record<string, any>
+    input: Record<string, unknown>
   ): Promise<ConnectorToolResult> {
     try {
       const authHeader = this.getAuthHeader(context.credentials);
@@ -144,15 +162,15 @@ export class HubSpotConnector implements NexusConnector {
 
       switch (toolKey) {
         case "hubspot.list_contacts": {
-          const limit = Math.min(input.limit || 15, 50);
+          const { limit } = listContactsInput.parse(input);
           const res = await connectorFetch(
             `${HubSpotConnector.BASE_URL}/objects/contacts?limit=${limit}&properties=firstname,lastname,email,phone,company,lifecyclestage`,
             { headers }
           );
           if (!res.ok) throw new ConnectorHttpError(res.status, "HUBSPOT_CONTACTS_FAILED", "Failed to list contacts.");
 
-          const data = (await res.json()) as any;
-          const contacts = (data.results || []).map((c: any) => ({
+          const data = hubspotRecords.parse(await res.json());
+          const contacts = (data.results || []).map((c) => ({
             id: c.id,
             firstName: c.properties?.firstname,
             lastName: c.properties?.lastname,
@@ -173,9 +191,9 @@ export class HubSpotConnector implements NexusConnector {
         }
 
         case "hubspot.search_contacts": {
-          const limit = Math.min(input.limit || 10, 20);
+          const { limit, query } = searchContactsInput.parse(input);
           const body = {
-            query: input.query,
+            query,
             limit,
             properties: ["firstname", "lastname", "email", "phone", "company"],
           };
@@ -186,8 +204,8 @@ export class HubSpotConnector implements NexusConnector {
           });
           if (!res.ok) throw new ConnectorHttpError(res.status, "SEARCH_FAILED", "Failed to search contacts.");
 
-          const data = (await res.json()) as any;
-          const items = (data.results || []).map((c: any) => ({
+          const data = hubspotRecords.parse(await res.json());
+          const items = (data.results || []).map((c) => ({
             id: c.id,
             firstName: c.properties?.firstname,
             lastName: c.properties?.lastname,
@@ -206,15 +224,15 @@ export class HubSpotConnector implements NexusConnector {
         }
 
         case "hubspot.list_companies": {
-          const limit = Math.min(input.limit || 15, 30);
+          const { limit } = listCompaniesInput.parse(input);
           const res = await connectorFetch(
             `${HubSpotConnector.BASE_URL}/objects/companies?limit=${limit}&properties=name,domain,city,industry`,
             { headers }
           );
           if (!res.ok) throw new ConnectorHttpError(res.status, "COMPANIES_FAILED", "Failed to list companies.");
 
-          const data = (await res.json()) as any;
-          const companies = (data.results || []).map((c: any) => ({
+          const data = hubspotRecords.parse(await res.json());
+          const companies = (data.results || []).map((c) => ({
             id: c.id,
             name: c.properties?.name,
             domain: c.properties?.domain,
@@ -233,15 +251,15 @@ export class HubSpotConnector implements NexusConnector {
         }
 
         case "hubspot.list_deals": {
-          const limit = Math.min(input.limit || 15, 30);
+          const { limit } = listDealsInput.parse(input);
           const res = await connectorFetch(
             `${HubSpotConnector.BASE_URL}/objects/deals?limit=${limit}&properties=dealname,amount,dealstage,closedate,pipeline`,
             { headers }
           );
           if (!res.ok) throw new ConnectorHttpError(res.status, "DEALS_FAILED", "Failed to list deals.");
 
-          const data = (await res.json()) as any;
-          const deals = (data.results || []).map((d: any) => ({
+          const data = hubspotRecords.parse(await res.json());
+          const deals = (data.results || []).map((d) => ({
             id: d.id,
             dealName: d.properties?.dealname,
             amount: d.properties?.amount ? parseFloat(d.properties.amount) : 0,
@@ -260,15 +278,16 @@ export class HubSpotConnector implements NexusConnector {
         }
 
         case "hubspot.create_note": {
-          if (!input.__nexus_approved) {
+          const { contactId, dealId, noteContent } = createNoteInput.parse(input);
+          if (input.__nexus_approved !== true) {
             return {
               success: false,
               status: "APPROVAL_REQUIRED",
               preparedPayload: {
                 action: "CREATE_HUBSPOT_NOTE",
-                contactId: input.contactId,
-                dealId: input.dealId,
-                noteContent: input.noteContent,
+                contactId,
+                dealId,
+                noteContent,
                 connectionId: context.connectionId,
               },
               data: {
@@ -279,9 +298,9 @@ export class HubSpotConnector implements NexusConnector {
             };
           }
 
-          const body: any = {
+          const body = {
             properties: {
-              hs_note_body: input.noteContent,
+              hs_note_body: noteContent,
               hs_timestamp: new Date().toISOString(),
             },
           };
@@ -294,11 +313,11 @@ export class HubSpotConnector implements NexusConnector {
 
           if (!res.ok) throw new ConnectorHttpError(res.status, "NOTE_CREATE_FAILED", "Failed to create note.");
 
-          const created = (await res.json()) as any;
+          const created = hubspotRecord.safeParse(await res.json().catch(() => null)).data;
           return {
             success: true,
             status: "SUCCESS",
-            data: { id: created.id, status: "NOTE_CREATED" },
+            data: { id: created?.id, status: "NOTE_CREATED" },
             fetchedAt: new Date().toISOString(),
             isLive: true,
           };
@@ -313,14 +332,14 @@ export class HubSpotConnector implements NexusConnector {
             isLive: true,
           };
       }
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "FAILED",
         error: {
-          code: err.code || "CONNECTOR_ERROR",
-          message: err.message || "HubSpot error.",
-          retryAfterMs: err.retryAfterMs,
+          code: errorString(err, "code") || "CONNECTOR_ERROR",
+          message: errorMessage(err, "HubSpot error."),
+          retryAfterMs: errorNumber(err, "retryAfterMs"),
         },
         fetchedAt: new Date().toISOString(),
         isLive: true,

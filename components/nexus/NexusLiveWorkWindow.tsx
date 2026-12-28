@@ -1,109 +1,83 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useMemo } from "react";
+import { useExecutionElapsed } from "./use-execution-elapsed";
 import { useNexus } from "@/lib/nexus/store";
 import {
-  Activity,
-  ArrowRight,
   Bot,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Code2,
   Copy,
-  Cpu,
   Download,
   ExternalLink,
   Eye,
   FileCheck2,
   FileText,
   Globe,
-  Layers,
   Lock,
   Maximize2,
   Minimize2,
-  Network,
   Plug,
   RefreshCw,
   RotateCw,
   Search,
-  Shield,
-  ShieldCheck,
   Sparkles,
   Terminal,
   Wifi,
   X,
-  Zap,
 } from "lucide-react";
 import { NexusMark } from "./Primitives";
-import type { Artifact, ExecutionTimelineEvent, ToolRouteItem } from "@/lib/nexus/types";
-import { safeHttpUrl } from "@/lib/nexus/tool-routes";
+import { readBrowserResults, type BrowserResult } from "./browser-results";
 
 export default function NexusLiveWorkWindow() {
   const execution = useNexus((s) => s.execution);
   const workforce = useNexus((s) => s.workforce);
   const workspaces = useNexus((s) => s.workspaces);
   const workspaceId = useNexus((s) => s.workspaceId);
-  const liveWorkWindowOpen = useNexus((s) => (s as any).liveWorkWindowOpen ?? false);
-  const setLiveWorkWindowOpen = useNexus((s) => (s as any).setLiveWorkWindowOpen);
+  const liveWorkWindowOpen = useNexus((s) => s.liveWorkWindowOpen ?? false);
+  const setLiveWorkWindowOpen = useNexus((s) => s.setLiveWorkWindowOpen);
 
+  const executionRoutes = execution?.toolRoutes;
   const [activeTab, setActiveTab] = useState<"browser" | "agents" | "tools" | "deliverable">("browser");
   const [isMaximized, setIsMaximized] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
-  const [elapsedMs, setElapsedMs] = useState(0);
-  const [browserQuery, setBrowserQuery] = useState("");
-  const [browserResults, setBrowserResults] = useState<Array<{ title: string; url: string; snippet: string }>>([]);
+  const [searchDraft, setSearchDraft] = useState<{ command: string; value: string } | null>(null);
+  const [manualResults, setManualResults] = useState<{ routes: typeof executionRoutes; results: BrowserResult[] } | null>(null);
   const [isSearchingWeb, setIsSearchingWeb] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [readerContent, setReaderContent] = useState<string | null>(null);
+  const [previousRoutes, setPreviousRoutes] = useState(executionRoutes);
 
-  // Auto-switch to browser tab if a web tool is being invoked
-  useEffect(() => {
-    if (!execution?.toolRoutes) return;
-    const hasWebTool = execution.toolRoutes.some(
-      (t) => t.toolKey.includes("browser") || t.toolKey.includes("search") || t.toolKey.includes("wikipedia")
-    );
-    if (hasWebTool && activeTab !== "deliverable") {
-      setActiveTab("browser");
-    }
-  }, [execution?.toolRoutes]);
+  if (previousRoutes !== executionRoutes) {
+    setPreviousRoutes(executionRoutes);
+    const usingBrowser = executionRoutes?.some(route =>
+      /browser|search|wikipedia/.test(route.toolKey));
+    if (usingBrowser && activeTab !== "deliverable") setActiveTab("browser");
+  }
 
-  // Sync browser query and results from real execution events
-  useEffect(() => {
-    if (!execution?.command) return;
+  const command = execution?.command || "";
+  const browserQuery = searchDraft?.command === command
+    ? searchDraft.value
+    : command.replace(/^(search|find|look up|research|browse|google)\s+/i, "").slice(0, 50);
 
-    // Default query from command
-    const cmd = execution.command;
-    let queryGuess = cmd.replace(/^(search|find|look up|research|browse|google)\s+/i, "");
-    if (queryGuess.length > 50) queryGuess = queryGuess.slice(0, 50);
-    setBrowserQuery(queryGuess);
-
-    // Look inside toolRoutes for real browser search results
-    if (execution.toolRoutes && execution.toolRoutes.length > 0) {
-      for (const route of execution.toolRoutes) {
-        if (route.data) {
-          const d = route.data as any;
-          if (Array.isArray(d?.results) && d.results.length > 0) {
-            // Tool output is untrusted: drop anything that is not an http(s) link.
-            setBrowserResults(d.results.filter((r: { url?: unknown }) => !r?.url || safeHttpUrl(r.url)));
-          } else if (d?.content && typeof d.content === "string") {
-            setReaderContent(d.content);
-          }
-        }
+  const { results, readerContent } = useMemo(() => {
+    let results: BrowserResult[] = [];
+    let readerContent: string | null = null;
+    for (const route of executionRoutes || []) {
+      const data: unknown = route.data;
+      const found = readBrowserResults(data);
+      if (found.length) results = found;
+      else if (data && typeof data === "object" && "content" in data && typeof data.content === "string") {
+        readerContent = data.content;
       }
     }
-  }, [execution?.command, execution?.toolRoutes]);
+    return { results, readerContent };
+  }, [executionRoutes]);
+  const browserResults = manualResults?.routes === executionRoutes && manualResults
+    ? manualResults.results
+    : results;
 
-  // Live stopwatch timer
-  useEffect(() => {
-    if (!execution?.startedAt) return;
-    const start = new Date(execution.startedAt).getTime();
-    const interval = setInterval(() => {
-      const now = execution.status === "COMPLETED" || execution.phase === "complete" ? Date.now() : Date.now();
-      setElapsedMs(Math.max(0, now - start));
-    }, 100);
-    return () => clearInterval(interval);
-  }, [execution?.startedAt, execution?.status, execution?.phase]);
+  const elapsedMs = useExecutionElapsed(execution, liveWorkWindowOpen && !isMinimized);
 
   const formattedTimer = useMemo(() => {
     const totalSec = Math.floor(elapsedMs / 1000);
@@ -127,9 +101,10 @@ export default function NexusLiveWorkWindow() {
         name: execution.specialistName || "Specialist Agent",
         role: execution.specialistRole || "Autonomous Task Execution",
         visualSignature: "#00E5FF",
+        capabilities: [],
       }
     );
-  }, [execution?.agentIds, execution?.specialistName, execution?.specialistRole, workforce]);
+  }, [execution, workforce]);
 
   // Real-time interactive web search trigger
   const handlePerformLiveSearch = async (e?: React.FormEvent) => {
@@ -148,10 +123,8 @@ export default function NexusLiveWorkWindow() {
         }),
       });
       if (res.ok) {
-        const json = (await res.json()) as any;
-        if (json.data && Array.isArray(json.data.results)) {
-          setBrowserResults(json.data.results);
-        }
+        const json: { data?: unknown } = await res.json();
+        setManualResults({ routes: executionRoutes, results: readBrowserResults(json.data) });
       }
     } catch {
       // Fallback
@@ -405,7 +378,7 @@ export default function NexusLiveWorkWindow() {
               <button
                 onClick={() => {
                   if (setLiveWorkWindowOpen) setLiveWorkWindowOpen(false);
-                  else useNexus.setState({ panel: null } as any);
+                  else useNexus.setState({ panel: null });
                 }}
                 title="Close window"
                 style={{
@@ -619,7 +592,7 @@ export default function NexusLiveWorkWindow() {
                   <input
                     type="text"
                     value={browserQuery}
-                    onChange={(e) => setBrowserQuery(e.target.value)}
+                    onChange={(e) => setSearchDraft({ command, value: e.target.value })}
                     placeholder="Enter search query or URL..."
                     style={{
                       flex: 1,
@@ -892,13 +865,13 @@ export default function NexusLiveWorkWindow() {
                       {specialist.role || "Autonomous Domain Intelligence"}
                     </p>
 
-                    {(specialist as any).capabilities && (specialist as any).capabilities.length > 0 && (
+                    {specialist.capabilities.length > 0 && (
                       <div>
                         <div style={{ fontSize: 10, textTransform: "uppercase", letterSpacing: 0.6, color: "rgba(255,255,255,0.4)", marginBottom: 6 }}>
                           Assigned Capabilities
                         </div>
                         <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                          {(specialist as any).capabilities.map((c: string, idx: number) => (
+                          {specialist.capabilities.map((c: string, idx: number) => (
                             <span
                               key={idx}
                               style={{

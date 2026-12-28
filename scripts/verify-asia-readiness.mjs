@@ -1,14 +1,8 @@
 import assert from "node:assert/strict";
-import {
-  REGIONS_CATALOG,
-  TIMEZONES_CATALOG,
-  CURRENCIES_CATALOG,
-  LOCALES_CATALOG,
-  getDefaultsForRegion,
-} from "../lib/config/regions.ts";
+import { REGIONS_CATALOG, TIMEZONES_CATALOG, getDefaultsForRegion } from "../lib/config/regions.ts";
 import { settingsSchema } from "../lib/auth/validation.ts";
 import { createWorkspaceSchema, isValidTimezone } from "../lib/workspaces/validation.ts";
-import { formatCurrency, formatTime, formatDate } from "../lib/auth/format.ts";
+import { formatCurrency, formatTime } from "../lib/auth/format.ts";
 
 console.log("=========================================");
 console.log("NEXUS: PAN-ASIA REGIONAL READINESS SUITE");
@@ -53,7 +47,7 @@ const testCases = [
 
 for (const tc of testCases) {
   const parsed = settingsSchema.safeParse(tc);
-  assert.equal(parsed.success, true, `Failed to parse valid Asian settings for ${tc.region}: ${JSON.stringify(parsed.error?.errors)}`);
+  assert.equal(parsed.success, true, `Failed to parse valid Asian settings for ${tc.region}: ${JSON.stringify(parsed.error?.issues)}`);
 }
 
 // Invalid timezone should fail

@@ -1,25 +1,21 @@
 "use client";
-import { useEffect, useState } from "react";
+import { errorMessage } from "@/lib/error-message";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   Archive,
-  ArrowLeft,
   Building2,
   Check,
   ChevronRight,
-  Copy,
   Cpu,
   ExternalLink,
-  Eye,
-  EyeOff,
   Key,
   LockKeyhole,
-  ShieldCheck,
-  Users,
 } from "lucide-react";
 import type { WorkspaceViewModel } from "@/lib/workspaces/types";
 import WorkspaceSubpageHeader from "@/components/nexus/WorkspaceSubpageHeader";
+import { useAuth } from "@/components/auth/AuthProvider";
 import { useNexus } from "@/lib/nexus/store";
 import {
   NexusButton,
@@ -52,13 +48,9 @@ export default function WorkspaceSettingsClient({
   const [currency, setCurrency] = useState(workspace.currency);
   const [locale, setLocale] = useState(workspace.locale);
 
-  // Google OAuth state
-  const [googleClientId, setGoogleClientId] = useState("");
-  const [googleClientSecret, setGoogleClientSecret] = useState("");
-  const [googleHasSecret, setGoogleHasSecret] = useState(false);
-  const [showSecret, setShowSecret] = useState(false);
-  const [savingGoogle, setSavingGoogle] = useState(false);
-  const [copiedRedirect, setCopiedRedirect] = useState(false);
+  const { user } = useAuth();
+  const canEdit = ["OWNER", "ADMIN"].includes(workspace.role);
+  const [keyError, setKeyError] = useState(false);
 
   // Agent API Keys Vault state
   const [agentKeyStatuses, setAgentKeyStatuses] = useState<Array<{
@@ -74,30 +66,26 @@ export default function WorkspaceSettingsClient({
   const [agentKeysSuccess, setAgentKeysSuccess] = useState(false);
   const [activeKeyCategory, setActiveKeyCategory] = useState<string>("Social Media");
 
-  const loadAgentKeys = () => {
-    fetch(`/api/workspaces/${workspace.id}/settings/agent-keys`)
-      .then(res => (res.ok ? res.json() : null))
-      .then((data: any) => {
-        if (data && Array.isArray(data.keys)) {
+  const loadAgentKeys = useCallback((signal?: AbortSignal) => {
+    if (!canEdit) return;
+    fetch(`/api/workspaces/${workspace.id}/settings/agent-keys`, { signal })
+      .then(async res => {
+        if (!res.ok) throw Error();
+        const data = await res.json() as { keys: typeof agentKeyStatuses };
+        if (!Array.isArray(data.keys)) throw Error();
+        if (!signal?.aborted) {
           setAgentKeyStatuses(data.keys);
+          setKeyError(false);
         }
       })
-      .catch(() => {});
-  };
+      .catch(() => { if (!signal?.aborted) setKeyError(true); });
+  }, [workspace.id, canEdit]);
 
   useEffect(() => {
-    fetch(`/api/workspaces/${workspace.id}/settings/google-oauth`)
-      .then(res => (res.ok ? res.json() : null))
-      .then((data: any) => {
-        if (data) {
-          if (data.clientId) setGoogleClientId(data.clientId);
-          if (data.hasSecret) setGoogleHasSecret(true);
-        }
-      })
-      .catch(() => {});
-
-    loadAgentKeys();
-  }, [workspace.id]);
+    const controller = new AbortController();
+    loadAgentKeys(controller.signal);
+    return () => controller.abort();
+  }, [loadAgentKeys]);
 
   const [savingGeneral, setSavingGeneral] = useState(false);
   const [savingRegional, setSavingRegional] = useState(false);
@@ -111,35 +99,6 @@ export default function WorkspaceSettingsClient({
 
   const isPersonal = workspace.type === "PERSONAL";
   const isOwner = workspace.role === "OWNER";
-  const canEdit = ["OWNER", "ADMIN"].includes(workspace.role);
-
-  const handleSaveGoogleOAuth = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingGoogle(true);
-    try {
-      const res = await fetch(`/api/workspaces/${workspace.id}/settings/google-oauth`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          clientId: googleClientId,
-          clientSecret: googleClientSecret,
-        }),
-      });
-      const data = (await res.json()) as any;
-      if (!res.ok) throw new Error(data.error || "Failed to save Google OAuth settings.");
-      if (data.hasSecret) setGoogleHasSecret(true);
-      setGoogleClientSecret("");
-      addToast({
-        type: "success",
-        title: "Google OAuth Saved",
-        description: "Credentials committed and active for Google Gmail, Calendar, and Drive.",
-      });
-    } catch (err: any) {
-      addToast({ type: "error", title: "Save Failed", description: err.message });
-    } finally {
-      setSavingGoogle(false);
-    }
-  };
 
   const handleSaveAgentKeys = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -151,18 +110,18 @@ export default function WorkspaceSettingsClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ keys: agentKeyInputs }),
       });
-      const data = (await res.json()) as any;
+      const data: { error?: string } = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to save agent API keys.");
       setAgentKeysSuccess(true);
       setAgentKeyInputs({});
       loadAgentKeys();
       addToast({
         type: "success",
-        title: "Agent Keys Committed",
-        description: "Credentials synchronized with active AI workforce & social media agents.",
+        title: "Keys saved",
+        description: "Saved to workspace storage.",
       });
-    } catch (err: any) {
-      addToast({ type: "error", title: "Key Save Failed", description: err.message });
+    } catch (err) {
+      addToast({ type: "error", title: "Key Save Failed", description: errorMessage(err) });
     } finally {
       setSavingAgentKeys(false);
     }
@@ -285,11 +244,11 @@ export default function WorkspaceSettingsClient({
         <div className="workspace-subpage-hero">
           <div className="hero-eyebrow">
             <span className="hero-eyebrow-dot" />
-            <span>CONFIGURATION & BOUNDARIES</span>
+            <span>Preferences</span>
           </div>
           <h1 className="hero-title">Workspace Settings</h1>
           <p className="hero-subtitle">
-            Manage identification, regional operational parameters, and cryptographic isolation boundaries for <strong>{workspace.name}</strong>.
+            Manage the name, region and connections for <strong>{workspace.name}</strong>.
           </p>
         </div>
 
@@ -311,16 +270,17 @@ export default function WorkspaceSettingsClient({
             alignItems: "center",
             justifyContent: "space-between",
             gap: "16px",
+            flexWrap: "wrap",
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
             <Cpu size={22} style={{ color: "#b4a2f5", flexShrink: 0 }} />
             <div>
               <strong style={{ fontSize: "14px", color: "#fff", display: "block", marginBottom: "2px" }}>
-                AI & LLM Provider Configuration
+                AI providers
               </strong>
               <span style={{ fontSize: "12px", color: "rgba(255, 255, 255, 0.6)" }}>
-                Configure Google Gemini, OpenAI, Groq, or local Ollama model credentials and latency benchmarks.
+                Connect a model and test its response.
               </span>
             </div>
           </div>
@@ -334,145 +294,34 @@ export default function WorkspaceSettingsClient({
           </Link>
         </div>
 
-        {/* Google OAuth 2.0 & Services Section */}
-        <div className="auth-surface glass" style={{ width: "100%", marginBottom: "24px", padding: "24px" }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-              <div
-                style={{
-                  width: "32px",
-                  height: "32px",
-                  borderRadius: "8px",
-                  background: "rgba(66, 133, 244, 0.15)",
-                  border: "1px solid rgba(66, 133, 244, 0.35)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  color: "#4285F4",
-                }}
-              >
-                <Key size={17} />
-              </div>
-              <div>
-                <h2 style={{ fontSize: "17px", margin: 0, color: "#ebe3f5" }}>Google OAuth & Services</h2>
-                <span style={{ fontSize: "11.5px", color: "#a494ba" }}>
-                  Credentials for Google Gmail, Google Calendar & Google Drive plugins
-                </span>
-              </div>
-            </div>
-            <span
-              style={{
-                fontSize: "11px",
-                fontWeight: 600,
-                padding: "3px 10px",
-                borderRadius: "999px",
-                background: googleClientId && googleHasSecret ? "rgba(105, 240, 174, 0.15)" : "rgba(255, 171, 64, 0.15)",
-                color: googleClientId && googleHasSecret ? "#69F0AE" : "#FFAB40",
-                border: googleClientId && googleHasSecret ? "1px solid rgba(105, 240, 174, 0.3)" : "1px solid rgba(255, 171, 64, 0.3)",
-              }}
-            >
-              {googleClientId && googleHasSecret ? "Configured" : "Setup Required"}
-            </span>
-          </div>
-
-          <p style={{ fontSize: "12px", color: "#a494ba", margin: "12px 0 18px", lineHeight: "1.6" }}>
-            Add your Google Cloud OAuth 2.0 Web Application credentials to enable real Gmail queries, Google Calendar sync, and Google Drive file tools.
+        <section className="workspace-member-section" style={{ marginBottom: "24px" }}>
+          <h2 style={{ fontSize: 17 }}>Google connections</h2>
+          <p className="body-copy" style={{ marginBlock: 10 }}>
+            An installation administrator manages the Google OAuth credentials for all workspaces.
+            Connect your own Gmail, Calendar and Drive accounts in Integrations.
           </p>
+          <div className="nexus-page-message-actions">
+            <Link className="control secondary" href={`/app/w/${workspace.id}/connections`}>Integrations <ExternalLink size={14} /></Link>
+            {user.isAdmin && <Link className="control secondary" href="/app/settings#google-connections">Manage server credentials <ExternalLink size={14} /></Link>}
+          </div>
+        </section>
 
-          <form onSubmit={handleSaveGoogleOAuth}>
-            <div style={{ marginBottom: "16px" }}>
-              <NexusInput
-                id="google-client-id"
-                label="Google Client ID"
-                type="text"
-                value={googleClientId}
-                onChange={e => setGoogleClientId(e.target.value)}
-                placeholder="YOUR_CLIENT_ID.apps.googleusercontent.com"
-                disabled={!canEdit || savingGoogle}
-              />
-            </div>
-
-            <div style={{ marginBottom: "16px" }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "6px" }}>
-                <label style={{ fontSize: "12px", fontWeight: 600, color: "#d5c9e2" }}>
-                  Google Client Secret {googleHasSecret && !googleClientSecret && <span style={{ color: "#69F0AE", fontSize: "11px", fontWeight: 400 }}>• Secret is encrypted on server</span>}
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setShowSecret(!showSecret)}
-                  style={{ background: "transparent", border: "none", color: "#a594fd", fontSize: "11px", cursor: "pointer", display: "flex", alignItems: "center", gap: "4px" }}
-                >
-                  {showSecret ? <EyeOff size={12} /> : <Eye size={12} />}
-                  <span>{showSecret ? "Hide" : "Show"}</span>
-                </button>
-              </div>
-              <NexusInput
-                id="google-client-secret"
-                type={showSecret ? "text" : "password"}
-                value={googleClientSecret}
-                onChange={e => setGoogleClientSecret(e.target.value)}
-                placeholder={googleHasSecret ? "•••••••••••••••••••••••••••••••• (leave blank to keep current)" : "GOCSPX-YOUR_CLIENT_SECRET"}
-                disabled={!canEdit || savingGoogle}
-              />
-            </div>
-
-            {/* Authorized Redirect URI Box */}
-            <div style={{ background: "rgba(10, 13, 22, 0.7)", border: "1px solid rgba(255, 255, 255, 0.08)", borderRadius: "8px", padding: "12px 14px", marginBottom: "18px" }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "6px" }}>
-                <span style={{ fontSize: "11px", fontWeight: 600, color: "#c3b5ff" }}>
-                  AUTHORIZED REDIRECT URI (Google Cloud Console)
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void navigator.clipboard.writeText("http://localhost:3000/api/connectors/oauth/callback");
-                    setCopiedRedirect(true);
-                    setTimeout(() => setCopiedRedirect(false), 2000);
-                  }}
-                  style={{ background: "transparent", border: "none", color: copiedRedirect ? "#69F0AE" : "#40C4FF", fontSize: "11px", cursor: "pointer", display: "flex", alignItems: "center", gap: "4px" }}
-                >
-                  {copiedRedirect ? <Check size={12} /> : <Copy size={12} />}
-                  <span>{copiedRedirect ? "Copied" : "Copy URI"}</span>
-                </button>
-              </div>
-              <code style={{ fontSize: "11.5px", color: "#00E5FF", fontFamily: "monospace", display: "block" }}>
-                http://localhost:3000/api/connectors/oauth/callback
-              </code>
-            </div>
-
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              <Link
-                href={`/app/w/${workspace.id}/connections`}
-                style={{ fontSize: "12px", color: "#a594fd", display: "flex", alignItems: "center", gap: "6px", textDecoration: "none" }}
-              >
-                <span>Manage Connected Plugins</span>
-                <ExternalLink size={12} />
-              </Link>
-
-              {canEdit && (
-                <NexusButton type="submit" variant="primary" size="sm" loading={savingGoogle}>
-                  Save Google Credentials
-                </NexusButton>
-              )}
-            </div>
-          </form>
-        </div>
-
-      {/* ──────────────── IMPORTANT AGENT API KEYS & SOCIAL MEDIA VAULT ──────────────── */}
+      {keyError && <p role="alert">Couldn’t load agent keys. <button className="control" onClick={() => loadAgentKeys()}>Try again</button></p>}
+      {canEdit && agentKeyStatuses.length > 0 && (
       <div className="auth-surface glass" style={{ width: "100%", marginBottom: "24px", padding: "24px", border: "1px solid rgba(0, 229, 255, 0.2)" }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
             <Key size={20} style={{ color: "#00E5FF" }} />
             <h2 style={{ fontSize: "18px", margin: 0, color: "#ebe3f5" }}>
-              Agent API Vault & Social Connectors
+              Stored API keys
             </h2>
           </div>
           <span style={{ fontSize: "11px", color: "#00E5FF", background: "rgba(0, 229, 255, 0.1)", border: "1px solid rgba(0, 229, 255, 0.25)", padding: "3px 8px", borderRadius: "12px", fontWeight: 600 }}>
-            51 AUTONOMOUS AGENTS READY
+            {agentKeyStatuses.filter(item => item.isConfigured).length} saved
           </span>
         </div>
         <p style={{ fontSize: "12px", color: "#a494ba", margin: "0 0 16px", lineHeight: "1.6" }}>
-          Configure live API credentials for your autonomous agents (Instagram Graph API / session cookies, YouTube Data v3, Twitter/X Bearer token, Serper search, GitHub tokens, and financial data). Keys are cryptographically isolated within {workspace.name}.
+          Store keys for {workspace.name}. Saving a key here does not activate an integration or grant an agent access. Use Integrations to connect accounts and manage permissions.
         </p>
 
         {/* Category Filter Tabs */}
@@ -525,11 +374,11 @@ export default function WorkspaceSettingsClient({
                         </span>
                         {item.isConfigured ? (
                           <span style={{ fontSize: "10px", color: "#69F0AE", background: "rgba(105, 240, 174, 0.12)", padding: "2px 6px", borderRadius: "4px", fontWeight: 700 }}>
-                            ACTIVE ({item.maskedValue})
+                            SAVED ({item.maskedValue})
                           </span>
                         ) : (
                           <span style={{ fontSize: "10px", color: "#fca5a5", background: "rgba(239, 68, 68, 0.12)", padding: "2px 6px", borderRadius: "4px", fontWeight: 600 }}>
-                            NOT CONFIGURED
+                            NOT SAVED
                           </span>
                         )}
                       </div>
@@ -542,7 +391,7 @@ export default function WorkspaceSettingsClient({
                       id={`key-${item.key}`}
                       type="password"
                       value={currentVal}
-                      onChange={e => setAgentKeyInputs(prev => ({ ...prev, [item.key]: e.target.value }))}
+                      onChange={e => { setAgentKeysSuccess(false); setAgentKeyInputs(prev => ({ ...prev, [item.key]: e.target.value })); }}
                       placeholder={item.isConfigured ? "•••••••••••••••••••• (leave blank to keep current)" : `Enter ${item.label}`}
                       disabled={!canEdit || savingAgentKeys}
                       style={{ fontSize: "12px" }}
@@ -554,16 +403,16 @@ export default function WorkspaceSettingsClient({
 
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
             <span style={{ fontSize: "11.5px", color: "#a594fd" }}>
-              💡 Configured keys auto-sync to all 51 deployed worker nodes.
+              Leave fields blank to keep stored keys.
             </span>
             <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
               {agentKeysSuccess && (
                 <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", color: "#69F0AE", fontSize: "12px" }}>
-                  <Check size={14} /> Agent Keys Committed
+                  <Check size={14} /> Keys saved
                 </span>
               )}
               {canEdit && (
-                <NexusButton type="submit" variant="primary" size="sm" loading={savingAgentKeys}>
+                <NexusButton type="submit" variant="primary" size="sm" disabled={!Object.values(agentKeyInputs).some(value => value.trim())} loading={savingAgentKeys}>
                   Save Agent Keys
                 </NexusButton>
               )}
@@ -571,6 +420,7 @@ export default function WorkspaceSettingsClient({
           </div>
         </form>
       </div>
+      )}
 
       {/* General Settings */}
       <div className="auth-surface glass" style={{ width: "100%", marginBottom: "24px", padding: "24px" }}>

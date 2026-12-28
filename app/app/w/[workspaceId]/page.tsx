@@ -1,7 +1,8 @@
+import { isExecutionLabEnabled } from "@/lib/nexus/execution-lab/feature-gate";
 import {redirect} from "next/navigation";
 import {enabledWorkspaces} from "@/lib/nexus/immigration/policy";
 import { requireUser } from "@/lib/auth/server";
-import { getWorkspaceById, getUserWorkspaces } from "@/lib/workspaces/workspace.service";
+import { getWorkspaceById, getUserWorkspacesForRender } from "@/lib/workspaces/workspace.service";
 import { WorkspaceAccessError } from "@/lib/workspaces/authorization";
 import NexusApp from "@/components/nexus/NexusApp";
 import SubscriptionGateLockedScreen from "@/components/nexus/SubscriptionGateLockedScreen";
@@ -77,10 +78,11 @@ export default async function WorkspacePage(props: {
 
   const immigrationIds = await enabledWorkspaces(user.id);
   if (immigrationIds.includes(workspaceId)) redirect("/app/w/"+encodeURIComponent(workspaceId)+"/immigration");
-  const allWorkspaces = await getUserWorkspaces(user.id);
+  const allWorkspaces = await getUserWorkspacesForRender(user.id);
 
   return (
     <NexusApp
+      labEnabled={isExecutionLabEnabled()}
       immigrationIds={immigrationIds}
       initialWorkspaceId={workspace.id}
       initialWorkspaces={allWorkspaces}

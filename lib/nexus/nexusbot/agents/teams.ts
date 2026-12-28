@@ -1,5 +1,23 @@
-import { NexusBotAgentOutput, NexusBotExecuteInput, NexusBotTeamContract } from "../types";
+import type { NexusBotAgentContract, NexusBotAgentOutput, NexusBotExecuteInput, NexusBotTeamContract } from "../types";
 import { nexusBotRegistry } from "../registry";
+
+async function runTeamMember(agent: NexusBotAgentContract, input: NexusBotExecuteInput): Promise<NexusBotAgentOutput> {
+  try {
+    input.signal?.throwIfAborted();
+    return await agent.execute({ ...input, agentKey: agent.id });
+  } catch (error) {
+    return {
+      status: "FAILED",
+      summary: `${agent.name} could not complete its step`,
+      content: error instanceof Error ? error.message : "Unexpected agent execution error.",
+    };
+  }
+}
+
+function firstUnfinishedStep(results: NexusBotAgentOutput[]): NexusBotAgentOutput | undefined {
+  return results.find((result) => result.status === "FAILED")
+    ?? results.find((result) => result.status === "REQUIRES_APPROVAL");
+}
 
 export const ag2AdaptiveResearchTeam: NexusBotTeamContract = {
   id: "nb-ag2-adaptive-research-team",
@@ -42,22 +60,26 @@ export const ag2AdaptiveResearchTeam: NexusBotTeamContract = {
 
     // Phase 1: Parallel execution of research & competitor intelligence
     const [researchResult, competitorResult] = await Promise.all([
-      deepResearcher.execute({
+      runTeamMember(deepResearcher, {
         ...input,
         task: `Perform exhaustive deep research and gather source evidence on: ${input.task}`,
       }),
-      competitorIntel.execute({
+      runTeamMember(competitorIntel, {
         ...input,
         task: `Analyze the competitive landscape and alternatives for: ${input.task}`,
       }),
     ]);
 
+    const unfinishedResearch = firstUnfinishedStep([researchResult, competitorResult]);
+    if (unfinishedResearch) return unfinishedResearch;
+
     // Phase 2: Dependent synthesis by First Reader
     const synthesisInput = `Research Findings:\n${researchResult.content}\n\nCompetitive Landscape:\n${competitorResult.content}\n\nSynthesize this into a cohesive executive report addressing: ${input.task}`;
-    const finalReport = await firstReader.execute({
+    const finalReport = await runTeamMember(firstReader, {
       ...input,
       task: synthesisInput,
     });
+    if (finalReport.status !== "COMPLETED") return finalReport;
 
     return {
       status: "COMPLETED",
@@ -120,21 +142,26 @@ export const aiFinanceTeam: NexusBotTeamContract = {
 
     // Phase 1: Parallel financial analysis
     const [earningsRes, diligenceRes] = await Promise.all([
-      earningsAnalyst.execute({
+      runTeamMember(earningsAnalyst, {
         ...input,
         task: `Extract quarterly guidance and performance metrics for: ${input.task}`,
       }),
-      vcDiligence.execute({
+      runTeamMember(vcDiligence, {
         ...input,
         task: `Audit valuation, TAM/SAM, and unit economics for: ${input.task}`,
       }),
     ]);
 
+    const unfinishedAnalysis = firstUnfinishedStep([earningsRes, diligenceRes]);
+    if (unfinishedAnalysis) return unfinishedAnalysis;
+
     // Phase 2: Fraud & forensic check with upstream context
-    const forensicRes = await fraudInvestigator.execute({
+    const forensicRes = await runTeamMember(fraudInvestigator, {
       ...input,
       task: `Earnings Review:\n${earningsRes.content}\n\nDiligence Memo:\n${diligenceRes.content}\n\nPerform forensic risk and anomaly evaluation for: ${input.task}`,
     });
+
+    if (forensicRes.status !== "COMPLETED") return forensicRes;
 
     const combinedReport = `# Institutional Financial Evaluation\n\n## 1. Earnings & KPI Analysis\n${earningsRes.content}\n\n## 2. Due Diligence & Valuation\n${diligenceRes.content}\n\n## 3. Forensic Accounting & Risk Audit\n${forensicRes.content}`;
 
@@ -184,11 +211,15 @@ export const aiTravelPlannerTeam: NexusBotTeamContract = {
       };
     }
 
-    const travelRes = await travelPlanner.execute(input);
-    const culinaryRes = await culinaryPlanner.execute({
+    const travelRes = await runTeamMember(travelPlanner, input);
+    if (travelRes.status !== "COMPLETED") return travelRes;
+
+    const culinaryRes = await runTeamMember(culinaryPlanner, {
       ...input,
       task: `Given this travel itinerary:\n${travelRes.content}\n\nCurate local dining, market visits, and meal recommendations for: ${input.task}`,
     });
+
+    if (culinaryRes.status !== "COMPLETED") return culinaryRes;
 
     const tripPlan = `# Curated Travel & Dining Dossier\n\n${travelRes.content}\n\n## Culinary & Dining Guide\n${culinaryRes.content}`;
 

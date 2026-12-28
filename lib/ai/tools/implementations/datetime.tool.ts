@@ -19,7 +19,7 @@ export const getCurrentDatetimeTool: NexusTool<DatetimeInput> = {
   requiredPermissions: ["READ_LOCAL"],
 
   async execute(_context: NexusToolContext, input: DatetimeInput) {
-    const tz = input.timezone?.trim() || "Asia/Singapore";
+    let tz = input.timezone?.trim() || "Asia/Singapore";
 
     let formatter: Intl.DateTimeFormat;
     try {
@@ -29,9 +29,10 @@ export const getCurrentDatetimeTool: NexusTool<DatetimeInput> = {
         timeStyle: "long",
       });
     } catch {
-      // If invalid timezone supplied, fallback to Asia/Singapore
+      // Keep every field consistent with the fallback timezone.
+      tz = "Asia/Singapore";
       formatter = new Intl.DateTimeFormat("en-SG", {
-        timeZone: "Asia/Singapore",
+        timeZone: tz,
         dateStyle: "full",
         timeStyle: "long",
       });

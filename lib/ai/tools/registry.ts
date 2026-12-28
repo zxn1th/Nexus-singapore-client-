@@ -59,8 +59,13 @@ import {
 import { getRegisteredConnectorNexusTools } from "../../nexus/connectors/bridge/tool-bridge";
 import { isExecutionLabEnabled } from "../../nexus/execution-lab/feature-gate";
 
+function modelToolName(key: string): string {
+  return key.replace(/[^a-zA-Z0-9_-]/g, "_");
+}
+
 export class ToolRegistry {
   private tools = new Map<string, NexusTool>();
+  private toolsByModelName = new Map<string, NexusTool>();
 
   constructor() {
     this.register(getCurrentDatetimeTool);
@@ -131,11 +136,21 @@ export class ToolRegistry {
   }
 
   register(tool: NexusTool): void {
+    const name = modelToolName(tool.key);
+    const existing = this.toolsByModelName.get(name);
+    if (existing && existing.key !== tool.key) {
+      throw new Error(`Tools '${existing.key}' and '${tool.key}' share model name '${name}'.`);
+    }
     this.tools.set(tool.key, tool);
+    this.toolsByModelName.set(name, tool);
   }
 
   get(key: string): NexusTool | undefined {
     return this.tools.get(key);
+  }
+
+  resolve(name: string): NexusTool | undefined {
+    return this.tools.get(name) ?? this.toolsByModelName.get(name);
   }
 
   has(key: string): boolean {
@@ -146,38 +161,22 @@ export class ToolRegistry {
     return Array.from(this.tools.values());
   }
 
-  /**
-   * Filter tools available to a specific execution context and agent permission set
-   */
+  /** Filter tools available to a specific execution context and agent permission set. */
   listAvailable(_context: NexusToolContext, allowedKeys?: string[]): NexusTool[] {
-    if (allowedKeys && allowedKeys.length > 0) {
-      return allowedKeys
-        .map((k) => this.tools.get(k))
-        .filter((t): t is NexusTool => Boolean(t));
-    }
-    return this.listAll();
+    return this.select(allowedKeys);
   }
 
-  /**
-   * Produce normalized NexusToolDefinition schemas for passing to LLM provider adapters
-   */
+  /** Produce normalized NexusToolDefinition schemas for the LLM provider adapters. */
   getDefinitions(keys?: string[]): NexusToolDefinition[] {
-    const list = keys && keys.length > 0
-      ? keys
-          .map(
-            (k) =>
-              this.tools.get(k) ||
-              this.tools.get(k.replace(/_/g, ".")) ||
-              Array.from(this.tools.values()).find((t) => t.key.replace(/[^a-zA-Z0-9_-]/g, "_") === k)
-          )
-          .filter((t): t is NexusTool => Boolean(t))
-      : this.listAll();
+    return this.select(keys).map((tool) =>
+      zodToToolDefinition(modelToolName(tool.key), tool.description, tool.inputSchema)
+    );
+  }
 
-    return list.map((t) => {
-      // NVIDIA / OpenAI / Anthropic strict tool naming standard: only a-z, A-Z, 0-9, underscores, dashes
-      const sanitizedName = t.key.replace(/[^a-zA-Z0-9_-]/g, "_");
-      return zodToToolDefinition(sanitizedName, t.description, t.inputSchema as any);
-    });
+  private select(keys?: string[]): NexusTool[] {
+    if (keys === undefined) return this.listAll();
+    const selected = keys.map((key) => this.resolve(key)).filter((tool): tool is NexusTool => Boolean(tool));
+    return [...new Set(selected)];
   }
 }
 

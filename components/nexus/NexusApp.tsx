@@ -14,11 +14,6 @@ import FirstRunWelcome from "./FirstRunWelcome";
 import { NAVIGATE_EVENT } from "@/lib/nexus/chat-events";
 import TopBar from "./TopBar";
 import CommandDock from "./CommandDock";
-import ContextPanel from "./ContextPanel";
-import CommandPalette from "./CommandPalette";
-import CreateWorkspaceModal from "./CreateWorkspaceModal";
-import NexusResultWindow from "./NexusResultWindow";
-import NexusMultiFloatingWorkspace from "./NexusMultiFloatingWorkspace";
 import SubscriptionGateLockedScreen from "./SubscriptionGateLockedScreen";
 import TodayBriefCard from "./TodayBriefCard";
 import { Control, IconControl, NexusMark, useFocusLayer } from "./Primitives";
@@ -32,6 +27,11 @@ const NeuralWorld = dynamic(() => import("./scene/NeuralWorld"), {
     </div>
   ),
 });
+const ContextPanel = dynamic(() => import("./ContextPanel"));
+const CommandPalette = dynamic(() => import("./CommandPalette"));
+const CreateWorkspaceModal = dynamic(() => import("./CreateWorkspaceModal"));
+const NexusResultWindow = dynamic(() => import("./NexusResultWindow"));
+const NexusMultiFloatingWorkspace = dynamic(() => import("./NexusMultiFloatingWorkspace"));
 
 class SceneBoundary extends Component<{ children: ReactNode; onUnavailable: () => void }, { failed: boolean }> {
   state = { failed: false };
@@ -40,13 +40,18 @@ class SceneBoundary extends Component<{ children: ReactNode; onUnavailable: () =
   render() { return this.state.failed ? null : this.props.children; }
 }
 
+const noWorkspaces: WorkspaceViewModel[] = [];
+const noImmigrationIds: string[] = [];
+
 export default function NexusApp({
   directory = false,
+  labEnabled = false,
   initialWorkspaceId = null,
-  initialWorkspaces = [],
-  immigrationIds = [],
+  initialWorkspaces = noWorkspaces,
+  immigrationIds = noImmigrationIds,
 }: {
   directory?: boolean;
+  labEnabled?: boolean;
   initialWorkspaceId?: string | null;
   initialWorkspaces?: WorkspaceViewModel[];
   immigrationIds?: string[];
@@ -60,6 +65,7 @@ export default function NexusApp({
   const welcome = useNexus(s => s.welcomeOpen);
   const panel = useNexus(s => s.panel);
   const palette = useNexus(s => s.paletteOpen);
+  const creatingWorkspace = useNexus(s => s.createWorkspaceOpen);
   const notice = useNexus(s => s.notice);
   const reduced = useNexus(s => s.reducedMotion);
   const welcomeRef = useFocusLayer(welcome, () => {});
@@ -93,17 +99,15 @@ export default function NexusApp({
 
   useEffect(() => {
     if (!user.hasActiveSubscription && !user.isAdmin) return;
-    if (initialWorkspaces.length > 0) {
-      useNexus.setState({ workspaces: initialWorkspaces });
-    } else {
-      void useNexus.getState().loadWorkspaces();
-    }
+    const previousAccountId = useNexus.getState().accountId;
+    if (previousAccountId && previousAccountId !== user.id) useNexus.getState().resetDemo();
+    useNexus.setState({ accountId: user.id, workspaces: initialWorkspaces });
 
     const id = directory ? null : initialWorkspaceId;
     const store = useNexus.getState();
     if (id !== store.workspaceId) store.enterWorkspace(id);
     else if (id && !immigrationIds.includes(id)) void store.loadWorkforce(id);
-  }, [directory, initialWorkspaceId, initialWorkspaces, immigrationIds, user.hasActiveSubscription, user.isAdmin]);
+  }, [directory, initialWorkspaceId, initialWorkspaces, immigrationIds, user.id, user.hasActiveSubscription, user.isAdmin]);
 
   // The workspace menu and 3D map enter through this store.
   // Wait for the page's initial selection before considering a retained store ID.
@@ -155,13 +159,8 @@ export default function NexusApp({
     return () => clearTimeout(timer);
   }, [notice]);
 
-  const isPersonal = Boolean(
-    currentWorkspace && (
-      ("type" in currentWorkspace && currentWorkspace.type === "PERSONAL") ||
-      ((currentWorkspace as unknown as { kind?: string }).kind === "personal")
-    )
-  );
-  const wsRegion = currentWorkspace && "region" in currentWorkspace ? currentWorkspace.region : user.settings.region;
+  const isPersonal = currentWorkspace?.type === "PERSONAL";
+  const wsRegion = currentWorkspace?.region ?? user.settings.region;
 
   if (!user.hasActiveSubscription && !user.isAdmin) {
     return <SubscriptionGateLockedScreen user={user} />;
@@ -180,6 +179,7 @@ export default function NexusApp({
         <TopBar immigrationIds={immigrationIds} />
 
         <div className="space-heading">
+          {!workspaceId && <p className="directory-date">{now ? localDate(now, user.settings) : user.settings.timezone}</p>}
           {workspaceId && (
             <button
               className="back-to-world"
@@ -202,6 +202,7 @@ export default function NexusApp({
               {isPersonal ? "Personal" : "Business"} workspace · {wsRegion === "SG" ? "Singapore" : wsRegion}
             </p>
           )}
+          {!workspaceId && <p className="heading-detail">Choose a workspace to open its agents, files and tools.</p>}
           {currentWorkspace && workspaceId && mapVisible && <TodayBriefCard key={workspaceId} workspaceId={workspaceId} />}
         </div>
 
@@ -263,13 +264,13 @@ export default function NexusApp({
           </div>
         </div>
 
-        <NexusMultiFloatingWorkspace />
-        <NexusResultWindow />
+        {execution && <NexusMultiFloatingWorkspace />}
+        {(execution || lastCompletedResult) && <NexusResultWindow labEnabled={labEnabled} />}
         {workspaceId && <CommandDock />}
         {workspaceId && <FirstRunWelcome workspaceId={workspaceId} userId={user.id} currentName={userName(user)} />}
         {panel && <ContextPanel />}
         {palette && <CommandPalette />}
-        <CreateWorkspaceModal />
+        {creatingWorkspace && <CreateWorkspaceModal />}
 
         {notice && (
           <div className="nexus-toast" role="status">
@@ -283,7 +284,7 @@ export default function NexusApp({
       </div>
 
       {welcome && (
-        <div ref={welcomeRef} className="welcome-layer" role="dialog" aria-modal="true" aria-label="Enter your private demo session">
+        <div ref={welcomeRef} className="welcome-layer" role="dialog" aria-modal="true" aria-label="Enter your workspace">
           <div className="welcome-content">
             <span className="welcome-wordmark">
               <NexusMark size={26} />

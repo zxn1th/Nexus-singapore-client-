@@ -179,6 +179,7 @@ export function NexusSelect({
         role="combobox"
         aria-haspopup="listbox"
         aria-expanded={isOpen}
+        aria-controls={selectId + "-options"}
         aria-disabled={disabled}
         disabled={disabled}
         onClick={() => !disabled && setIsOpen(o => !o)}
@@ -197,6 +198,7 @@ export function NexusSelect({
         <div
           ref={dropdownRef}
           role="listbox"
+          id={selectId + "-options"}
           aria-labelledby={selectId}
           className={`nexus-select-dropdown ${openUpward ? "open-upward" : "open-downward"}`}
         >

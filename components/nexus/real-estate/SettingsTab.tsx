@@ -1,5 +1,7 @@
 "use client";
 
+import { startPageRequest } from "../start-page-request";
+
 import { useCallback, useEffect, useState } from "react";
 import { Lock } from "lucide-react";
 import type { ListingView, ReaSettingsView } from "@/lib/nexus/real-estate/service";
@@ -40,9 +42,10 @@ export default function SettingsTab({ workspaceId, onChanged }: { workspaceId: s
   const [listing, setListing] = useState<ListingDraft>(EMPTY_LISTING);
   const [suggestions, setSuggestions] = useState<BrainListingSuggestion[] | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     try {
-      const [s, l] = await Promise.all([reaGet<SettingsResponse>(workspaceId, "settings"), reaGet<{ listings: ListingView[] }>(workspaceId, "listings")]);
+      const [s, l] = await Promise.all([reaGet<SettingsResponse>(workspaceId, "settings", {}, signal), reaGet<{ listings: ListingView[] }>(workspaceId, "listings", {}, signal)]);
+      if (signal?.aborted) return;
       setData(s);
       setListings(l.listings);
       setScoring(s.settings.scoring);
@@ -51,11 +54,12 @@ export default function SettingsTab({ workspaceId, onChanged }: { workspaceId: s
       setExtra(s.settings.extraAgents.join(", "));
       setError(null);
     } catch (err) {
+      if (signal?.aborted) return;
       setError(errorText(err));
     }
   }, [workspaceId]);
   useEffect(() => {
-    void load();
+    return startPageRequest(signal => void load(signal));
   }, [load]);
 
   const run = async <T,>(body: Record<string, unknown>, done: string, after?: (res: T) => void) => {

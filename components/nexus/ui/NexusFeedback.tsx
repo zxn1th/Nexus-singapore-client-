@@ -1,6 +1,6 @@
 "use client";
 import type { HTMLAttributes, ReactNode } from "react";
-import { AlertCircle, AlertTriangle, CheckCircle2, Info, Sparkles } from "lucide-react";
+import { AlertCircle, AlertTriangle, Info, Sparkles } from "lucide-react";
 import { NexusMark } from "../Primitives";
 import { NexusButton } from "./NexusButton";
 

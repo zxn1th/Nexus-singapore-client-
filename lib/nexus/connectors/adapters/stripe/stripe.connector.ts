@@ -7,6 +7,54 @@ import {
   ConnectorConnectionTestResult,
 } from "../../core/types";
 import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { errorMessage } from "@/lib/error-message";
+import { errorNumber, errorString } from "@/lib/error-details";
+
+const customersInput = z.object({
+  limit: z.number().int().min(1).max(50).default(15),
+  email: z.string().optional().describe("Filter by customer email address"),
+});
+
+const paymentsInput = z.object({
+  limit: z.number().int().min(1).max(50).default(15),
+});
+
+const invoicesInput = z.object({
+  limit: z.number().int().min(1).max(50).default(15),
+  status: z.enum(["paid", "open", "void", "uncollectible"]).optional(),
+});
+
+const currencyAmount = z.object({ amount: z.number(), currency: z.string() });
+const stripeBalance = z.object({
+  available: z.array(currencyAmount).optional(),
+  pending: z.array(currencyAmount).optional(),
+  livemode: z.boolean().optional(),
+});
+const customerReference = z.union([z.string(), z.object({ id: z.string() }).passthrough()]).nullish();
+const stripeCustomers = z.object({ data: z.array(z.object({
+  id: z.string(),
+  email: z.string().nullish(),
+  name: z.string().nullish(),
+  currency: z.string().nullish(),
+  created: z.number(),
+})).optional() });
+const stripePayments = z.object({ data: z.array(currencyAmount.extend({
+  id: z.string(),
+  status: z.string().optional(),
+  customer: customerReference,
+  created: z.number(),
+})).optional() });
+const stripeInvoices = z.object({ data: z.array(z.object({
+  id: z.string(),
+  number: z.string().nullish(),
+  customer: customerReference,
+  customer_email: z.string().nullish(),
+  status: z.string().nullish(),
+  amount_due: z.number(),
+  amount_paid: z.number(),
+  currency: z.string(),
+  due_date: z.number().nullish(),
+})).optional() });
 
 export class StripeConnector implements NexusConnector {
   readonly key = "stripe";
@@ -22,14 +70,14 @@ export class StripeConnector implements NexusConnector {
 
   private static BASE_URL = "https://api.stripe.com/v1";
 
-  private getAuthHeader(credentials: Record<string, any>): string {
+  private getAuthHeader(credentials: Record<string, unknown>): string {
     const token = credentials.apiKey || credentials.secretKey || credentials.accessToken;
-    if (!token) throw new Error("No Stripe secret API key (sk_live_... / sk_test_...) provided.");
+    if (typeof token !== "string" || !token.trim()) throw new Error("No Stripe secret API key (sk_live_... / sk_test_...) provided.");
     return `Bearer ${token}`;
   }
 
   async testConnection(
-    credentials: Record<string, any>
+    credentials: Record<string, unknown>
   ): Promise<ConnectorConnectionTestResult> {
     const startTime = Date.now();
     try {
@@ -50,9 +98,9 @@ export class StripeConnector implements NexusConnector {
         };
       }
 
-      const balance = (await res.json()) as any;
+      const balance = stripeBalance.parse(await res.json());
       const availableCurrencies = (balance.available || [])
-        .map((a: any) => `${(a.amount / 100).toFixed(2)} ${a.currency.toUpperCase()}`)
+        .map((a) => `${(a.amount / 100).toFixed(2)} ${a.currency.toUpperCase()}`)
         .join(", ");
 
       return {
@@ -62,12 +110,12 @@ export class StripeConnector implements NexusConnector {
         latencyMs: Date.now() - startTime,
         message: `Verified Stripe integration. Available: ${availableCurrencies || "0.00 SGD"}`,
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "ERROR",
         latencyMs: Date.now() - startTime,
-        error: err.message,
+        error: errorMessage(err, ""),
       };
     }
   }
@@ -90,10 +138,7 @@ export class StripeConnector implements NexusConnector {
         actionClass: "FINANCIAL_READ",
         riskLevel: "LOW",
         requiredScopes: [],
-        inputSchema: z.object({
-          limit: z.number().int().min(1).max(50).default(15),
-          email: z.string().optional().describe("Filter by customer email address"),
-        }),
+        inputSchema: customersInput,
       },
       {
         key: "stripe.list_payments",
@@ -102,9 +147,7 @@ export class StripeConnector implements NexusConnector {
         actionClass: "FINANCIAL_READ",
         riskLevel: "LOW",
         requiredScopes: [],
-        inputSchema: z.object({
-          limit: z.number().int().min(1).max(50).default(15),
-        }),
+        inputSchema: paymentsInput,
       },
       {
         key: "stripe.list_invoices",
@@ -113,10 +156,7 @@ export class StripeConnector implements NexusConnector {
         actionClass: "FINANCIAL_READ",
         riskLevel: "LOW",
         requiredScopes: [],
-        inputSchema: z.object({
-          limit: z.number().int().min(1).max(50).default(15),
-          status: z.enum(["paid", "open", "void", "uncollectible"]).optional(),
-        }),
+        inputSchema: invoicesInput,
       },
     ];
   }
@@ -124,7 +164,7 @@ export class StripeConnector implements NexusConnector {
   async executeTool(
     toolKey: string,
     context: ConnectorExecutionContext,
-    input: Record<string, any>
+    input: Record<string, unknown>
   ): Promise<ConnectorToolResult> {
     try {
       const authHeader = this.getAuthHeader(context.credentials);
@@ -138,12 +178,12 @@ export class StripeConnector implements NexusConnector {
           const res = await connectorFetch(`${StripeConnector.BASE_URL}/balance`, { headers });
           if (!res.ok) throw new ConnectorHttpError(res.status, "STRIPE_BALANCE_FAILED", "Failed to retrieve balance.");
 
-          const data = (await res.json()) as any;
-          const available = (data.available || []).map((a: any) => ({
+          const data = stripeBalance.parse(await res.json());
+          const available = (data.available || []).map((a) => ({
             currency: a.currency.toUpperCase(),
             amount: a.amount / 100,
           }));
-          const pending = (data.pending || []).map((p: any) => ({
+          const pending = (data.pending || []).map((p) => ({
             currency: p.currency.toUpperCase(),
             amount: p.amount / 100,
           }));
@@ -158,15 +198,15 @@ export class StripeConnector implements NexusConnector {
         }
 
         case "stripe.list_customers": {
-          const limit = Math.min(input.limit || 15, 50);
+          const { limit, email } = customersInput.parse(input);
           let url = `${StripeConnector.BASE_URL}/customers?limit=${limit}`;
-          if (input.email) url += `&email=${encodeURIComponent(input.email)}`;
+          if (email) url += `&email=${encodeURIComponent(email)}`;
 
           const res = await connectorFetch(url, { headers });
           if (!res.ok) throw new ConnectorHttpError(res.status, "STRIPE_CUSTOMERS_FAILED", "Failed to list customers.");
 
-          const data = (await res.json()) as any;
-          const customers = (data.data || []).map((c: any) => ({
+          const data = stripeCustomers.parse(await res.json());
+          const customers = (data.data || []).map((c) => ({
             id: c.id,
             email: c.email,
             name: c.name,
@@ -185,12 +225,12 @@ export class StripeConnector implements NexusConnector {
         }
 
         case "stripe.list_payments": {
-          const limit = Math.min(input.limit || 15, 50);
+          const { limit } = paymentsInput.parse(input);
           const res = await connectorFetch(`${StripeConnector.BASE_URL}/payment_intents?limit=${limit}`, { headers });
           if (!res.ok) throw new ConnectorHttpError(res.status, "STRIPE_PAYMENTS_FAILED", "Failed to list payments.");
 
-          const data = (await res.json()) as any;
-          const payments = (data.data || []).map((p: any) => ({
+          const data = stripePayments.parse(await res.json());
+          const payments = (data.data || []).map((p) => ({
             id: p.id,
             amount: p.amount / 100,
             currency: p.currency.toUpperCase(),
@@ -210,15 +250,15 @@ export class StripeConnector implements NexusConnector {
         }
 
         case "stripe.list_invoices": {
-          const limit = Math.min(input.limit || 15, 50);
+          const { limit, status } = invoicesInput.parse(input);
           let url = `${StripeConnector.BASE_URL}/invoices?limit=${limit}`;
-          if (input.status) url += `&status=${encodeURIComponent(input.status)}`;
+          if (status) url += `&status=${encodeURIComponent(status)}`;
 
           const res = await connectorFetch(url, { headers });
           if (!res.ok) throw new ConnectorHttpError(res.status, "STRIPE_INVOICES_FAILED", "Failed to list invoices.");
 
-          const data = (await res.json()) as any;
-          const invoices = (data.data || []).map((inv: any) => ({
+          const data = stripeInvoices.parse(await res.json());
+          const invoices = (data.data || []).map((inv) => ({
             id: inv.id,
             number: inv.number,
             customer: inv.customer,
@@ -249,14 +289,14 @@ export class StripeConnector implements NexusConnector {
             isLive: true,
           };
       }
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "FAILED",
         error: {
-          code: err.code || "CONNECTOR_ERROR",
-          message: err.message || "Stripe operation failed.",
-          retryAfterMs: err.retryAfterMs,
+          code: errorString(err, "code") || "CONNECTOR_ERROR",
+          message: errorMessage(err, "Stripe operation failed."),
+          retryAfterMs: errorNumber(err, "retryAfterMs"),
         },
         fetchedAt: new Date().toISOString(),
         isLive: true,

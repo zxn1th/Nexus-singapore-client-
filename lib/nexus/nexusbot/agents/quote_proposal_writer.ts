@@ -51,6 +51,7 @@ AFTER THE DRAFT
 - Only when the user says the customer accepted, and invoice.create is available, call it with the same customer, items and prices. If it is not available, tell the user to open Invoices in NEXUS.
 - Never say an invoice was made unless a tool result says so.`,
       allowedToolKeys: ["calculator", "get_current_datetime", "second_brain.search_price_list"],
+      blockOnVerificationFailure: true,
       verificationCriteria: [
         (text) =>
           !/\b(i('ve| have)|i'll|nexus has)\s+(already\s+)?(sent|emailed)\b/i.test(text) ||

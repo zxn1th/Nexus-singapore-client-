@@ -4,6 +4,7 @@ import { requireWorkspaceAccess, requireWorkspaceRole } from "@/lib/workspaces/a
 import { prisma } from "@/lib/prisma";
 import { getReelSettings } from "@/lib/nexus/reels/scheduler";
 import { disableCloudPosting, enableCloudPosting } from "@/lib/nexus/reels/cloud";
+import { errorMessage } from "@/lib/error-message";
 
 export const runtime = "nodejs";
 
@@ -45,14 +46,14 @@ export async function POST(request: Request, props: { params: Promise<{ workspac
     if (body.cloudPosting === true) {
       try {
         await enableCloudPosting(workspaceId, user.id);
-      } catch (err: any) {
-        return json({ error: err?.message || "Cloud posting could not be switched on." }, 400);
+      } catch (err) {
+        return json({ error: errorMessage(err, "Cloud posting could not be switched on.") }, 400);
       }
     } else if (body.cloudPosting === false) {
       try {
         await disableCloudPosting(workspaceId);
-      } catch (err: any) {
-        return json({ error: err?.message || "Cloud posting could not be switched off. Try again." }, 400);
+      } catch (err) {
+        return json({ error: errorMessage(err, "Cloud posting could not be switched off. Try again.") }, 400);
       }
     }
 

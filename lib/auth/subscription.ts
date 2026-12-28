@@ -434,7 +434,7 @@ export function getValidatedInstagramUrl(overrideUrl?: string): { url: string | 
       return { url: null, isConfigured: false, error: "Invalid Instagram URL protocol (HTTPS required)." };
     }
     const host = parsed.hostname.toLowerCase();
-    if (!host.includes("instagram.com")) {
+    if (parsed.username || parsed.password || parsed.port || (host !== "instagram.com" && !host.endsWith(".instagram.com"))) {
       return { url: null, isConfigured: false, error: "Invalid Instagram URL hostname." };
     }
     return { url: parsed.toString(), isConfigured: true };

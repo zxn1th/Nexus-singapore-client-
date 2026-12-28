@@ -3,13 +3,10 @@
 import { useState } from "react";
 import { notFound } from "next/navigation";
 import {
-  Activity,
   Bot,
   Building2,
   Check,
-  Globe,
   Plus,
-  Search,
   Settings,
   Sparkles,
   Trash2,

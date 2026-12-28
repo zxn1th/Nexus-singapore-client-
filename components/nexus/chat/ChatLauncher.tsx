@@ -1,83 +1,75 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { usePathname } from "next/navigation";
-import { MessageCircle } from "lucide-react";
-import NexusChat from "./NexusChat";
+import { useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
+import { usePathname, useSearchParams } from "next/navigation";
+import { MessageCircle, X } from "lucide-react";
 import { OPEN_CHAT_EVENT } from "@/lib/nexus/chat-events";
 
-/** A chat button on every workspace page that opens "Chat with NEXUS" in a side panel. */
+const NexusChat = dynamic(() => import("./NexusChat"), {
+  loading: () => <p className="nexus-chat-loading" role="status">Loading chat…</p>,
+});
+
 export default function ChatLauncher({ fallbackWorkspaceId }: { fallbackWorkspaceId?: string }) {
   const pathname = usePathname() || "";
+  const searchParams = useSearchParams();
   const match = /^\/app\/w\/([^/]+)(\/.*)?$/.exec(pathname);
-  // The home screen (/app) shows the personal workspace without it in the address.
-  const workspaceId = match?.[1] ?? (/^\/app\/?$/.test(pathname) ? fallbackWorkspaceId : undefined);
-  const onChatPage = /\/chat\/?$/.test(pathname);
+  const onWorkspaceHome = /^\/app\/?$/.test(pathname) && searchParams.get("all") !== "1";
+  const workspaceId = match?.[1] ?? (onWorkspaceHome ? fallbackWorkspaceId : undefined);
+  if (!workspaceId || /^\/(chat|immigration)(?:\/|$)/.test(match?.[2] ?? "")) return null;
+  return <WorkspaceChatDrawer key={pathname} workspaceId={workspaceId} />;
+}
+
+function WorkspaceChatDrawer({ workspaceId }: { workspaceId: string }) {
   const [open, setOpen] = useState(false);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const launcherRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    const onOpen = () => setOpen(true);
-    window.addEventListener("keydown", onKey);
-    window.addEventListener(OPEN_CHAT_EVENT, onOpen);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener(OPEN_CHAT_EVENT, onOpen);
-    };
+    const openChat = () => setOpen(true);
+    window.addEventListener(OPEN_CHAT_EVENT, openChat);
+    return () => window.removeEventListener(OPEN_CHAT_EVENT, openChat);
   }, []);
 
-  if (!workspaceId || onChatPage || /^\/app\/w\/[^/]+\/immigration(?:\/|$)/.test(pathname)) return null;
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    const launcher = launcherRef.current;
+    if (!open || !dialog) return;
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      launcher?.focus({ preventScroll: true });
+    };
+  }, [open]);
 
   return (
     <>
-      {!open && (
-        <button
-          type="button"
-          onClick={() => setOpen(true)}
-          aria-label="Chat with NEXUS"
-          title="Chat with NEXUS"
-          style={{
-            position: "fixed",
-            right: "22px",
-            bottom: "22px",
-            zIndex: 60,
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            padding: "11px 16px",
-            borderRadius: "999px",
-            border: "1px solid rgba(78,205,196,0.5)",
-            background: "linear-gradient(135deg, #0f766e, #134e4a)",
-            color: "#f0fdfa",
-            fontSize: "13px",
-            fontWeight: 600,
-            cursor: "pointer",
-            boxShadow: "0 10px 30px rgba(0,0,0,0.45)",
-          }}
-        >
-          <MessageCircle size={16} /> Chat
-        </button>
-      )}
+      <button
+        ref={launcherRef}
+        type="button"
+        className="nexus-chat-launcher"
+        onClick={() => setOpen(true)}
+        aria-label="Chat with NEXUS"
+        aria-haspopup="dialog"
+        title="Chat with NEXUS"
+      >
+        <MessageCircle size={17} aria-hidden="true" /> Chat
+      </button>
       {open && (
-        <aside
+        <dialog
+          ref={dialogRef}
+          className="nexus-chat-dialog"
           aria-label="Chat with NEXUS"
-          style={{
-            position: "fixed",
-            top: 0,
-            right: 0,
-            bottom: 0,
-            width: "min(440px, 100vw)",
-            zIndex: 60,
-            borderLeft: "1px solid rgba(255,255,255,0.1)",
-            boxShadow: "-12px 0 40px rgba(0,0,0,0.5)",
-            display: "flex",
-            flexDirection: "column",
+          onCancel={(event) => {
+            event.preventDefault();
+            setOpen(false);
           }}
         >
-          <NexusChat key={workspaceId} workspaceId={workspaceId} compact onClose={() => setOpen(false)} />
-        </aside>
+          <button className="nexus-chat-dismiss" type="button" aria-label="Close chat" onClick={() => setOpen(false)}>
+            <X size={18} />
+          </button>
+          <NexusChat workspaceId={workspaceId} compact />
+        </dialog>
       )}
     </>
   );

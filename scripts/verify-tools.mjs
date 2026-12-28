@@ -41,6 +41,12 @@ async function main() {
   const defs = toolRegistry.getDefinitions();
   assert(defs.length >= requiredTools.length, `Generated ${defs.length} normalized tool definitions for LLMs`);
 
+  const searchSchema = defs.find((definition) => definition.name === "second_brain_search")?.parameters;
+  assert(searchSchema?.required?.includes("query"), "Tool schema marks the search query as required");
+  assert(!searchSchema?.required?.includes("limit"), "Tool schema permits the default search limit");
+  assert(searchSchema?.properties?.limit?.type === "number", "Tool schema preserves numeric parameters");
+  assert(searchSchema?.properties?.fileFormat?.enum?.includes("pdf"), "Tool schema preserves allowed file formats");
+
   // 2. Safe Calculator Evaluation
   console.log("\n--- 2. SAFE DETERMINISTIC CALCULATOR ---");
   assert(evaluateSafeMath("2 + 2") === 4, "2 + 2 = 4");
@@ -133,6 +139,55 @@ async function main() {
   );
   assert(invalidRes.success === false, "Rejected non-string calculator argument");
   assert(invalidRes.error?.code === "INVALID_ARGUMENTS", "Returned INVALID_ARGUMENTS code");
+
+  // Tool permissions and repeat calls must behave the same for canonical and model names.
+  assert(toolRegistry.getDefinitions([]).length === 0, "Explicitly empty tool allowlist exposes no schemas");
+  assert(toolRegistry.getDefinitions(["browser.search", "browser_search"]).length === 1, "Aliases resolve to one model schema");
+
+  let generations = 0;
+  const duplicateResults = await toolExecutor.runToolLoop({
+    context,
+    config: {},
+    messages: [],
+    options: {},
+    allowedToolKeys: ["calculator"],
+    adapter: {
+      async generate(messages) {
+        if (++generations === 1) {
+          return {
+            text: "",
+            model: "test",
+            toolCalls: [
+              { id: "first", name: "calculator", arguments: { expression: "2+2" } },
+              { id: "repeated", name: "calculator", arguments: { expression: "2+2" } },
+              { id: "different", name: "calculator", arguments: { expression: "3+3" } },
+            ],
+          };
+        }
+        assert(messages.filter((message) => message.role === "tool").length === 3, "Every requested model call ID receives a response");
+        return { text: "Done", model: "test" };
+      },
+    },
+  });
+  assert(duplicateResults.executedTools.length === 2, "Repeated calls execute once even in a mixed round");
+
+  const blocked = await toolExecutor.executeTool(
+    { id: "denied_calc", name: "calculator", arguments: { expression: "2+2" } },
+    context,
+    { allowedToolKeys: [] },
+  );
+  assert(blocked.error?.code === "PERMISSION_DENIED", "An empty execution allowlist blocks all calls");
+
+  const prose = '<function=write_local_memory>{"content":"example only"}</function>';
+  const proseResult = await toolExecutor.runToolLoop({
+    context,
+    config: {},
+    messages: [],
+    options: {},
+    allowedToolKeys: ["write_local_memory"],
+    adapter: { async generate() { return { text: prose, model: "test" }; } },
+  });
+  assert(proseResult.finalText === prose && proseResult.executedTools.length === 0, "A plain text response cannot trigger a write tool");
 
   // Audit record check
   console.log("\n--- 4. TOOL EXECUTION AUDIT LOGGING ---");

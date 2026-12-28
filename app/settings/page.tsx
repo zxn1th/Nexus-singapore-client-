@@ -12,13 +12,9 @@ export default async function SettingsRedirectPage(props: {
   const user = await getCurrentUser();
 
   if (user && search?.tab === "connectors") {
-    try {
-      const workspaces = await getUserWorkspaces(user.id);
-      if (workspaces && workspaces.length > 0) {
-        redirect(`/app/w/${workspaces[0].id}/connections`);
-      }
-    } catch (e: any) {
-      if (e?.digest?.startsWith("NEXT_REDIRECT")) throw e;
+    const workspaces = await getUserWorkspaces(user.id).catch(() => []);
+    if (workspaces.length) {
+      redirect(`/app/w/${workspaces[0].id}/connections`);
     }
   }
 

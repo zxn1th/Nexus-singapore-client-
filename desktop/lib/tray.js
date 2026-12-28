@@ -27,7 +27,7 @@ function createTray({ appName, onOpen, onQuit, log }) {
       ...(supportsLogin
         ? [
             {
-              label: "Start with Windows",
+              label: process.platform === "darwin" ? "Open at Login" : "Start with Windows",
               type: "checkbox",
               checked: startsAtLogin(),
               click: (item) => {

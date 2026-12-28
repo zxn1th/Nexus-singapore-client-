@@ -109,8 +109,8 @@ export default function ShoppingClient({ workspace }: { workspace: WorkspaceView
 
   return (
     <div className="workspace-subpage-layout">
-      <WorkspaceSubpageHeader workspace={workspace} activeTab="today" />
-      <main className="subpage-content" style={{ padding: "28px 36px", maxWidth: "760px", margin: "0 auto" }}>
+      <WorkspaceSubpageHeader workspace={workspace} activeTab="shopping" />
+      <main className="subpage-content" style={{ maxWidth: "760px", margin: "0 auto" }}>
         <h1 style={{ fontSize: "24px", fontWeight: 600, color: "#f8fafc", margin: "0 0 6px", display: "flex", alignItems: "center", gap: "10px" }}>
           <ShoppingCart size={22} color="#e879f9" /> Shopping list
         </h1>

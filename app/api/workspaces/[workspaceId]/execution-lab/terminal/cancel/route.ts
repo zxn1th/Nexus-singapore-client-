@@ -3,6 +3,7 @@ import { getCurrentUser } from "@/lib/auth/server";
 import { requireWorkspaceAccess } from "@/lib/workspaces/authorization";
 import { executionLabService } from "@/lib/nexus/execution-lab/lab-service";
 import { checkExecutionLabGate } from "../../_guard";
+import { errorMessage } from "@/lib/error-message";
 
 export const runtime = "nodejs";
 
@@ -22,13 +23,19 @@ export async function POST(
     const { workspaceId } = await context.params;
     await requireWorkspaceAccess(user.id, workspaceId);
 
-    const body = (await req.json()) as any;
-    const { processId, runId } = body;
+    const body: unknown = await req.json();
+    if (typeof body !== "object" || body === null || Array.isArray(body)) {
+      return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
+    }
+    const { processId, runId } = body as Record<string, unknown>;
 
-    if (!processId) {
+    if (typeof processId !== "string" || !processId) {
       return NextResponse.json({ error: "processId is required" }, { status: 400 });
     }
 
+    if (runId != null && typeof runId !== "string") {
+      return NextResponse.json({ error: "Invalid runId" }, { status: 400 });
+    }
     const targetRunId = runId || "default";
     const success = await executionLabService.cancelCommand(processId, workspaceId, targetRunId);
 
@@ -37,7 +44,7 @@ export async function POST(
       processId,
       message: success ? "Process group cancelled." : "Process not found or already terminated.",
     });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Failed to cancel process" }, { status: 500 });
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err, "Failed to cancel process") }, { status: 500 });
   }
 }

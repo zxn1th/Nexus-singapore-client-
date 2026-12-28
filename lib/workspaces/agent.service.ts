@@ -1,10 +1,8 @@
+import type { AgentEntitlement, Prisma } from "@prisma/client";
+import { agentCapabilities, publicAgentSettings, storedAgentSettings } from "./agent-settings";
 import { agentAvailable } from "../nexus/product-profile";
 import { nexusDb } from "@/lib/auth/db";
-import {
-  requireWorkspaceAccess,
-  requireWorkspaceRole,
-  WorkspaceAccessError,
-} from "./authorization";
+import { requireWorkspaceAccess, requireWorkspaceRole } from "./authorization";
 import { OFFICIAL_AGENT_CATALOGUE, MODERN_AGENT_CATALOGUE, NEXUSBOT_AGENT_CATALOGUE } from "./agent-catalog.data";
 import type {
   AgentCatalogueItemViewModel,
@@ -22,6 +20,27 @@ export class AgentServiceError extends Error {
   }
 }
 
+function currentEntitlement(entitlement: AgentEntitlement, now = new Date()) {
+  if (entitlement.status !== "ACTIVE") return entitlement.status;
+  if (entitlement.expiresAt && entitlement.expiresAt <= now) return "EXPIRED";
+  if (entitlement.startsAt && entitlement.startsAt > now) return "PENDING";
+  return "ACTIVE";
+}
+
+/** A deployment and its grant must refer to the same workspace and definition. */
+export function hasActiveAgentAccess(deployment: {
+  workspaceId: string;
+  agentDefinitionId: string;
+  entitlement: AgentEntitlement;
+  agentDefinition: { key: string; status: string };
+}) {
+  const { entitlement, agentDefinition } = deployment;
+  return agentAvailable(agentDefinition.key) && agentDefinition.status === "ACTIVE"
+    && entitlement.workspaceId === deployment.workspaceId
+    && entitlement.agentDefinitionId === deployment.agentDefinitionId
+    && currentEntitlement(entitlement) === "ACTIVE";
+}
+
 /**
  * Idempotently seeds the official NEXUS agent catalogue definitions into the database.
  */
@@ -31,45 +50,27 @@ export async function seedAgentDefinitions(db = nexusDb): Promise<void> {
     ...MODERN_AGENT_CATALOGUE,
     ...(NEXUSBOT_AGENT_CATALOGUE || []),
   ];
-  const officialKeys = combinedCatalogue.map((d) => d.key);
-  await db.agentDefinition.updateMany({
-    where: {
-      key: { notIn: officialKeys },
-      status: { in: ["ACTIVE", "COMING_SOON"] },
-    },
-    data: {
-      status: "RETIRED",
-    },
-  });
+  // Browsing Workforce should be read-only after the first load of a release.
+  const definitions = await db.agentDefinition.findMany();
+  const existing = new Map(definitions.map(def => [def.key, def]));
+  const officialKeys = new Set(combinedCatalogue.map(def => def.key));
+  const obsolete = definitions.filter(d => !officialKeys.has(d.key) && ["ACTIVE", "COMING_SOON"].includes(d.status));
+  if (obsolete.length) {
+    await db.agentDefinition.updateMany({
+      where: { id: { in: obsolete.map(d => d.id) }, status: { in: ["ACTIVE", "COMING_SOON"] } },
+      data: { status: "RETIRED" },
+    });
+  }
 
   for (const def of combinedCatalogue) {
+    const current = existing.get(def.key);
+    if (current?.status === "DISABLED" || current?.status === "RETIRED") continue;
+    const values = { ...def, capabilities: JSON.stringify(def.capabilities) };
+    if (current && Object.entries(values).every(([key, value]) => current[key as keyof typeof values] === value)) continue;
     await db.agentDefinition.upsert({
       where: { key: def.key },
-      create: {
-        key: def.key,
-        name: def.name,
-        shortDescription: def.shortDescription,
-        longDescription: def.longDescription,
-        category: def.category,
-        workspaceType: def.workspaceType,
-        status: def.status,
-        version: def.version,
-        iconKey: def.iconKey,
-        visualSignature: def.visualSignature,
-        capabilities: JSON.stringify(def.capabilities),
-      },
-      update: {
-        name: def.name,
-        shortDescription: def.shortDescription,
-        longDescription: def.longDescription,
-        category: def.category,
-        workspaceType: def.workspaceType,
-        status: def.status,
-        version: def.version,
-        iconKey: def.iconKey,
-        visualSignature: def.visualSignature,
-        capabilities: JSON.stringify(def.capabilities),
-      },
+      create: values,
+      update: values,
     });
   }
 }
@@ -148,11 +149,11 @@ export async function getAgentCatalogueForWorkspace(
       capabilities,
       isCompatible,
       access: {
-        requestStatus: (activeOrRecentRequest?.status as any) ?? null,
+        requestStatus: activeOrRecentRequest?.status ?? null,
         requestId: activeOrRecentRequest?.id ?? null,
-        entitlementStatus: (entitlement?.status as any) ?? null,
+        entitlementStatus: entitlement ? currentEntitlement(entitlement) : null,
         entitlementId: entitlement?.id ?? null,
-        deploymentStatus: (deployment?.status as any) ?? null,
+        deploymentStatus: deployment?.status ?? null,
         deploymentId: deployment?.id ?? null,
         displayName: deployment?.displayName ?? null,
       },
@@ -216,7 +217,7 @@ export async function requestAgentAccess(
     },
   });
 
-  if (existingEntitlement && existingEntitlement.status === "ACTIVE") {
+  if (existingEntitlement && currentEntitlement(existingEntitlement) === "ACTIVE") {
     throw new AgentServiceError("Access for this agent has already been granted to this workspace", 400);
   }
 
@@ -236,7 +237,7 @@ export async function requestAgentAccess(
       agentDefinitionId: existingPendingRequest.agentDefinitionId,
       agentKey: definition.key,
       agentName: definition.name,
-      status: existingPendingRequest.status as any,
+      status: existingPendingRequest.status,
       message: existingPendingRequest.message,
       createdAt: existingPendingRequest.createdAt.toISOString(),
     };
@@ -258,7 +259,7 @@ export async function requestAgentAccess(
     agentDefinitionId: newRequest.agentDefinitionId,
     agentKey: definition.key,
     agentName: definition.name,
-    status: newRequest.status as any,
+    status: newRequest.status,
     message: newRequest.message,
     createdAt: newRequest.createdAt.toISOString(),
   };
@@ -328,6 +329,7 @@ export async function grantAgentEntitlement(
         grantedBy,
         grantedAt: new Date(),
         startsAt: new Date(),
+        expiresAt: null,
         notes: notes || "Granted via entitlement service",
       },
     });
@@ -409,7 +411,7 @@ export async function deployAgent(
     },
   });
 
-  if (!entitlement || entitlement.status !== "ACTIVE") {
+  if (!entitlement || currentEntitlement(entitlement) !== "ACTIVE") {
     throw new AgentServiceError(
       "Access has not been purchased. An active entitlement is required to deploy this agent.",
       403
@@ -427,7 +429,7 @@ export async function deployAgent(
     });
 
     if (existing) {
-      if (existing.status === "DEPLOYED" && (!displayName || existing.displayName === displayName.trim())) {
+      if (existing.status === "DEPLOYED" && !configuration && (!displayName || existing.displayName === displayName.trim())) {
         return existing;
       }
       return await tx.agentDeployment.update({
@@ -437,7 +439,7 @@ export async function deployAgent(
           pausedAt: null,
           retiredAt: null,
           displayName: displayName?.trim() !== undefined ? displayName.trim() : existing.displayName,
-          configuration: configuration ? JSON.stringify(configuration) : existing.configuration,
+          configuration: configuration ? JSON.stringify({ ...storedAgentSettings(existing.configuration), ...configuration }) : existing.configuration,
         },
       });
     }
@@ -455,40 +457,7 @@ export async function deployAgent(
     });
   });
 
-  let capabilities: string[] = [];
-  if (definition.capabilities) {
-    try {
-      capabilities = JSON.parse(definition.capabilities);
-    } catch {
-      capabilities = [];
-    }
-  }
-
-  let parsedConfig: Record<string, unknown> | null = null;
-  if (deployment.configuration) {
-    try {
-      parsedConfig = JSON.parse(deployment.configuration);
-    } catch {
-      parsedConfig = null;
-    }
-  }
-
-  return {
-    id: deployment.id,
-    workspaceId: deployment.workspaceId,
-    agentDefinitionId: definition.id,
-    agentKey: definition.key,
-    name: definition.name,
-    displayName: deployment.displayName,
-    role: definition.shortDescription,
-    status: deployment.status as "DEPLOYED" | "PAUSED" | "RETIRED",
-    category: definition.category as "BUSINESS" | "PERSONAL",
-    capabilities,
-    visualSignature: definition.visualSignature,
-    deployedAt: deployment.deployedAt.toISOString(),
-    pausedAt: deployment.pausedAt ? deployment.pausedAt.toISOString() : null,
-    configuration: parsedConfig,
-  };
+  return formatDeploymentViewModel({ ...deployment, agentDefinition: definition });
 }
 
 /**
@@ -500,7 +469,8 @@ export async function pauseDeployment(
   userId: string,
   db = nexusDb
 ): Promise<AgentDeploymentViewModel> {
-  await requireWorkspaceRole(userId, workspaceId, ["OWNER", "ADMIN"]);
+  const { workspace } = await requireWorkspaceRole(userId, workspaceId, ["OWNER", "ADMIN"]);
+  if (workspace.status !== "ACTIVE") throw new AgentServiceError("Restore the workspace before editing agents.", 409);
 
   const deployment = await db.agentDeployment.findFirst({
     where: { id: deploymentId, workspaceId },
@@ -559,7 +529,10 @@ export async function resumeDeployment(
     throw new AgentServiceError("Agent definition is no longer active", 400);
   }
 
-  if (deployment.entitlement.status !== "ACTIVE") {
+  if (deployment.status === "RETIRED") {
+    throw new AgentServiceError("Redeploy a retired agent from the catalogue.", 400);
+  }
+  if (!hasActiveAgentAccess(deployment)) {
     throw new AgentServiceError("Entitlement is not active; cannot resume deployment", 403);
   }
 
@@ -584,7 +557,8 @@ export async function retireDeployment(
   userId: string,
   db = nexusDb
 ): Promise<void> {
-  await requireWorkspaceRole(userId, workspaceId, ["OWNER", "ADMIN"]);
+  const { workspace } = await requireWorkspaceRole(userId, workspaceId, ["OWNER", "ADMIN"]);
+  if (workspace.status !== "ACTIVE") throw new AgentServiceError("Restore the workspace before editing agents.", 409);
 
   const deployment = await db.agentDeployment.findFirst({
     where: { id: deploymentId, workspaceId },
@@ -612,90 +586,15 @@ export async function ensureDefaultStarterWorkforce(
   userId: string,
   db = nexusDb
 ): Promise<AgentDeploymentViewModel[]> {
-  await seedAgentDefinitions(db);
-
-  const workspace = await db.workspace.findUnique({
-    where: { id: workspaceId },
-  });
-  if (!workspace || workspace.status === "ARCHIVED") {
-    return [];
-  }
-
-  // Auto-deploy all active NEXUS Intelligent Agents & Specialists for both Personal & Business
-  // (helpers that belong to a trade pack are added from that pack's page instead).
-  const allActiveDefs = await db.agentDefinition.findMany({
-    where: { status: "ACTIVE", key: { notIn: [...PACK_ONLY_AGENT_KEYS] } },
-  });
-
-  for (const def of allActiveDefs.filter((d) => agentAvailable(d.key))) {
-
-    const entitlement = await db.agentEntitlement.upsert({
-      where: {
-        workspaceId_agentDefinitionId: {
-          workspaceId,
-          agentDefinitionId: def.id,
-        },
-      },
-      create: {
-        workspaceId,
-        agentDefinitionId: def.id,
-        status: "ACTIVE",
-        source: "CUSTOM_QUOTE",
-        grantedBy: "system_starter",
-        grantedAt: new Date(),
-        startsAt: new Date(),
-        notes: "NEXUS Core Intelligent Agent",
-      },
-      update: {
-        status: "ACTIVE",
-      },
-    });
-
-    const existingDep = await db.agentDeployment.findFirst({
-      where: {
-        workspaceId,
-        agentDefinitionId: def.id,
-      },
-    });
-
-    if (!existingDep) {
-      await db.agentDeployment.create({
-        data: {
-          workspaceId,
-          agentDefinitionId: def.id,
-          entitlementId: entitlement.id,
-          deployedById: userId,
-          displayName: def.name,
-          status: "DEPLOYED",
-          deployedAt: new Date(),
-        },
-      });
-    } else if (existingDep.status === "RETIRED" || existingDep.status === "PAUSED") {
-      await db.agentDeployment.update({
-        where: { id: existingDep.id },
-        data: {
-          status: "DEPLOYED",
-          pausedAt: null,
-          retiredAt: null,
-        },
-      });
-    }
-  }
-
-  const createdDeployments = await db.agentDeployment.findMany({
-    where: {
-      workspaceId,
-      status: { in: ["DEPLOYED", "PAUSED"] },
-    },
-    include: { agentDefinition: true },
-    orderBy: { deployedAt: "asc" },
-  });
-
-  return createdDeployments.map(formatDeploymentViewModel);
+  const { workspace } = await requireWorkspaceRole(userId, workspaceId, ["OWNER", "ADMIN"]);
+  if (workspace.status !== "ACTIVE") throw new AgentServiceError("Restore this workspace before adding agents.", 409);
+  await provisionMissingAgents(workspaceId, userId, db, "system_starter");
+  return getWorkspaceWorkforce(workspaceId, userId, db);
 }
 
 /**
- * Fetches the active deployed workforce for a workspace.
+ * Only the workspace owner or admin can provision new agents. A refresh never
+ * changes an existing deployment or grant, even when every agent was retired.
  */
 export async function getWorkspaceWorkforce(
   workspaceId: string,
@@ -703,28 +602,17 @@ export async function getWorkspaceWorkforce(
   db = nexusDb,
   autoProvision = false
 ): Promise<AgentDeploymentViewModel[]> {
-  await requireWorkspaceAccess(userId, workspaceId);
+  const { member, workspace } = await requireWorkspaceAccess(userId, workspaceId);
+  if (autoProvision && workspace.status === "ACTIVE" && ["OWNER", "ADMIN"].includes(member.role)) {
+    await provisionMissingAgents(workspaceId, userId, db, "system_update");
+  }
 
   const deployments = await db.agentDeployment.findMany({
-    where: {
-      workspaceId,
-      status: { in: ["DEPLOYED", "PAUSED"] },
-    },
-    include: { agentDefinition: true },
+    where: { workspaceId, status: { in: ["DEPLOYED", "PAUSED"] } },
+    include: { agentDefinition: true, entitlement: true },
     orderBy: { deployedAt: "asc" },
   });
-
-  const hasModernWorkers = deployments.some(
-    (d) => d.agentDefinition.key === "social_media" || d.agentDefinition.key === "nexus-social-media"
-  );
-  if (autoProvision && (!hasModernWorkers || deployments.length === 0)) {
-    return await ensureDefaultStarterWorkforce(workspaceId, userId, db);
-  }
-  if (autoProvision && (await deployNewCatalogueAgents(workspaceId, userId, db)) > 0) {
-    return getWorkspaceWorkforce(workspaceId, userId, db, false);
-  }
-
-  return deployments.filter(d => agentAvailable(d.agentDefinition.key)).map(formatDeploymentViewModel);
+  return deployments.filter(hasActiveAgentAccess).map(formatDeploymentViewModel);
 }
 
 /**
@@ -735,14 +623,16 @@ export const PACK_ONLY_AGENT_KEYS = ["property_agent_assistant"] as const;
 
 /** Adds a pack's helper to the team (owner or admin). The caller checks the pack is on first. */
 export async function addPackAgent(workspaceId: string, userId: string, agentKey: (typeof PACK_ONLY_AGENT_KEYS)[number], db = nexusDb): Promise<AgentDeploymentViewModel> {
-  await requireWorkspaceRole(userId, workspaceId, ["OWNER", "ADMIN"]);
+  const { workspace } = await requireWorkspaceRole(userId, workspaceId, ["OWNER", "ADMIN"]);
+  if (workspace.status !== "ACTIVE") throw new AgentServiceError("Restore the workspace before adding agents.", 409);
   await seedAgentDefinitions(db);
   const def = await db.agentDefinition.findFirst({ where: { key: agentKey, status: "ACTIVE" } });
   if (!def || !agentAvailable(def.key)) throw new AgentServiceError("That helper is not available.", 404);
   await db.agentEntitlement.upsert({
     where: { workspaceId_agentDefinitionId: { workspaceId, agentDefinitionId: def.id } },
     create: { workspaceId, agentDefinitionId: def.id, status: "ACTIVE", source: "CUSTOM_QUOTE", grantedBy: "trade_pack", grantedAt: new Date(), startsAt: new Date(), notes: "Included with a NEXUS trade pack" },
-    update: { status: "ACTIVE" },
+    // Only an authorized grant can restore access after a revocation.
+    update: {},
   });
   return deployAgent(workspaceId, def.id, userId, undefined, undefined, db);
 }
@@ -753,42 +643,94 @@ export async function addPackAgent(workspaceId: string, userId: string, agentKey
  * Agents the user paused or retired keep their status. Returns how many were added.
  */
 export async function deployNewCatalogueAgents(workspaceId: string, userId: string, db = nexusDb): Promise<number> {
+  const { workspace } = await requireWorkspaceRole(userId, workspaceId, ["OWNER", "ADMIN"]);
+  if (workspace.status !== "ACTIVE") return 0;
+  return provisionMissingAgents(workspaceId, userId, db, "system_update");
+}
+
+async function provisionMissingAgents(
+  workspaceId: string, userId: string, db: typeof nexusDb, grantedBy: "system_starter" | "system_update"
+): Promise<number> {
   await seedAgentDefinitions(db);
-  const workspace = await db.workspace.findUnique({ where: { id: workspaceId } });
-  if (!workspace || workspace.status === "ARCHIVED") return 0;
+  const definitions = await db.agentDefinition.findMany({
+    where: {
+      status: "ACTIVE",
+      key: { notIn: [...PACK_ONLY_AGENT_KEYS] },
+      deployments: { none: { workspaceId } },
+    },
+  });
+  const missing = definitions.filter(def => agentAvailable(def.key));
+  if (!missing.length) return 0;
 
-  const existing = await db.agentDeployment.findMany({ where: { workspaceId }, select: { agentDefinitionId: true } });
-  const deployedIds = new Set(existing.map((d) => d.agentDefinitionId));
-  const missing = await db.agentDefinition.findMany({ where: { status: "ACTIVE", id: { notIn: Array.from(deployedIds) }, key: { notIn: [...PACK_ONLY_AGENT_KEYS] } } });
+  // Serialize concurrent first loads. A second request sees the first request's
+  // rows inside the transaction instead of partially provisioning a duplicate team.
+  return db.$transaction(async tx => {
+    const workspace = await tx.workspace.findFirst({
+      where: { id: workspaceId, status: "ACTIVE", members: { some: { userId, status: "ACTIVE", role: { in: ["OWNER", "ADMIN"] } } } },
+      select: { type: true },
+    });
+    if (!workspace) return 0;
+    const existing = await tx.agentDeployment.findMany({ where: { workspaceId }, select: { agentDefinitionId: true } });
+    const deployed = new Set(existing.map(d => d.agentDefinitionId));
+    let added = 0;
+    for (const def of missing) {
+      if (deployed.has(def.id) || (def.workspaceType !== "BOTH" && def.workspaceType !== workspace.type)) continue;
+      const entitlement = await tx.agentEntitlement.upsert({
+        where: { workspaceId_agentDefinitionId: { workspaceId, agentDefinitionId: def.id } },
+        create: {
+          workspaceId,
+          agentDefinitionId: def.id,
+          status: "ACTIVE",
+          source: "CUSTOM_QUOTE",
+          grantedBy,
+          grantedAt: new Date(),
+          startsAt: new Date(),
+          notes: "Included with the NEXUS workforce",
+        },
+        update: {},
+      });
+      if (currentEntitlement(entitlement) !== "ACTIVE") continue;
+      await tx.agentDeployment.create({
+        data: {
+          workspaceId,
+          agentDefinitionId: def.id,
+          entitlementId: entitlement.id,
+          deployedById: userId,
+          displayName: def.name,
+          status: "DEPLOYED",
+        },
+      });
+      added++;
+    }
+    return added;
+  });
+}
 
-  for (const def of missing.filter((d) => agentAvailable(d.key))) {
-    const entitlement = await db.agentEntitlement.upsert({
-      where: { workspaceId_agentDefinitionId: { workspaceId, agentDefinitionId: def.id } },
-      create: {
-        workspaceId,
-        agentDefinitionId: def.id,
-        status: "ACTIVE",
-        source: "CUSTOM_QUOTE",
-        grantedBy: "system_update",
-        grantedAt: new Date(),
-        startsAt: new Date(),
-        notes: "Added to the NEXUS catalogue by an app update",
-      },
-      update: {},
-    });
-    await db.agentDeployment.create({
-      data: {
-        workspaceId,
-        agentDefinitionId: def.id,
-        entitlementId: entitlement.id,
-        deployedById: userId,
-        displayName: def.name,
-        status: "DEPLOYED",
-        deployedAt: new Date(),
-      },
-    });
-  }
-  return missing.length;
+/** The phone and workspace tools need names and readiness only. Never query configuration or instructions here. */
+export async function getAvailableAgentSummaries(workspaceId: string, includePaused = false) {
+  const deployments = await nexusDb.agentDeployment.findMany({
+    where: {
+      workspaceId,
+      status: includePaused ? { in: ["DEPLOYED", "PAUSED"] } : "DEPLOYED",
+      workspace: { status: "ACTIVE" },
+      agentDefinition: { status: "ACTIVE" },
+      entitlement: { status: "ACTIVE" },
+    },
+    select: {
+      workspaceId: true,
+      agentDefinitionId: true,
+      status: true,
+      displayName: true,
+      entitlement: true,
+      agentDefinition: { select: { key: true, name: true, shortDescription: true, status: true } },
+    },
+  });
+  return deployments.filter(hasActiveAgentAccess).map(d => ({
+    key: d.agentDefinition.key,
+    name: d.displayName || d.agentDefinition.name,
+    description: d.agentDefinition.shortDescription,
+    active: d.status === "DEPLOYED",
+  }));
 }
 
 /**
@@ -799,7 +741,7 @@ export async function getOperationalAgents(
   workspaceId: string,
   db = nexusDb
 ) {
-  let deployments = await db.agentDeployment.findMany({
+  const deployments = await db.agentDeployment.findMany({
     where: {
       workspaceId,
       status: "DEPLOYED",
@@ -813,38 +755,18 @@ export async function getOperationalAgents(
     },
   });
 
-
-
-  return deployments.filter(d => agentAvailable(d.agentDefinition.key)).map(d => ({
+  return deployments.filter(hasActiveAgentAccess).map(d => ({
     deploymentId: d.id,
     agentKey: d.agentDefinition.key,
     name: d.displayName || d.agentDefinition.name,
     category: d.agentDefinition.category,
     role: d.agentDefinition.shortDescription,
-    capabilities: d.agentDefinition.capabilities ? JSON.parse(d.agentDefinition.capabilities) : [],
-    configuration: d.configuration ? JSON.parse(d.configuration) : {},
+    capabilities: agentCapabilities(d.agentDefinition.capabilities),
+    configuration: publicAgentSettings(d.configuration) ?? {},
   }));
 }
 
-function formatDeploymentViewModel(d: any): AgentDeploymentViewModel {
-  let capabilities: string[] = [];
-  if (d.agentDefinition.capabilities) {
-    try {
-      capabilities = JSON.parse(d.agentDefinition.capabilities);
-    } catch {
-      capabilities = [];
-    }
-  }
-
-  let configuration: Record<string, unknown> | null = null;
-  if (d.configuration) {
-    try {
-      configuration = JSON.parse(d.configuration);
-    } catch {
-      configuration = null;
-    }
-  }
-
+function formatDeploymentViewModel(d: Prisma.AgentDeploymentGetPayload<{ include: { agentDefinition: true } }>): AgentDeploymentViewModel {
   return {
     id: d.id,
     workspaceId: d.workspaceId,
@@ -855,10 +777,10 @@ function formatDeploymentViewModel(d: any): AgentDeploymentViewModel {
     role: d.agentDefinition.shortDescription,
     status: d.status,
     category: d.agentDefinition.category,
-    capabilities,
+    capabilities: agentCapabilities(d.agentDefinition.capabilities),
     visualSignature: d.agentDefinition.visualSignature,
     deployedAt: d.deployedAt.toISOString(),
     pausedAt: d.pausedAt ? d.pausedAt.toISOString() : null,
-    configuration,
+    configuration: publicAgentSettings(d.configuration),
   };
 }

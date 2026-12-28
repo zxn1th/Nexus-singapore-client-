@@ -111,7 +111,7 @@ export function useNexusToast(): ToastContextValue {
   const ctx = useContext(ToastContext);
   if (!ctx) {
     // Fallback if provider not wrapped
-    const dummy = (item: any) => console.log("[NEXUS TOAST]", item);
+    const dummy = (item: ToastInput) => console.log("[NEXUS TOAST]", item);
     return {
       toast: dummy,
       addToast: dummy,

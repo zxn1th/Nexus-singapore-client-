@@ -9,6 +9,8 @@ import type {
   NexusToolCall,
 } from "../types";
 import { validateAndNormalizeBaseUrl } from "../security";
+import { errorMessage } from "@/lib/error-message";
+import { errorString } from "@/lib/error-details";
 
 export class OpenRouterAdapter implements UniversalLLMAdapter {
   type = "OPENROUTER" as const;
@@ -79,15 +81,15 @@ export class OpenRouterAdapter implements UniversalLLMAdapter {
         message: "Verified successfully. Connected to OpenRouter.",
         toolCallingVerified: true,
       };
-    } catch (err: any) {
+    } catch (err) {
       const latencyMs = Date.now() - start;
-      const isAbort = err.name === "AbortError";
+      const isAbort = errorString(err, "name") === "AbortError";
       return {
         success: false,
         latencyMs,
         status: isAbort ? "UNREACHABLE" : "ERROR",
         model: config.defaultModel || "anthropic/claude-3.5-sonnet",
-        error: isAbort ? "Connection timed out reaching OpenRouter." : err.message || "Failed to reach OpenRouter.",
+        error: isAbort ? "Connection timed out reaching OpenRouter." : errorMessage(err, "Failed to reach OpenRouter."),
       };
     } finally {
       clearTimeout(timer);
@@ -209,7 +211,7 @@ export class OpenRouterAdapter implements UniversalLLMAdapter {
             ...(config.customHeaders || {}),
           },
           body: JSON.stringify({ ...payload, model: targetModel }),
-          signal: controller.signal,
+          signal: options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal,
         });
       } finally {
         clearTimeout(timer);
@@ -217,21 +219,18 @@ export class OpenRouterAdapter implements UniversalLLMAdapter {
     };
 
     let response: Response;
-    let effectiveModel = model;
     try {
       response = await executeRequest(model);
       if (!response.ok && (response.status === 404 || response.status === 429 || response.status >= 500) && model.includes("free")) {
         console.warn(`[OpenRouter] Primary model ${model} returned HTTP ${response.status}. Retrying with resilient fallback model.`);
         const fallbackModel = "nvidia/nemotron-3.5-lightning:free";
         response = await executeRequest(fallbackModel);
-        effectiveModel = fallbackModel;
       }
-    } catch (err: any) {
+    } catch (err) {
       if (model.includes("free")) {
-        console.warn(`[OpenRouter] Primary model ${model} request failed (${err.message}). Retrying with resilient fallback.`);
+        console.warn(`[OpenRouter] Primary model ${model} request failed (${errorMessage(err, "")}). Retrying with resilient fallback.`);
         const fallbackModel = "nvidia/nemotron-3.5-lightning:free";
         response = await executeRequest(fallbackModel);
-        effectiveModel = fallbackModel;
       } else {
         throw err;
       }

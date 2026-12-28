@@ -3,6 +3,7 @@ import { getCurrentUser } from "@/lib/auth/server";
 import { requireWorkspaceAccess } from "@/lib/workspaces/authorization";
 import { executionLabProcessRunner } from "@/lib/nexus/execution-lab/process-runner";
 import { checkExecutionLabGate } from "../../_guard";
+import { errorMessage } from "@/lib/error-message";
 
 export const runtime = "nodejs";
 
@@ -29,7 +30,7 @@ export async function GET(
       return NextResponse.json({ error: "processId is required" }, { status: 400 });
     }
 
-    const state = executionLabProcessRunner.getProcessStatus(processId);
+    const state = executionLabProcessRunner.getProcessStatus(processId, workspaceId, searchParams.get("runId") || "default");
     if (!state) {
       return NextResponse.json({ error: "Process not found" }, { status: 404 });
     }
@@ -38,7 +39,7 @@ export async function GET(
       success: true,
       process: state,
     });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Failed to get process status" }, { status: 500 });
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err, "Failed to get process status") }, { status: 500 });
   }
 }

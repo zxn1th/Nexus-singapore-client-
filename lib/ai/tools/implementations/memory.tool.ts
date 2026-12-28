@@ -23,6 +23,7 @@ export const searchLocalMemoryTool: NexusTool<SearchMemoryInput> = {
       userId: context.userId,
       workspaceId: context.workspaceId,
       conversationId: context.conversationId,
+      agentDeploymentId: context.agentDeploymentId,
       query: input.query,
       limit: input.limit || 5,
     });

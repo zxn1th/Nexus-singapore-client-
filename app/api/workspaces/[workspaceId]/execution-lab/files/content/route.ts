@@ -5,6 +5,7 @@ import { getCurrentUser } from "@/lib/auth/server";
 import { requireWorkspaceAccess } from "@/lib/workspaces/authorization";
 import { executionLabWorkspaceManager } from "@/lib/nexus/execution-lab/workspace-manager";
 import { checkExecutionLabGate } from "../../_guard";
+import { errorMessage } from "@/lib/error-message";
 
 export const runtime = "nodejs";
 
@@ -60,7 +61,7 @@ export async function GET(
       sizeBytes: result.sizeBytes,
       isTruncated: result.isTruncated,
     });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Failed to read file" }, { status: 500 });
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err, "Failed to read file") }, { status: 500 });
   }
 }

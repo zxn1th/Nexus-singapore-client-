@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import type { DecodedIdToken } from "firebase-admin/auth";
@@ -224,9 +225,9 @@ export async function getCurrentUser(checkRevoked = true): Promise<NexusUser | n
   if (localSession && sessionEndedByAccount(claims, user.sessionsValidAfter)) return null;
   return serializeUser(user, claims);
 }
-export async function requireUser() {
+export const requireUser = cache(async function requireUser() {
   const user = await getCurrentUser();
   if (!user) redirect(`/login${(await cookies()).has(SESSION_COOKIE) ? "?expired=1" : ""}`);
   try { await ensurePersonalWorkspace(user.id); } catch (e) { console.error("[WORKSPACE] Initialization warning:", e); }
   return user;
-}
+});

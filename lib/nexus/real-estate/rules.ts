@@ -208,7 +208,7 @@ export type AgentProfileValue = z.infer<typeof AgentProfile>;
 export const SettingsInput = z.object({
   scoring: ScoringRules.optional(),
   /** Percent. Null clears it: no estimate is shown until the user types their own rate. */
-  commissionRate: z.number({ invalid_type_error: "Type a number between 0.01 and 20, without the % sign." }).min(0.01, "Type a number between 0.01 and 20, without the % sign.").max(20, "Type a number between 0.01 and 20, without the % sign.").nullable().optional(),
+  commissionRate: z.number({ error: "Type a number between 0.01 and 20, without the % sign." }).min(0.01, "Type a number between 0.01 and 20, without the % sign.").max(20, "Type a number between 0.01 and 20, without the % sign.").nullable().optional(),
   profile: AgentProfile.optional(),
   extraAgents: z.array(clean(MAX_NAME).min(1)).max(MAX_EXTRA_AGENTS).optional(),
 });

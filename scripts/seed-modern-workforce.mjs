@@ -237,7 +237,7 @@ async function main() {
             data: { status: "DEPLOYED", retiredAt: null },
           });
         }
-      } catch (depErr) {
+      } catch {
         // Skip individual failure
       }
     }

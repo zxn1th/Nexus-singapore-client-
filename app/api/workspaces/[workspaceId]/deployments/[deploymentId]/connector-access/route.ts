@@ -1,6 +1,7 @@
 import { apiUser, failure, json } from "@/lib/auth/http";
 import { requireWorkspaceAccess } from "@/lib/workspaces/authorization";
 import { prisma } from "@/lib/prisma";
+import { hasActiveAgentAccess } from "@/lib/workspaces/agent.service";
 import { resolveConnectorToolAccess } from "@/lib/nexus/connectors/agent-tool-access";
 import { dedupeConnectionsByAccount } from "@/lib/nexus/connectors/connection-dedupe";
 
@@ -21,10 +22,14 @@ export async function GET(
 
     const deployment = await prisma.agentDeployment.findFirst({
       where: { id: deploymentId, workspaceId },
-      include: { agentDefinition: true },
+      include: { agentDefinition: true, entitlement: true },
     });
     if (!deployment) {
       return json({ error: "Agent deployment not found." }, 404);
+    }
+
+    if (deployment.status === "RETIRED" || !hasActiveAgentAccess(deployment)) {
+      return json({ error: "Agent access is inactive." }, 403);
     }
 
     const access = await resolveConnectorToolAccess({

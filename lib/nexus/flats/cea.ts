@@ -40,10 +40,13 @@ export async function checkAgent(nameOrRegNo: string, now = new Date()): Promise
   if (isRegNo) url.searchParams.set("filters", JSON.stringify({ registration_no: query.toUpperCase() }));
   else url.searchParams.set("q", query);
   const res = await fetchImpl(url.toString(), { method: "GET", headers: { Accept: "application/json" }, timeoutMs: 20000, maxRetries: 1 });
-  const body = (await res.json().catch(() => ({}))) as any;
+  const body = (await res.json().catch(() => ({}))) as {
+    success?: boolean;
+    result?: { records?: { salesperson_name?: string; registration_no?: string; registration_start_date?: string; registration_end_date?: string; estate_agent_name?: string; estate_agent_license_no?: string }[] };
+  };
   if (!res.ok || !body?.success) throw new Error("The CEA register could not be read right now. Try again in a minute.");
   const today = now.toISOString().slice(0, 10);
-  const matches: CeaSalesperson[] = (body.result?.records || []).map((r: any) => {
+  const matches: CeaSalesperson[] = (body.result?.records || []).map((r) => {
     const until = r.registration_end_date ? String(r.registration_end_date).slice(0, 10) : null;
     return {
       name: String(r.salesperson_name || ""),

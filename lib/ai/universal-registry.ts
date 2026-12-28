@@ -1,3 +1,4 @@
+import { deterministicFallbackAllowed, AiNotConfiguredError } from "./fallback-policy";
 import type { LLMProviderType, UniversalLLMAdapter } from "./types";
 import { OpenAIAdapter } from "./adapters/openai";
 import { AnthropicAdapter } from "./adapters/anthropic";
@@ -18,11 +19,10 @@ class UniversalProviderRegistry {
     this.register(new OpenRouterAdapter());
     this.register(new NvidiaAdapter());
     this.register(new OllamaAdapter());
-    this.register(new OpenAICompatibleAdapter());
+    const compatible = new OpenAICompatibleAdapter();
+    this.register(compatible);
+    this.adapters.set("CUSTOM", compatible);
     this.register(new GeminiAdapter());
-    this.register(this.deterministicAdapter);
-    // Register by string keys for flexible lookup
-    this.adapters.set("DETERMINISTIC", this.deterministicAdapter);
   }
 
   register(adapter: UniversalLLMAdapter): void {
@@ -30,27 +30,19 @@ class UniversalProviderRegistry {
   }
 
   getAdapter(type: LLMProviderType | "DETERMINISTIC" | string): UniversalLLMAdapter {
+    if (type === "DETERMINISTIC") return this.getDeterministicAdapter();
     const adapter = this.adapters.get(type);
-    if (adapter) return adapter;
-
-    if (type === "DETERMINISTIC") {
-      return this.deterministicAdapter;
-    }
-
-    if (type === ("CUSTOM" as any)) {
-      return this.adapters.get("OPENAI_COMPATIBLE") || this.deterministicAdapter;
-    }
-
-    // Default resilient fallback
-    return this.deterministicAdapter;
+    if (!adapter) throw new AiNotConfiguredError();
+    return adapter;
   }
 
   getDeterministicAdapter(): UniversalLLMAdapter {
+    if (!deterministicFallbackAllowed()) throw new AiNotConfiguredError();
     return this.deterministicAdapter;
   }
 
   hasAdapter(type: LLMProviderType | string): boolean {
-    return this.adapters.has(type);
+    return type === "DETERMINISTIC" ? deterministicFallbackAllowed() : this.adapters.has(type);
   }
 
   listSupportedTypes(): Array<{ type: LLMProviderType | string; name: string }> {

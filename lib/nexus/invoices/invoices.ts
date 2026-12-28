@@ -2,6 +2,7 @@ import { z } from "zod";
 import { prisma } from "../../prisma";
 import { normaliseProxy, type PayNowProxyType } from "./paynow";
 import { sgd } from "../money/chaser-rules";
+import { errorMessage } from "@/lib/error-message";
 
 /**
  * Invoices with a PayNow QR code. Each user puts in their own PayNow (mobile number or UEN);
@@ -150,8 +151,8 @@ export async function saveInvoiceSettings(workspaceId: string, input: unknown): 
   let proxyValue: string;
   try {
     proxyValue = normaliseProxy(d.proxyType, d.proxyValue);
-  } catch (err: any) {
-    throw new InvoiceInputError(err.message);
+  } catch (err) {
+    throw new InvoiceInputError(errorMessage(err, ""));
   }
   const data = { businessName: d.businessName, proxyType: d.proxyType, proxyValue, address: d.address || null, ...(d.prefix !== undefined ? { prefix: d.prefix } : {}) };
   await prisma.invoiceSettings.upsert({ where: { workspaceId }, create: { workspaceId, ...data }, update: data });

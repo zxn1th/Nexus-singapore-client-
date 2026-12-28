@@ -24,7 +24,12 @@ export async function searchRedditDiscussions(
     });
 
     if (res.ok) {
-      const data = (await res.json()) as any;
+      const data: {
+        data?: { children?: { data?: {
+          permalink?: string; title?: string; selftext?: string; author?: string;
+          created_utc?: number; score?: number; num_comments?: number;
+        } }[] };
+      } = await res.json();
       const children = data?.data?.children || [];
 
       for (const child of children) {

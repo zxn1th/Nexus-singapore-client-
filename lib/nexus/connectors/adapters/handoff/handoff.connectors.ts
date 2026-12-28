@@ -18,6 +18,7 @@ import {
 } from "./handoff-links";
 import { travelLinks } from "./affiliate-links";
 import * as shoppingList from "../../../groceries/list";
+import { errorMessage } from "@/lib/error-message";
 
 const HANDOFF_NOTE =
   "NEXUS cannot place orders, book rides or pay. Open a link to finish in the provider's own app; prices, menus, stock and delivery times are shown there.";
@@ -38,7 +39,7 @@ abstract class HandoffConnector implements NexusConnector {
   readonly supportsWebhooks = false;
 
   abstract listTools(): ConnectorToolDefinition[];
-  protected abstract buildLinks(toolKey: string, input: Record<string, any>): { request: Record<string, unknown>; links: HandoffLink[] };
+  protected abstract buildLinks(toolKey: string, input: Record<string, unknown>): { request: Record<string, unknown>; links: HandoffLink[] };
 
   async testConnection(): Promise<ConnectorConnectionTestResult> {
     return {
@@ -53,7 +54,7 @@ abstract class HandoffConnector implements NexusConnector {
   async executeTool(
     toolKey: string,
     _context: ConnectorExecutionContext,
-    input: Record<string, any>
+    input: Record<string, unknown>
   ): Promise<ConnectorToolResult> {
     const fetchedAt = new Date().toISOString();
     if (!this.listTools().some((t) => t.key === toolKey)) {
@@ -74,11 +75,11 @@ abstract class HandoffConnector implements NexusConnector {
         fetchedAt,
         isLive: false,
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "FAILED",
-        error: { code: "INVALID_INPUT", message: err?.message || "Invalid input.", recoverable: true },
+        error: { code: "INVALID_INPUT", message: errorMessage(err, "Invalid input."), recoverable: true },
         fetchedAt,
         isLive: false,
       };
@@ -113,7 +114,7 @@ export class FoodDeliveryHandoffConnector extends HandoffConnector {
     ];
   }
 
-  protected buildLinks(_toolKey: string, input: Record<string, any>) {
+  protected buildLinks(_toolKey: string, input: Record<string, unknown>) {
     const query = cleanText(input.query, "query");
     const area = optionalText(input.area);
     const country = normaliseCountry(input.country);
@@ -148,7 +149,7 @@ export class RideHandoffConnector extends HandoffConnector {
     ];
   }
 
-  protected buildLinks(_toolKey: string, input: Record<string, any>) {
+  protected buildLinks(_toolKey: string, input: Record<string, unknown>) {
     const destination = cleanText(input.destination, "destination");
     const pickup = optionalText(input.pickup);
     const country = normaliseCountry(input.country);
@@ -237,7 +238,7 @@ const SHOPPING_LIST_TOOLS: ConnectorToolDefinition[] = [
 
 const LIST_NOTE = "Saved on this PC. NEXUS cannot see FairPrice prices or stock, fill a cart or pay; you buy on FairPrice.";
 
-async function runShoppingListTool(toolKey: string, context: ConnectorExecutionContext, input: Record<string, any>): Promise<ConnectorToolResult> {
+async function runShoppingListTool(toolKey: string, context: ConnectorExecutionContext, input: Record<string, unknown>): Promise<ConnectorToolResult> {
   const fetchedAt = new Date().toISOString();
   const ok = (data: Record<string, unknown>): ConnectorToolResult => ({ success: true, status: "SUCCESS", data: { ...data, note: LIST_NOTE }, fetchedAt, isLive: false });
   const fail = (message: string): ConnectorToolResult => ({ success: false, status: "FAILED", error: { code: "INVALID_INPUT", message, recoverable: true }, fetchedAt, isLive: false });
@@ -252,7 +253,13 @@ async function runShoppingListTool(toolKey: string, context: ConnectorExecutionC
       case "groceries.list_add": {
         const raw: unknown[] = Array.isArray(input.items) ? input.items : [input.items];
         const items = raw
-          .map((x: any) => (typeof x === "string" ? { name: x } : { name: x?.name, quantity: x?.quantity }))
+          .flatMap((item): Array<{ name: string; quantity?: string }> => {
+            if (typeof item === "string") return [{ name: item }];
+            if (!item || typeof item !== "object" || !("name" in item)) return [];
+            const name = String(item.name ?? "");
+            const quantity = "quantity" in item && item.quantity != null ? String(item.quantity) : undefined;
+            return [{ name, quantity }];
+          })
           .filter((x) => String(x.name ?? "").trim());
         if (items.length === 0) return fail("Say which items to add, for example eggs and milk.");
         const r = await shoppingList.addItems(ws, context.userId, items);
@@ -286,8 +293,8 @@ async function runShoppingListTool(toolKey: string, context: ConnectorExecutionC
       default:
         return fail(`Tool ${toolKey} is not supported.`);
     }
-  } catch (err: any) {
-    return fail(err?.message || "The shopping list could not be updated.");
+  } catch (err) {
+    return fail(errorMessage(err, "The shopping list could not be updated."));
   }
 }
 
@@ -318,12 +325,12 @@ export class GroceryHandoffConnector extends HandoffConnector {
     ];
   }
 
-  async executeTool(toolKey: string, context: ConnectorExecutionContext, input: Record<string, any>): Promise<ConnectorToolResult> {
+  async executeTool(toolKey: string, context: ConnectorExecutionContext, input: Record<string, unknown>): Promise<ConnectorToolResult> {
     if (!toolKey.startsWith("groceries.list_")) return super.executeTool(toolKey, context, input);
     return runShoppingListTool(toolKey, context, input || {});
   }
 
-  protected buildLinks(_toolKey: string, input: Record<string, any>) {
+  protected buildLinks(_toolKey: string, input: Record<string, unknown>) {
     const raw: unknown[] = Array.isArray(input.items) ? input.items : [];
     const items = raw.map((i) => optionalText(i)).filter((i): i is string => Boolean(i));
     if (items.length === 0) throw new Error("items needs at least one shopping list item.");
@@ -366,10 +373,14 @@ export class TravelHandoffConnector extends HandoffConnector {
     ];
   }
 
-  protected buildLinks(_toolKey: string, input: Record<string, any>) {
+  protected buildLinks(_toolKey: string, input: Record<string, unknown>) {
     const destination = cleanText(input.destination, "destination");
     const kind = input.kind === "activities" ? "activities" : "stays";
-    const links = travelLinks({ destination, kind, checkIn: input.checkIn, checkOut: input.checkOut, adults: input.adults, rooms: input.rooms });
+    const links = travelLinks({ destination, kind, checkIn: typeof input.checkIn === "string" ? input.checkIn : undefined,
+      checkOut: typeof input.checkOut === "string" ? input.checkOut : undefined,
+      adults: typeof input.adults === "number" ? input.adults : undefined,
+      rooms: typeof input.rooms === "number" ? input.rooms : undefined,
+    });
     return {
       request: { destination, kind, checkIn: input.checkIn ?? null, checkOut: input.checkOut ?? null, adults: input.adults ?? null, rooms: input.rooms ?? null, affiliateLinks: links.some((l) => l.affiliate) },
       links,

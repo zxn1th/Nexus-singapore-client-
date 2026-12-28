@@ -1,3 +1,4 @@
+import { z } from "zod";
 import path from "node:path";
 import { prisma } from "../../prisma";
 import { brandFromPath, mayPost } from "./brand-routing";
@@ -7,6 +8,8 @@ import { connectorService } from "../connectors/service";
 import { listQueued, markPosted, isInsideReelsRoot, normaliseAccount } from "./library";
 import { isLibraryFile, pickLibraryVideo } from "./reel-library";
 import { CLOUD_HORIZON_DAYS, CLOUD_HORIZON_MS, syncAllToCloud } from "./cloud";
+import { errorMessage } from "@/lib/error-message";
+import { errorString } from "@/lib/error-details";
 
 /**
  * Daily reel schedule. Each enabled PostingSlot gets one ScheduledPost per day
@@ -63,14 +66,14 @@ async function writeCaption(workspaceId: string, account: string, fileName: stri
           role: "user",
           content: `Account: @${account}${trial ? " (trial reel for new viewers)" : ""}\nVideo title: ${topic}\nWrite the caption.`,
         },
-      ] as any,
-      { maxTokens: 400, temperature: 0.7, timeoutMs: 60000 } as any,
+      ],
+      { model: runtime.model, maxTokens: 400, temperature: 0.7, timeoutMs: 60000 },
       runtime.config
     );
     const text = String(res.text || "").trim().replace(/^["']|["']$/g, "");
     return text ? text.slice(0, MAX_CAPTION) : null;
-  } catch (err: any) {
-    console.warn(`[NEXUS Reels] Caption not written for ${fileName}: ${err?.message || err}`);
+  } catch (err) {
+    console.warn(`[NEXUS Reels] Caption not written for ${fileName}: ${errorMessage(err, "") || err}`);
     return null;
   }
 }
@@ -164,9 +167,9 @@ async function planDayNow(workspaceId: string, date: string, now: Date): Promise
         },
       });
       created += 1;
-    } catch (err: any) {
+    } catch (err) {
       // Planned at the same moment elsewhere; the other one won.
-      if (err?.code !== "P2002") throw err;
+      if (errorString(err, "code") !== "P2002") throw err;
     }
   }
   return created;
@@ -192,6 +195,9 @@ export async function fillCaptions(workspaceId: string, dates: string[]): Promis
   return written;
 }
 
+const reelAccounts = z.object({ accounts: z.array(z.object({ username: z.string().optional() })).optional() });
+const reelPublishResult = z.object({ permalink: z.string().nullish() });
+
 async function instagramConnectionFor(workspaceId: string, account: string) {
   const connections = await prisma.connectorConnection.findMany({
     where: { workspaceId, status: "CONNECTED", connectorDefinition: { key: "instagram" } },
@@ -206,8 +212,8 @@ async function instagramConnectionFor(workspaceId: string, account: string) {
   // covers several accounts but lost access to one of them is not picked for the others.
   const knowsAccount = (c: (typeof connections)[number]) => {
     try {
-      const meta = c.metadata ? JSON.parse(c.metadata) : null;
-      return Array.isArray(meta?.accounts) && meta.accounts.some((a: any) => normaliseAccount(String(a?.username || "")) === wanted);
+      const meta = reelAccounts.safeParse(c.metadata ? JSON.parse(c.metadata) : null).data;
+      return Boolean(meta?.accounts?.some((account) => normaliseAccount(account.username ?? "") === wanted));
     } catch {
       return false;
     }
@@ -399,7 +405,8 @@ export async function publishDue(now = new Date()): Promise<number> {
       input,
       approvedActionId: action.id,
     });
-    const data = result.data as any;
+    const data = result.data;
+    const permalink = reelPublishResult.safeParse(data).data?.permalink ?? null;
     if (result.success) {
       // Queue-folder videos move to posted/; library videos stay for the other accounts.
       if (!isLibraryFile(input.videoFilePath)) await markPosted(input.videoFilePath).catch(() => undefined);
@@ -418,7 +425,7 @@ export async function publishDue(now = new Date()): Promise<number> {
       where: { id: post.id },
       data: {
         status: result.success ? "PUBLISHED" : "FAILED",
-        permalink: result.success ? data?.permalink || null : null,
+        permalink: result.success ? permalink : null,
         errorMessage: result.success ? null : result.error?.message || "Instagram did not confirm the post.",
       },
     });
@@ -443,8 +450,8 @@ export async function tick(now = new Date()): Promise<void> {
     await autoApproveDue(now);
     await syncAllToCloud(now);
     await publishDue(now);
-  } catch (err: any) {
-    console.error("[NEXUS Reels] Scheduler tick failed:", err?.message || err);
+  } catch (err) {
+    console.error("[NEXUS Reels] Scheduler tick failed:", errorMessage(err, "") || err);
   } finally {
     running = false;
   }

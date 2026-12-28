@@ -10,7 +10,7 @@ import { ensurePersonalWorkspace } from "../lib/workspaces/workspace.service";
 
 async function runConnectorsSuite() {
   console.log("\n============================================================");
-  console.log("NEXUS — 16 REAL SEPARATED CONNECTORS & SETUP DOCS VERIFICATION");
+  console.log("NEXUS — 18 CONNECTORS & SETUP DOCS VERIFICATION");
   console.log("============================================================\n");
 
   // 1. Check registry discoverability
@@ -52,7 +52,7 @@ async function runConnectorsSuite() {
     console.log(`   ✓ Active & Working: ${conn.name} (${key}) — ${tools.length} real tools`);
   }
 
-  // 2. Check Documentation Guides for all 16 connectors
+  // 2. Check Documentation Guides for all 18 connectors
   console.log("\n2. Inspecting Setup Documentation Guides (CONNECTOR_DOCS)...");
   for (const key of allExpectedKeys) {
     const doc = CONNECTOR_DOCS[key];
@@ -298,11 +298,27 @@ async function runConnectorsSuite() {
       `${offRoleAgent} must not receive any signed-in connector tools`
     );
   }
+  const mcpTools = connectorRegistry.get("mcp_server").listTools();
+  assert.deepEqual(mcpTools.map((tool) => tool.key).sort(), ["mcp.call_tool", "mcp.list_tools"]);
+  assert(mcpTools.every((tool) => tool.requiresAgentGrant), "MCP tools require explicit grants");
+  const mcpKeys = new Set(mcpTools.map((tool) => tool.key));
   assert.deepEqual(
     filterConnectorToolKeysForRole("general", signedInToolKeys),
-    signedInToolKeys,
-    "The general agent keeps every signed-in connector tool"
+    signedInToolKeys.filter((tool) => !mcpKeys.has(tool)),
+    "Even the general agent has no implicit access to a remote MCP server"
   );
+  assert.deepEqual(
+    filterConnectorToolKeysForRole("general", signedInToolKeys, mcpKeys),
+    signedInToolKeys,
+    "The general agent keeps every signed-in connector tool with explicit MCP grants"
+  );
+  assert.deepEqual(
+    filterConnectorToolKeysForRole("code", [...mcpKeys], new Set(["mcp.list_tools"])),
+    ["mcp.list_tools"],
+    "Granting access to the MCP list does not permit remote execution"
+  );
+  assert.deepEqual(filterConnectorToolKeysForRole("nexus_help", [...mcpKeys], mcpKeys), [],
+    "A narrow role cannot exceed its fixed list through a grant");
   const toolsFor = (agentKey) =>
     new Set(filterConnectorToolKeysForRole(agentKey, signedInToolKeys).map((k) => k.split(".")[0]));
   assert.deepEqual([...toolsFor("code")].sort(), ["github"], "Code agent gets GitHub only");

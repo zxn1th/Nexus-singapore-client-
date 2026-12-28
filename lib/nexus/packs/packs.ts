@@ -1,4 +1,5 @@
 import { prisma } from "../../prisma";
+import { getAvailableAgentSummaries } from "../../workspaces/agent.service";
 import { requireWorkspaceRole } from "../../workspaces/authorization";
 import { INTERIOR_DESIGN_PACK } from "./interior-design";
 import { RENOVATION_CONTRACTOR_PACK } from "./renovation-contractor";
@@ -57,11 +58,8 @@ export async function enabledPackKeys(workspaceId: string): Promise<string[]> {
 }
 
 async function runningAgentKeys(workspaceId: string): Promise<Set<string>> {
-  const rows = await prisma.agentDeployment.findMany({
-    where: { workspaceId, status: "DEPLOYED" },
-    select: { agentDefinition: { select: { key: true } } },
-  });
-  return new Set(rows.map((r) => r.agentDefinition.key));
+  const agents = await getAvailableAgentSummaries(workspaceId);
+  return new Set(agents.map(agent => agent.key));
 }
 
 function packView(def: TradePackDefinition, enabled: boolean, running: Set<string>): PackView {

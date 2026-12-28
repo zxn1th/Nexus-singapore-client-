@@ -2,6 +2,7 @@ import { apiUser, assertOrigin, failure, json } from "@/lib/auth/http";
 import { requireWorkspaceRole } from "@/lib/workspaces/authorization";
 import { connectedInstagramAccounts } from "@/lib/nexus/reels/accounts";
 import { normaliseAccount, saveUploadedReel } from "@/lib/nexus/reels/library";
+import { errorMessage } from "@/lib/error-message";
 
 export const runtime = "nodejs";
 
@@ -39,8 +40,8 @@ export async function POST(request: Request, props: { params: Promise<{ workspac
       caption,
     });
     return json({ reel });
-  } catch (error: any) {
-    if (error?.message && USER_FACING.test(error.message)) return json({ error: error.message }, 400);
+  } catch (error) {
+    if (errorMessage(error, "") && USER_FACING.test(errorMessage(error, ""))) return json({ error: errorMessage(error, "") }, 400);
     return failure(error);
   }
 }

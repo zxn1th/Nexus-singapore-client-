@@ -59,7 +59,6 @@ export function WorkforcePreview() {
   const example = examples[selected];
   return (
     <section
-      id="workforce"
       className={s.preview}
       aria-label="Explore AI assistants"
     >

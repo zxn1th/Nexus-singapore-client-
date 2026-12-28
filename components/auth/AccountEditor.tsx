@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
@@ -94,9 +94,11 @@ function profileFields(user: NexusUser) {
 export default function AccountEditor({
   mode,
   localOnly = false,
+  settingsExtra,
 }: {
   mode: "profile" | "settings";
   localOnly?: boolean;
+  settingsExtra?: ReactNode;
 }) {
   const { user, updateUser, request, logout } = useAuth();
   const router = useRouter();
@@ -419,6 +421,7 @@ export default function AccountEditor({
             </div>
           </form>
           {!account && <UsageConsentSetting />}
+          {!account && settingsExtra}
           {!account && user.isAdmin && (
             <GoogleSettings onDirty={setGoogleDirty} />
           )}

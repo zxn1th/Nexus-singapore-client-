@@ -8,7 +8,7 @@ export default function CommandDock() {
   const [text, setText] = useState("");
   const [focused, setFocused] = useState(false);
   const [submitted, setSubmitted] = useState("");
-  const [showResult, setShowResult] = useState(false);
+  const [dismissedResult, setDismissedResult] = useState("");
   const input = useRef<HTMLInputElement>(null);
 
   const execution = useNexus((s) => s.execution);
@@ -37,21 +37,18 @@ export default function CommandDock() {
     return () => window.removeEventListener("keydown", handler);
   }, []);
 
-  // "Try it" links elsewhere in NEXUS open this page with ?ask=<question>. The question is typed
-  // into the box for the user to read and send; it is never sent automatically.
+  // Read a suggested question after mount and focus the input for review.
   useEffect(() => {
-    try {
+    const frame = requestAnimationFrame(() => {
       const url = new URL(window.location.href);
       const ask = (url.searchParams.get("ask") || "").trim().slice(0, 300);
       if (!ask) return;
       setText(ask);
-      setFocused(true);
       input.current?.focus();
       url.searchParams.delete("ask");
-      window.history.replaceState(null, "", url.pathname + url.search + url.hash);
-    } catch {
-      // A malformed URL just means no pre-filled question.
-    }
+      window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+    });
+    return () => cancelAnimationFrame(frame);
   }, []);
 
   useEffect(() => {
@@ -60,12 +57,15 @@ export default function CommandDock() {
     return () => clearTimeout(timer);
   }, [submitted]);
 
+  const resultKey = execution && (execution.phase === "complete" || execution.phase === "rejected")
+    ? `${execution.id}:${execution.phase}`
+    : "";
+  const showResult = Boolean(resultKey && resultKey !== dismissedResult);
   useEffect(() => {
-    if (!execution || !["complete", "rejected"].includes(execution.phase)) return;
-    setShowResult(true);
-    const timer = setTimeout(() => setShowResult(false), 9000);
+    if (!resultKey) return;
+    const timer = setTimeout(() => setDismissedResult(resultKey), 9000);
     return () => clearTimeout(timer);
-  }, [execution?.phase]);
+  }, [resultKey]);
 
   const BUSINESS_WORKFLOWS = [
     { label: "Research my competitors", command: "Research our key competitors, analyze their positioning, and identify our top differentiation opportunities." },
@@ -74,7 +74,11 @@ export default function CommandDock() {
     { label: "Manage my business tasks", command: "Analyze active workspace deliverables, prioritize operational action items, and create a structured roadmap." },
   ];
 
-  const suggestions = BUSINESS_WORKFLOWS;
+  const suggestions = isPersonal ? [
+    { label: "Plan my week", command: "Help me plan my week. Start by asking about my commitments." },
+    { label: "Find a document", command: "Help me find a document in my workspace files." },
+    { label: "Organize my shopping", command: "Group my shopping list by category." },
+  ] : BUSINESS_WORKFLOWS;
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -152,7 +156,7 @@ export default function CommandDock() {
               onChange={(e) => setText(e.target.value)}
               onFocus={() => setFocused(true)}
               onBlur={() => setFocused(false)}
-              placeholder="Ask NEXUS anything… (e.g. summarise a file or plan a workflow)"
+              placeholder="Ask NEXUS…"
               maxLength={600}
               autoComplete="off"
               disabled={busy}
@@ -166,7 +170,7 @@ export default function CommandDock() {
       <div className="command-caption">
         <span>{contextLabel}</span>
         <span>
-          Singapore Standard · Asia/Singapore
+          {workspace?.timezone}
           {!busy && (
             <>
               {" "}· <kbd>/</kbd>

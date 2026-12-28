@@ -2,7 +2,7 @@
 /**
  * Prepares .next/standalone for packaging:
  *   1. copies public/, .next/static and prisma/migrations + schema.prisma into the standalone tree
- *   2. deletes anything that must not ship: .env*, prisma/*.db*, AI settings JSON, data/, public/artifacts/
+ *   2. removes settings, user data and generated caches from the output bundle
  *   3. scans every text file for the values of the local .env and for well-known secret patterns
  *   4. writes nexus-desktop-build.json (build id, app version, commit, time)
  *   5. writes nexus-bundle-manifest.json last: the path and size of every file that ships
@@ -131,6 +131,7 @@ if (fs.existsSync(prismaDir)) {
 }
 if (removeIfExists(path.join(standalone, "data"))) removed.push("data/");
 if (removeIfExists(path.join(standalone, "public", "artifacts"))) removed.push("public/artifacts/");
+if (removeIfExists(path.join(standalone, ".next", "cache"))) removed.push(".next/cache/");
 fs.mkdirSync(path.join(standalone, "data", "second-brain"), { recursive: true });
 fs.mkdirSync(path.join(standalone, "data", "artifacts"), { recursive: true });
 removeIfExists(path.join(standalone, "nexus-desktop-build.json"));

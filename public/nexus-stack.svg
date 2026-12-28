@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 340" fill="none">
+  <defs>
+    <linearGradient id="edge">
+      <stop stop-color="#80fff0"/><stop offset=".06" stop-color="#3d92a0"/>
+      <stop offset=".43" stop-color="#206078"/><stop offset=".501" stop-color="#71e7d6"/>
+      <stop offset=".56" stop-color="#358595"/><stop offset=".89" stop-color="#16465e"/><stop offset="1" stop-color="#76e2ef"/>
+    </linearGradient>
+    <linearGradient id="face" x2=".8" y2="1">
+      <stop stop-color="#32949a"/><stop offset=".48" stop-color="#14475f"/><stop offset="1" stop-color="#103047"/>
+    </linearGradient>
+    <linearGradient id="lid" x1=".1" y1=".1" x2=".87" y2=".9">
+      <stop stop-color="#defff8"/><stop offset=".36" stop-color="#79eed6"/><stop offset=".85" stop-color="#3fc8b9"/><stop offset="1" stop-color="#00a99e"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="1" y2=".45">
+      <stop stop-color="#e1fffa"/><stop offset=".5" stop-color="#42a5b1"/><stop offset="1" stop-color="#99fff0"/>
+    </linearGradient>
+    <radialGradient id="pearl" cx=".3" cy=".22" r=".8">
+      <stop stop-color="white"/><stop offset=".3" stop-color="#9ef8de"/><stop offset=".78" stop-color="#369793"/><stop offset="1" stop-color="#165067"/>
+    </radialGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#29cab7" stop-opacity=".37"/><stop offset="1" stop-color="#008997" stop-opacity="0"/>
+    </radialGradient>
+    <path id="tile" d="M-127 -13L-24 -66Q0 -78 24 -66L127 -13Q152 0 127 13L24 66Q0 78 -24 66L-127 13Q-152 0 -127 -13Z"/>
+    <path id="side" fill="url(#edge)" d="M-139.5 0v14Q-139 21 -127 27l103 53Q0 92 24 80l103 -53Q139 21 139.5 14V0Z"/>
+    <g id="plate">
+      <use href="#side"/><use href="#tile" fill="url(#face)" stroke="url(#rim)" stroke-width="1.5"/>
+      <use href="#tile" transform="scale(.88)" stroke="#82ebde" opacity=".42"/>
+      <path stroke="#a2ffee" stroke-linecap="round" stroke-width="3" d="M-102 34l12 6m6 3 5 2.5m6 3 2 1"/>
+    </g>
+  </defs>
+  <ellipse cx="280" cy="207" rx="280" ry="129" fill="url(#halo)"/>
+  <g stroke="#7cead9" stroke-opacity=".25">
+    <ellipse cx="280" cy="192" rx="245" ry="100" transform="rotate(-11 280 192)"/>
+    <ellipse cx="280" cy="192" rx="229" ry="92" transform="rotate(17 280 192)" stroke-dasharray="3 6"/>
+    <ellipse cx="280" cy="192" rx="188" ry="126"/>
+  </g>
+  <g transform="translate(280 217)">
+    <use href="#plate"/>
+    <use href="#plate" y="-41"/>
+    <use href="#plate" y="-82"/>
+    <g transform="translate(0 -123)">
+      <use href="#side"/>
+      <use href="#tile" fill="url(#lid)" stroke="#d8fffa" stroke-width="2"/>
+      <use href="#tile" transform="scale(.915)" stroke="#e4fff9" stroke-opacity=".6"/>
+      <g transform="matrix(1 .51 -1 .51 0 0)" stroke="#0f4451" stroke-width="5" stroke-linejoin="round">
+        <path d="M-34 26V-26L34 26V-26M-34 -26L0 0 34 -26M-34 26L0 0 34 26"/>
+        <circle r="7" fill="#0f4451"/>
+      </g>
+    </g>
+  </g>
+  <g fill="url(#pearl)">
+    <circle cx="62" cy="270" r="10"/><circle cx="410" cy="101" r="6"/>
+    <circle cx="502" cy="108" r="13"/><circle cx="385" cy="296" r="6"/><circle cx="105" cy="113" r="7"/>
+  </g>
+</svg>

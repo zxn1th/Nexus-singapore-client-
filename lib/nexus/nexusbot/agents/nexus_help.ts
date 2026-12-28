@@ -43,6 +43,7 @@ RULES
 NEXUS HELP GUIDE
 ${NEXUS_HELP_GUIDE}`,
       allowedToolKeys: ["get_current_datetime"],
+      blockOnVerificationFailure: true,
       verificationCriteria: [
         (text) =>
           !/\bi('ve| have)\s+(already\s+)?(connected|turned on|switched on|changed|approved|bought|installed|set up)\b/i.test(text) ||

@@ -305,17 +305,26 @@ export async function runDailyIfDue(workspaceId: string, deps: DailyDeps, now = 
   try {
     const found = await deps.find(user, workspaceId);
     if (found.outcome !== "FOUND") return finish(found.outcome === "NO_AI" ? "No AI connected, so no products were found." : "Your AI did not give a usable answer today.");
-    const rows = await prisma.finderProduct.findMany({ where: { id: { in: found.productIds }, status: "READY" }, orderBy: { score: "desc" }, take: settings.picksPerRun, select: { id: true, name: true } });
+    const rows = await prisma.finderProduct.findMany({ where: { workspaceId, id: { in: found.productIds }, status: "READY" }, orderBy: { score: "desc" }, take: settings.picksPerRun, select: { id: true, name: true } });
     picks = rows.map((r) => r.id);
     parts.push(`found ${found.productIds.length}, picked ${rows.map((r) => r.name).join(", ") || "none"}`);
   } catch (err) {
     return finish(`Find products failed: ${err instanceof Error ? err.message.slice(0, 120) : "unknown"}`);
   }
+  let handoffs = 0;
+  let briefs = 0;
   for (const id of picks) {
-    await sendToSystems(user, workspaceId, id).catch(() => undefined);
-    await writeReelBrief(user, workspaceId, id, { dir: deps.briefDir || briefsDir(), now }).catch(() => undefined);
+    // Count each destination independently so one failure cannot mask a successful delivery.
+    const [system, brief] = await Promise.allSettled([
+      sendToSystems(user, workspaceId, id),
+      writeReelBrief(user, workspaceId, id, { dir: deps.briefDir || briefsDir(), now }),
+    ]);
+    if (system.status === "fulfilled") handoffs++;
+    if (brief.status === "fulfilled") briefs++;
   }
-  if (picks.length) parts.push("sent to Business Systems and Ravi's briefs");
+  if (picks.length) {
+    parts.push(`${handoffs}/${picks.length} sent to Business Systems`, `${briefs}/${picks.length} briefs written`);
+  }
   try {
     // File name only: this summary goes to the brief and Telegram, so no folder path (it names the PC user).
     if (picks.length) parts.push(`Shopee file: ${path.basename((await deps.exportFile(user, workspaceId, picks)).file)} (in the shopee-exports folder)`);
@@ -325,8 +334,9 @@ export async function runDailyIfDue(workspaceId: string, deps: DailyDeps, now = 
   // Enquiries go out only where the Owner has given a supplier's email (NEXUS does not guess emails).
   let sent = 0;
   let needEmail = 0;
+  let unsent = 0;
   for (const id of picks) {
-    const draft = await prisma.finderSupplierMessage.findFirst({ where: { productId: id, kind: "ENQUIRY", status: "DRAFT", toEmail: { not: null } }, orderBy: { createdAt: "desc" } });
+    const draft = await prisma.finderSupplierMessage.findFirst({ where: { workspaceId, productId: id, kind: "ENQUIRY", status: "DRAFT", toEmail: { not: null } }, orderBy: { createdAt: "desc" } });
     if (!draft?.toEmail) {
       needEmail += 1;
       continue;
@@ -335,10 +345,11 @@ export async function runDailyIfDue(workspaceId: string, deps: DailyDeps, now = 
       await sendEnquiryAutomatically(user, workspaceId, id, { to: draft.toEmail, subject: draft.subject, body: draft.body }, { ...deps.autoSend, now });
       sent += 1;
     } catch {
-      // Logged inside; the brief reports it.
+      unsent++;
     }
   }
   if (sent) parts.push(`${sent} enquir${sent === 1 ? "y" : "ies"} sent`);
+  if (unsent) parts.push(`${unsent} supplier ${unsent === 1 ? "enquiry" : "enquiries"} could not be confirmed. Check the send log before retrying`);
   if (needEmail) parts.push(`${needEmail} pick${needEmail === 1 ? " needs" : "s need"} a supplier email before NEXUS can send an enquiry`);
   return finish(`${parts.join("; ")}.`);
 }

@@ -8,7 +8,7 @@
  *   node desktop/scripts/smoke.mjs [path-to-executable]
  */
 import fs from "node:fs";
-import os from "node:os";
+import profiles from "../lib/smoke-profile.js";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
@@ -47,13 +47,15 @@ function launch(exe, userData, env, label) {
       stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";
-    child.stdout.on("data", (d) => (output += d));
-    child.stderr.on("data", (d) => (output += d));
+    const append = (chunk) => { output = (output + chunk).slice(-16000); };
+    child.stdout.on("data", append);
+    child.stderr.on("data", append);
+    child.once("error", (error) => append(error.message));
     const timer = setTimeout(() => {
       console.error("[smoke] timeout, killing app");
-      child.kill();
+      child.kill("SIGKILL");
     }, 8 * 60 * 1000);
-    child.on("exit", (code) => {
+    child.once("close", (code) => {
       clearTimeout(timer);
       resolve({ code, ms: Date.now() - started, output });
     });
@@ -84,7 +86,7 @@ if (!exe || !fs.existsSync(exe)) {
   process.exit(2);
 }
 
-const userData = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-desktop-smoke-"));
+const userData = profiles.createSmokeProfile();
 const credentials = { NEXUS_SMOKE_USERNAME: "smoke_admin", NEXUS_SMOKE_PASSWORD: crypto.randomBytes(16).toString("base64url") };
 console.log(`[smoke] userData: ${userData}`);
 
@@ -97,7 +99,9 @@ const second = await launch(exe, userData, credentials, "launch 2 (relaunch)");
 const secondResult = readResult(userData);
 const secondOk = printResult("launch 2", second, secondResult);
 
-const outDir = path.join(root, "dist", PLATFORM_DIR, "smoke");
+const outDir = process.env.NEXUS_SMOKE_OUTPUT_DIR
+  ? path.resolve(process.env.NEXUS_SMOKE_OUTPUT_DIR)
+  : path.join(root, "dist", PLATFORM_DIR, "smoke");
 fs.mkdirSync(outDir, { recursive: true });
 for (const name of ["smoke-result-1.json", "smoke-result.json"]) {
   if (fs.existsSync(path.join(userData, name))) fs.copyFileSync(path.join(userData, name), path.join(outDir, name === "smoke-result.json" ? "smoke-result-2.json" : name));
@@ -110,7 +114,11 @@ for (const name of ["main.log", "server.log"]) {
 }
 console.log(`\n[smoke] results and screenshots copied to ${outDir}`);
 
-if (!(firstOk && secondOk)) {
+const persisted = firstResult?.accountCreatedThisRun === true &&
+  secondResult?.accountCreatedThisRun === false &&
+  firstResult.build?.buildId === secondResult.build?.buildId;
+if (!persisted) console.error("[smoke] The same owner and application build must survive relaunch.");
+if (!(firstOk && secondOk && persisted)) {
   const serverLog = path.join(userData, "logs", "server.log");
   if (fs.existsSync(serverLog)) console.log(`\n[smoke] server.log tail:\n${fs.readFileSync(serverLog, "utf8").slice(-6000)}`);
   console.log(`\n[smoke] main.log tail:\n${fs.existsSync(path.join(userData, "logs", "main.log")) ? fs.readFileSync(path.join(userData, "logs", "main.log"), "utf8").slice(-4000) : "(none)"}`);

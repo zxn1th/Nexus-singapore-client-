@@ -1,7 +1,20 @@
 import { apiUser, assertOrigin, failure, json, readJson } from "@/lib/auth/http";
 import { requireWorkspaceAccess } from "@/lib/workspaces/authorization";
 import { memoryService } from "@/lib/ai/memory/memory.service";
-import type { MemoryScope, MemoryType, MemoryImportance } from "@prisma/client";
+import { MemoryScope, MemoryType, MemoryImportance } from "@prisma/client";
+import { z } from "zod";
+import { containsSecretCredential } from "@/lib/ai/crypto";
+
+const memoryText = z.string().trim().min(1).refine((value) => !containsSecretCredential(value), {
+  message: "Remove credentials and API keys before saving a memory.",
+});
+const memoryInput = z.object({
+  content: memoryText,
+  summary: memoryText.optional(),
+  scope: z.enum(["USER", "WORKSPACE"]).default("WORKSPACE"),
+  type: z.enum(MemoryType).default("BUSINESS_CONTEXT"),
+  importance: z.enum(MemoryImportance).default("NORMAL"),
+});
 
 export const runtime = "nodejs";
 
@@ -16,8 +29,8 @@ export async function GET(
 
     const { searchParams } = new URL(request.url);
     const query = searchParams.get("q") || undefined;
-    const scope = searchParams.get("scope") as MemoryScope | undefined;
-    const limit = parseInt(searchParams.get("limit") || "20", 10);
+    const scope = z.enum(MemoryScope).optional().parse(searchParams.get("scope") ?? undefined);
+    const limit = z.coerce.number().int().positive().max(50).parse(searchParams.get("limit") ?? 20);
 
     const results = await memoryService.searchMemory({
       userId: user.id,
@@ -57,22 +70,11 @@ export async function POST(
     const { workspaceId } = await props.params;
     await requireWorkspaceAccess(user.id, workspaceId);
 
-    const body = await readJson<{
-      content: string;
-      summary?: string;
-      scope?: MemoryScope;
-      type?: MemoryType;
-      importance?: MemoryImportance;
-    }>(request);
-
+    const body = memoryInput.parse(await readJson(request));
     const memory = await memoryService.writeMemory({
       userId: user.id,
-      workspaceId,
-      scope: body.scope || "WORKSPACE",
-      type: body.type || "BUSINESS_CONTEXT",
-      content: body.content,
-      summary: body.summary,
-      importance: body.importance || "NORMAL",
+      workspaceId: body.scope === "WORKSPACE" ? workspaceId : undefined,
+      ...body,
       sourceType: "USER_EXPLICIT",
     });
 
@@ -94,9 +96,10 @@ export async function DELETE(
 
     const { searchParams } = new URL(request.url);
     const id = searchParams.get("id");
-    if (!id) throw new Error("Memory record ID is required.");
-
-    await memoryService.deleteMemory(id, user.id, workspaceId);
+    if (!id) return json({ error: "Memory record ID is required." }, 400);
+    if (!(await memoryService.deleteMemory(id, user.id, workspaceId))) {
+      return json({ error: "Memory not found." }, 404);
+    }
     return json({ success: true, deletedId: id });
   } catch (error) {
     return failure(error);

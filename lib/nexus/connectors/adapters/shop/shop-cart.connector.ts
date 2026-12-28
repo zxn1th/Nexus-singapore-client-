@@ -7,6 +7,7 @@ import {
   ConnectorConnectionTestResult,
 } from "../../core/types";
 import { connectorFetch } from "../../core/http-client";
+import { errorMessage } from "@/lib/error-message";
 
 /**
  * Online shop cart links. For shops built on Shopify or WooCommerce, NEXUS reads the shop's
@@ -73,14 +74,31 @@ async function getJson(url: string): Promise<unknown> {
   return res.json().catch(() => null);
 }
 
+interface ShopifyProduct {
+  id?: string | number;
+  title?: string;
+  handle?: string;
+  product_type?: string;
+  vendor?: string;
+  tags?: string[];
+  variants?: { id?: string | number; title?: string; price?: string | number; available?: boolean }[];
+}
+interface WooProduct {
+  id?: string | number;
+  name?: string;
+  prices?: { currency_minor_unit?: number; price?: string | number; currency_code?: string };
+  is_in_stock?: boolean;
+  permalink?: string;
+}
+
 /** Shopify or WooCommerce, by asking the shop's public product endpoints; remembered for ten minutes. */
 export async function detectPlatform(origin: string): Promise<ShopPlatform | null> {
   const hit = detected.get(origin);
   if (hit && Date.now() - hit.at < DETECT_CACHE_MS) return hit.platform;
-  const shopify = (await getJson(`${origin}/products.json?limit=1`)) as any;
-  let platform: ShopPlatform | null = shopify && Array.isArray(shopify.products) ? "shopify" : null;
+  const shopify = await getJson(`${origin}/products.json?limit=1`);
+  let platform: ShopPlatform | null = shopify && typeof shopify === "object" && "products" in shopify && Array.isArray(shopify.products) ? "shopify" : null;
   if (!platform) {
-    const woo = (await getJson(`${origin}/wp-json/wc/store/v1/products?per_page=1`)) as any;
+    const woo = await getJson(`${origin}/wp-json/wc/store/v1/products?per_page=1`);
     if (Array.isArray(woo)) platform = "woocommerce";
   }
   if (platform) detected.set(origin, { platform, at: Date.now() });
@@ -96,7 +114,7 @@ function matches(haystack: string, query: string): boolean {
 }
 
 async function shopifyProducts(origin: string, query: string): Promise<ShopProduct[]> {
-  const body = (await getJson(`${origin}/products.json?limit=250`)) as any;
+  const body = (await getJson(`${origin}/products.json?limit=250`)) as { products?: ShopifyProduct[] } | null;
   const out: ShopProduct[] = [];
   for (const p of (body && body.products) || []) {
     const text = [p.title, p.handle, p.product_type, p.vendor, ...(Array.isArray(p.tags) ? p.tags : [])].filter(Boolean).join(" ");
@@ -118,7 +136,7 @@ async function shopifyProducts(origin: string, query: string): Promise<ShopProdu
 }
 
 async function wooProducts(origin: string, query: string): Promise<ShopProduct[]> {
-  const body = (await getJson(`${origin}/wp-json/wc/store/v1/products?search=${encodeURIComponent(query)}&per_page=${MAX_RESULTS * 2}`)) as any;
+  const body = (await getJson(`${origin}/wp-json/wc/store/v1/products?search=${encodeURIComponent(query)}&per_page=${MAX_RESULTS * 2}`)) as WooProduct[] | null;
   const out: ShopProduct[] = [];
   for (const p of Array.isArray(body) ? body : []) {
     const minor = Number(p.prices?.currency_minor_unit ?? 2);
@@ -205,20 +223,20 @@ export class ShopCartConnector implements NexusConnector {
     ];
   }
 
-  async executeTool(toolKey: string, _context: ConnectorExecutionContext, input: Record<string, any>): Promise<ConnectorToolResult> {
+  async executeTool(toolKey: string, _context: ConnectorExecutionContext, input: Record<string, unknown>): Promise<ConnectorToolResult> {
     const fetchedAt = new Date().toISOString();
     const fail = (code: string, message: string, recoverable = true): ConnectorToolResult => ({ success: false, status: "FAILED", error: { code, message, recoverable }, fetchedAt, isLive: false });
     let origin: string;
     try {
       origin = shopOrigin(input?.store);
-    } catch (err: any) {
-      return fail("INVALID_INPUT", err?.message || "Invalid shop address.");
+    } catch (err) {
+      return fail("INVALID_INPUT", errorMessage(err, "Invalid shop address."));
     }
     let platform: ShopPlatform | null;
     try {
       platform = await detectPlatform(origin);
-    } catch (err: any) {
-      return fail("SHOP_UNREACHABLE", `The shop could not be reached (${err?.message || "network error"}).`);
+    } catch (err) {
+      return fail("SHOP_UNREACHABLE", `The shop could not be reached (${errorMessage(err, "network error")}).`);
     }
     if (!platform) {
       return fail(
@@ -232,8 +250,8 @@ export class ShopCartConnector implements NexusConnector {
       let products: ShopProduct[];
       try {
         products = platform === "shopify" ? await shopifyProducts(origin, query) : await wooProducts(origin, query);
-      } catch (err: any) {
-        return fail("SHOP_UNREACHABLE", `The shop's catalogue could not be read (${err?.message || "network error"}).`);
+      } catch (err) {
+        return fail("SHOP_UNREACHABLE", `The shop's catalogue could not be read (${errorMessage(err, "network error")}).`);
       }
       return {
         success: true,
@@ -246,7 +264,13 @@ export class ShopCartConnector implements NexusConnector {
     if (toolKey === "shop.cart_link") {
       const raw: unknown[] = Array.isArray(input?.items) ? input.items : [];
       const items: CartItem[] = raw
-        .map((i: any) => ({ id: String(i?.id || "").trim().slice(0, 40), quantity: Math.min(MAX_QUANTITY, Math.max(1, Math.round(Number(i?.quantity) || 1))) }))
+        .flatMap(item => {
+          if (!item || typeof item !== "object" || !("id" in item)) return [];
+          const id = String(item.id || "").trim().slice(0, 40);
+          const requested = "quantity" in item ? Number(item.quantity) : 1;
+          const quantity = Math.min(MAX_QUANTITY, Math.max(1, Math.round(requested || 1)));
+          return [{ id, quantity }];
+        })
         .filter((i) => /^[A-Za-z0-9_-]+$/.test(i.id))
         .slice(0, MAX_ITEMS);
       if (items.length === 0) return fail("INVALID_INPUT", "items needs at least one product id from shop.find_products.");

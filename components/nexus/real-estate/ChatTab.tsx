@@ -1,5 +1,7 @@
 "use client";
 
+import { startPageRequest } from "../start-page-request";
+
 import { useCallback, useEffect, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import type { LeadDetail, LeadView, MessageView } from "@/lib/nexus/real-estate/service";
@@ -99,32 +101,45 @@ export default function ChatTab({ workspaceId, leadId, onPickLead, onBookVisit, 
   const [whatsapp, setWhatsapp] = useState<{ url: string | null; text: string } | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
-  const loadLeads = useCallback(async () => {
+  const loadLeads = useCallback(async (signal?: AbortSignal) => {
     try {
-      setLeads((await reaGet<{ leads: LeadView[] }>(workspaceId, "leads")).leads);
+      const { leads } = await reaGet<{ leads: LeadView[] }>(workspaceId, "leads", {}, signal);
+      if (signal?.aborted) return;
+      setLeads(leads);
     } catch (err) {
+      if (signal?.aborted) return;
       setError(errorText(err));
     }
   }, [workspaceId]);
-  const loadDetail = useCallback(async () => {
+  const loadDetail = useCallback(async (signal?: AbortSignal) => {
     if (!leadId) return setDetail(null);
     try {
-      setDetail(await reaGet<LeadDetail>(workspaceId, "lead", { id: leadId }));
+      const detail = await reaGet<LeadDetail>(workspaceId, "lead", { id: leadId }, signal);
+      if (signal?.aborted) return;
+      setDetail(detail);
       setError(null);
     } catch (err) {
+      if (signal?.aborted) return;
       setDetail(null);
       setError(errorText(err));
     }
   }, [workspaceId, leadId]);
   useEffect(() => {
-    void loadLeads();
+    return startPageRequest(signal => void loadLeads(signal));
   }, [loadLeads]);
-  useEffect(() => {
+  const [previousLead, setPreviousLead] = useState(leadId);
+  if (previousLead !== leadId) {
+    setPreviousLead(leadId);
+    setDetail(null);
     setWhatsapp(null);
     setNote(null);
     setConsentTick(false);
-    void loadDetail();
-  }, [loadDetail]);
+  }
+
+  useEffect(() => {
+    if (!leadId) return;
+    return startPageRequest(signal => void loadDetail(signal));
+  }, [leadId, loadDetail]);
 
   const run = async <T,>(body: Record<string, unknown>, after?: (res: T) => void) => {
     setBusy(true);

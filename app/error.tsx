@@ -1,3 +1,40 @@
 "use client";
-import { Control, NexusMark } from "@/components/nexus/Primitives";
-export default function ErrorPage({ reset }: { reset: () => void }) { return <main className="auth-space"><section className="auth-surface auth-recovery"><NexusMark size={30} /><h1>Your connection needs a moment.</h1><p className="auth-message">NEXUS could not load your profile. Authentication may be temporarily unavailable.</p><Control onClick={reset}>Try again</Control><a className="auth-links" href="/login">Return to sign in</a><Control onClick={async () => { const response = await fetch("/api/auth/session", { method: "DELETE" }); if (response.ok) window.location.replace("/login"); }}>Sign out</Control></section></main>; }
+
+import { useState } from "react";
+import { RefreshCw, TriangleAlert } from "lucide-react";
+
+export default function ErrorPage({ retry }: { retry: () => void }) {
+  const [signingOut, setSigningOut] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  async function signOut() {
+    setSigningOut(true);
+    setFailed(false);
+    try {
+      const response = await fetch("/api/auth/session", { method: "DELETE" });
+      if (!response.ok) throw Error();
+      window.location.replace("/login");
+    } catch {
+      setFailed(true);
+      setSigningOut(false);
+    }
+  }
+
+  return (
+    <main className="nexus-page-message">
+      <section className="nexus-page-message-card">
+        <TriangleAlert size={30} aria-hidden="true" />
+        <h1>We couldn’t load this page</h1>
+        <p>Check your connection and try again. If you were saving work, check its status before resubmitting.</p>
+        <div className="nexus-page-message-actions">
+          <button className="control primary" onClick={retry}><RefreshCw size={16} /> Try again</button>
+          <a className="control secondary" href="/login">Sign in</a>
+          <button className="control secondary" disabled={signingOut} onClick={signOut}>
+            {signingOut ? "Signing out…" : "Sign out"}
+          </button>
+        </div>
+        {failed && <p role="alert">Sign-out failed. Your session may still be active. Try again when you’re connected.</p>}
+      </section>
+    </main>
+  );
+}

@@ -1,4 +1,3 @@
-import { GatewayIntegration } from "./types";
 
 /**
  * Agent Permissions (RBAC + Capability-based authorization)

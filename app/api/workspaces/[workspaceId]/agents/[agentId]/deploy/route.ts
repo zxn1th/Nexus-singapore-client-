@@ -1,4 +1,5 @@
 import { apiUser, assertOrigin, failure, json, readJson } from "@/lib/auth/http";
+import { deploymentInput } from "@/lib/workspaces/agent-settings";
 import { deployAgent } from "@/lib/workspaces/agent.service";
 
 export const runtime = "nodejs";
@@ -11,19 +12,13 @@ export async function POST(
     assertOrigin(request);
     const user = await apiUser();
     const { workspaceId, agentId } = await props.params;
-    const body = ((await readJson<{
-      configuration?: Record<string, unknown>;
-      displayName?: string;
-    }>(request).catch(() => ({}))) || {}) as {
-      configuration?: Record<string, unknown>;
-      displayName?: string;
-    };
+    const body = deploymentInput.parse(await readJson(request));
     const deployment = await deployAgent(
       workspaceId,
       agentId,
       user.id,
       body.configuration,
-      body.displayName
+      body.displayName ?? undefined
     );
     return json({ deployment }, 201);
   } catch (error) {

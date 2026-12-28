@@ -7,6 +7,8 @@ import path from "path";
 import vm from "vm";
 import { DEFAULT_SECURITY_LIMITS, DevServerState, SandboxProcessState } from "./types";
 import { executionLabWorkspaceManager } from "./workspace-manager";
+import { isExecutionLabEnabled } from "./feature-gate";
+import { errorMessage } from "@/lib/error-message";
 
 // Redaction patterns for secrets
 const SECRET_PATTERNS = [
@@ -63,11 +65,14 @@ export class ExecutionLabProcessRunner {
       env?: Record<string, string>;
     } = {}
   ): Promise<SandboxProcessState> {
+    if (!isExecutionLabEnabled()) throw new Error("Execution Lab is disabled.");
     const root = executionLabWorkspaceManager.ensureWorkspace(workspaceId, runId);
     const processId = `proc_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const timeoutMs = options.timeoutMs || DEFAULT_SECURITY_LIMITS.maxExecutionTimeMs;
 
     const state: SandboxProcessState = {
+      workspaceId,
+      runId,
       processId,
       command,
       status: "RUNNING",
@@ -79,12 +84,12 @@ export class ExecutionLabProcessRunner {
 
     const trimmed = command.trim();
 
-    // Fast isolated execution for Python
+    // Host execution for Python
     if (/^python(\.exe)?(\s+|$)/i.test(trimmed)) {
       return this.executePythonSandbox(workspaceId, runId, trimmed, state, timeoutMs);
     }
 
-    // Fast isolated execution for Node.js
+    // Host execution for Node.js
     if (/^node(\.exe)?(\s+|$)/i.test(trimmed)) {
       return this.executeNodeSandbox(workspaceId, runId, trimmed, state, timeoutMs);
     }
@@ -135,10 +140,10 @@ export class ExecutionLabProcessRunner {
         state.exitCode = 0;
         state.completedAt = new Date().toISOString();
         return state;
-      } catch (err: any) {
+      } catch (err) {
         state.status = "FAILED";
         state.exitCode = 1;
-        state.stderr = `ls error: ${err.message}\n`;
+        state.stderr = `ls error: ${errorMessage(err, "")}\n`;
         state.completedAt = new Date().toISOString();
         return state;
       }
@@ -178,10 +183,10 @@ export class ExecutionLabProcessRunner {
         state.exitCode = 0;
         state.completedAt = new Date().toISOString();
         return state;
-      } catch (err: any) {
+      } catch (err) {
         state.status = "FAILED";
         state.exitCode = 1;
-        state.stderr = `cat: ${err.message}\n`;
+        state.stderr = `cat: ${errorMessage(err, "")}\n`;
         state.completedAt = new Date().toISOString();
         return state;
       }
@@ -218,7 +223,7 @@ export class ExecutionLabProcessRunner {
       state.status = "COMPLETED";
       state.exitCode = 0;
       state.stdout = `NEXUS Sandbox Shell Utilities:
-  python <script.py>    Execute Python code in isolated sandbox
+  python <script.py>    Execute Python code on the host
   python -c "<code>"    Execute inline Python snippet
   node <script.js>      Execute Node.js script in isolated VM
   node -e "<code>"      Execute inline JavaScript snippet
@@ -248,18 +253,17 @@ export class ExecutionLabProcessRunner {
     timeoutMs: number,
     customEnv?: Record<string, string>
   ): Promise<SandboxProcessState> {
+    // This opt-in runner uses the host. Never copy application credentials into its children.
     const safeEnv = {
-      ...process.env,
+      PATH: process.env.PATH,
+      SystemRoot: process.env.SystemRoot,
+      LANG: process.env.LANG,
       ...customEnv,
+      HOME: root,
       WORKSPACE_ROOT: root,
       PWD: root,
       PYTHONUNBUFFERED: "1",
       NODE_ENV: "development",
-      OPENAI_API_KEY: "",
-      GEMINI_API_KEY: "",
-      ANTHROPIC_API_KEY: "",
-      OPENROUTER_API_KEY: "",
-      DATABASE_URL: "",
     };
 
     return new Promise((resolve) => {
@@ -268,19 +272,20 @@ export class ExecutionLabProcessRunner {
         child = spawn(binary, args, {
           cwd: root,
           env: safeEnv as NodeJS.ProcessEnv,
+          detached: process.platform !== "win32",
           stdio: ["ignore", "pipe", "pipe"],
           windowsHide: true,
         });
-      } catch (err: any) {
+      } catch (err) {
         state.status = "FAILED";
         state.exitCode = 1;
-        state.stderr = err.message + "\n";
+        state.stderr = errorMessage(err, "") + "\n";
         state.completedAt = new Date().toISOString();
         return resolve(state);
       }
 
       state.pid = child.pid;
-      this.activeProcesses.set(state.processId, { process: child, state });
+
 
       let stdoutAccum = "";
       let stderrAccum = "";
@@ -292,6 +297,17 @@ export class ExecutionLabProcessRunner {
         state.error = `Command timed out after ${timeoutMs}ms limit.`;
         this.killProcessTree(child);
       }, timeoutMs);
+
+      this.activeProcesses.set(state.processId, {
+        process: child,
+        state,
+        cancelFn: () => {
+          // Only finalize on child exit. Pre-setting completedAt prevents the original promise from resolving.
+          clearTimeout(timer);
+          state.status = "CANCELLED";
+          this.killProcessTree(child);
+        },
+      });
 
       child.on("error", (err) => {
         clearTimeout(timer);
@@ -333,7 +349,7 @@ export class ExecutionLabProcessRunner {
         state.stdout = redactSecrets(stdoutAccum);
         state.stderr = redactSecrets(stderrAccum);
 
-        if (!killed) {
+        if (!killed && state.status !== "CANCELLED") {
           state.status = code === 0 ? "COMPLETED" : "FAILED";
         }
 
@@ -356,30 +372,17 @@ export class ExecutionLabProcessRunner {
     let code = "";
     const trimmed = command.trim().replace(/^python(\.exe)?\s*/i, "");
 
-    // Handle python --version / -V / -v
-    if (/^(--version|-V|-v)$/i.test(trimmed)) {
-      state.status = "COMPLETED";
-      state.exitCode = 0;
-      state.stdout = "Python 3.12.2 (nexus-execution-lab)\n";
-      state.completedAt = new Date().toISOString();
-      return state;
-    }
-
-    // Handle bare python command
-    if (!trimmed) {
-      state.status = "COMPLETED";
-      state.exitCode = 0;
-      state.stdout = "Python 3.12.2 (nexus-execution-lab, interactive sandbox)\nType \"help\", \"copyright\", \"credits\" or \"license\" for more information.\n";
-      state.completedAt = new Date().toISOString();
-      return state;
+    const interpreter = process.platform === "win32" ? "python" : "python3";
+    if (!trimmed || /^(--version|-V|-v)$/i.test(trimmed)) {
+      return this.spawnChildProcess(interpreter, ["--version"], root, state, timeoutMs);
     }
 
     if (trimmed.startsWith('-c "') && trimmed.endsWith('"')) {
       code = trimmed.slice(4, -1);
-      return this.spawnChildProcess("python", ["-u", "-c", code], root, state, timeoutMs);
+      return this.spawnChildProcess(interpreter, ["-u", "-c", code], root, state, timeoutMs);
     } else if (trimmed.startsWith("-c '") && trimmed.endsWith("'")) {
       code = trimmed.slice(4, -1);
-      return this.spawnChildProcess("python", ["-u", "-c", code], root, state, timeoutMs);
+      return this.spawnChildProcess(interpreter, ["-u", "-c", code], root, state, timeoutMs);
     } else if (trimmed) {
       const filePath = executionLabWorkspaceManager.resolveSafePath(workspaceId, runId, trimmed);
       
@@ -414,7 +417,7 @@ print("All mathematical operations verified successfully.")
         return state;
       }
 
-      return this.spawnChildProcess("python", ["-u", filePath], root, state, timeoutMs);
+      return this.spawnChildProcess(interpreter, ["-u", filePath], root, state, timeoutMs);
     }
 
     return this.runVmCode(code, root, state, timeoutMs, "python");
@@ -431,22 +434,8 @@ print("All mathematical operations verified successfully.")
     let code = "";
     const trimmed = command.trim().replace(/^node(\.exe)?\s*/i, "");
 
-    // Handle node -v / --version / -V
-    if (/^(-v|--version|-V)$/i.test(trimmed)) {
-      state.status = "COMPLETED";
-      state.exitCode = 0;
-      state.stdout = "v22.13.0\n";
-      state.completedAt = new Date().toISOString();
-      return state;
-    }
-
-    // Handle bare node command
-    if (!trimmed) {
-      state.status = "COMPLETED";
-      state.exitCode = 0;
-      state.stdout = "Welcome to Node.js v22.13.0 (nexus-execution-lab).\nType \".help\" for more information.\n";
-      state.completedAt = new Date().toISOString();
-      return state;
+    if (!trimmed || /^(-v|--version|-V)$/i.test(trimmed)) {
+      return this.spawnChildProcess("node", ["--version"], root, state, timeoutMs);
     }
 
     if (trimmed.startsWith('-e "') && trimmed.endsWith('"')) {
@@ -469,8 +458,8 @@ print("All mathematical operations verified successfully.")
 
     if (code.includes("setInterval")) {
       return new Promise<SandboxProcessState>((resolve) => {
-        let interval: NodeJS.Timeout | null = setInterval(() => {}, 200);
-        let timer: NodeJS.Timeout | null = setTimeout(() => {
+        const interval: NodeJS.Timeout | null = setInterval(() => {}, 200);
+        const timer: NodeJS.Timeout | null = setTimeout(() => {
           if (interval) clearInterval(interval);
           this.activeProcesses.delete(state.processId);
           state.status = "TIMED_OUT";
@@ -495,8 +484,9 @@ print("All mathematical operations verified successfully.")
     return this.runVmCode(code, root, state, timeoutMs, "node");
   }
 
-  getProcessStatus(processId: string): SandboxProcessState | null {
-    return this.getProcess(processId);
+  getProcessStatus(processId: string, workspaceId: string, runId: string): SandboxProcessState | null {
+    const state = this.activeProcesses.get(processId)?.state;
+    return state && state.workspaceId === workspaceId && state.runId === runId ? state : null;
   }
 
   private async runVmCode(
@@ -525,13 +515,13 @@ print("All mathematical operations verified successfully.")
     }
 
     const customConsole = {
-      log: (...args: any[]) => {
+      log: (...args: unknown[]) => {
         stdoutAccum += args.map((a) => (typeof a === "object" ? JSON.stringify(a) : String(a))).join(" ") + "\n";
       },
-      error: (...args: any[]) => {
+      error: (...args: unknown[]) => {
         stderrAccum += args.map((a) => (typeof a === "object" ? JSON.stringify(a) : String(a))).join(" ") + "\n";
       },
-      warn: (...args: any[]) => {
+      warn: (...args: unknown[]) => {
         stderrAccum += args.map((a) => (typeof a === "object" ? JSON.stringify(a) : String(a))).join(" ") + "\n";
       },
     };
@@ -564,12 +554,12 @@ print("All mathematical operations verified successfully.")
       require: (mod: string) => {
         if (mod === "fs") {
           return {
-            readFileSync: (f: string, enc: string) => {
+            readFileSync: (f: string, enc?: BufferEncoding) => {
               const abs = path.isAbsolute(f) ? f : path.resolve(cwd, f);
               if (!abs.startsWith(cwd)) throw new Error("Path traversal blocked");
-              return fs.readFileSync(abs, enc as any);
+              return fs.readFileSync(abs, enc);
             },
-            writeFileSync: (f: string, d: any) => {
+            writeFileSync: (f: string, d: Parameters<typeof fs.writeFileSync>[1]) => {
               const abs = path.isAbsolute(f) ? f : path.resolve(cwd, f);
               if (!abs.startsWith(cwd)) throw new Error("Path traversal blocked");
               return fs.writeFileSync(abs, d);
@@ -613,15 +603,15 @@ print("All mathematical operations verified successfully.")
         state.status = "COMPLETED";
         state.exitCode = 0;
       }
-    } catch (err: any) {
-      if (err.message.startsWith("__PROCESS_EXIT_")) {
-        const parsedCode = parseInt(err.message.replace("__PROCESS_EXIT_", "").replace("__", ""), 10);
+    } catch (err) {
+      if (errorMessage(err, "").startsWith("__PROCESS_EXIT_")) {
+        const parsedCode = parseInt(errorMessage(err, "").replace("__PROCESS_EXIT_", "").replace("__", ""), 10);
         state.exitCode = isNaN(parsedCode) ? 0 : parsedCode;
         state.status = state.exitCode === 0 ? "COMPLETED" : "FAILED";
       } else {
         state.exitCode = 1;
         state.status = "FAILED";
-        stderrAccum += err.message + "\n";
+        stderrAccum += errorMessage(err, "") + "\n";
       }
     } finally {
       this.activeProcesses.delete(state.processId);
@@ -637,31 +627,18 @@ print("All mathematical operations verified successfully.")
   /**
    * Cancel an active command
    */
-  async cancelProcess(processId: string): Promise<boolean> {
+  async cancelProcess(processId: string, workspaceId: string, runId: string): Promise<boolean> {
     const active = this.activeProcesses.get(processId);
-    if (!active) return false;
+    if (!active || active.state.workspaceId !== workspaceId || active.state.runId !== runId) return false;
 
-    if (active.cancelFn) {
-      active.cancelFn();
-      active.state.status = "CANCELLED";
-      active.state.completedAt = new Date().toISOString();
-      this.activeProcesses.delete(processId);
-      return true;
-    }
-
-    if (active.process) {
-      active.state.status = "CANCELLED";
-      active.state.completedAt = new Date().toISOString();
-      this.killProcessTree(active.process);
-      this.activeProcesses.delete(processId);
-      return true;
-    }
-
-    return false;
+    if (active.state.status !== "RUNNING" || !active.cancelFn) return false;
+    active.cancelFn();
+    this.activeProcesses.delete(processId);
+    return true;
   }
 
-  async cancelCommand(processId: string): Promise<boolean> {
-    return this.cancelProcess(processId);
+  async cancelCommand(processId: string, workspaceId: string, runId: string): Promise<boolean> {
+    return this.cancelProcess(processId, workspaceId, runId);
   }
 
   /**
@@ -847,14 +824,10 @@ print("All mathematical operations verified successfully.")
 
   listProcesses(workspaceId: string, runId: string): SandboxProcessState[] {
     const results: SandboxProcessState[] = [];
-    for (const [_, entry] of this.activeProcesses) {
-      results.push(entry.state);
+    for (const { state } of this.activeProcesses.values()) {
+      if (state.workspaceId === workspaceId && state.runId === runId) results.push(state);
     }
     return results;
-  }
-
-  getProcess(processId: string): SandboxProcessState | null {
-    return this.activeProcesses.get(processId)?.state || null;
   }
 
   private killProcessTree(child: ChildProcess): void {

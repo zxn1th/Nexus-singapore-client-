@@ -1,11 +1,11 @@
 import fs from "fs";
 import path from "path";
-import type { AIConfig } from "./config";
 import { GeminiProvider } from "./providers/gemini";
 import { OpenAICompatibleProvider } from "./providers/openai-compatible";
 import { DeterministicProvider } from "./providers/deterministic";
 import { deterministicFallbackAllowed } from "./fallback-policy";
 import { encryptSecret, decryptSecret } from "./crypto";
+import { errorMessage } from "@/lib/error-message";
 
 export interface StoredAISettings {
   provider: "auto" | "gemini" | "openai" | "deterministic";
@@ -113,25 +113,12 @@ export function maskApiKey(key: string | undefined): string {
 
 export function getStoredSettings(workspaceId?: string): StoredAISettings | null {
   const all = readSettingsFile();
-  if (workspaceId && all.workspaces?.[workspaceId]) {
-    return all.workspaces[workspaceId];
+  if (workspaceId) {
+    return all.workspaces && Object.hasOwn(all.workspaces, workspaceId)
+      ? all.workspaces[workspaceId]
+      : null;
   }
-  if (all.global && all.global.apiKey) {
-    return all.global;
-  }
-  // Fall back to the first configured workspace with a valid apiKey
-  if (all.workspaces) {
-    for (const key of Object.keys(all.workspaces)) {
-      const wsSetting = all.workspaces[key];
-      if (wsSetting?.apiKey && wsSetting.apiKey.trim().length > 0) {
-        return wsSetting;
-      }
-    }
-  }
-  if (all.global) {
-    return all.global;
-  }
-  return null;
+  return all.global ?? null;
 }
 
 export function saveStoredSettings(
@@ -274,13 +261,13 @@ export async function testAIConnection(params: {
     }
 
     throw new Error(`Unsupported provider: ${effectiveProvider}`);
-  } catch (err: any) {
+  } catch (err) {
     return {
       success: false,
       latencyMs: Date.now() - start,
       model: params.model,
       reply: "",
-      error: err.message || "Failed to establish model connection.",
+      error: errorMessage(err, "Failed to establish model connection."),
     };
   }
 }

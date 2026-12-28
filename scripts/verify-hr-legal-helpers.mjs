@@ -15,6 +15,9 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-hr-legal-test-"));
 const DB_URL = `file:${path.join(TMP, "test.db").replace(/\\/g, "/")}`;
 migrateDatabase(DB_URL);
 process.env.DATABASE_URL = DB_URL;
+// Route locally regardless of installed model providers.
+process.env.AI_PROVIDER = "deterministic";
+process.env.NEXUS_ALLOW_DETERMINISTIC = "1";
 process.env.NEXUS_REEL_SCHEDULER = "off";
 process.env.NEXUS_BRIEF_SCHEDULER = "off";
 

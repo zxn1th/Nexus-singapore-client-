@@ -1,5 +1,8 @@
 "use client";
 
+import { startPageRequest } from "@/components/nexus/start-page-request";
+
+import { errorMessage } from "@/lib/error-message";
 import { useCallback, useEffect, useState } from "react";
 import { CalendarClock, Film, Plus, Trash2, AlertCircle, CheckCircle2 } from "lucide-react";
 import { NexusButton, useNexusToast } from "@/components/nexus/ui";
@@ -59,9 +62,13 @@ function fileName(filePath: string | null): string {
   return filePath ? filePath.split(/[\\/]/).pop() || filePath : "";
 }
 
-async function call(url: string, init?: RequestInit) {
+type ReelSettings = { autoApprove: boolean; captionFooter: string; cloudPosting: boolean };
+type SlotOverview = { slots?: Slot[]; accounts?: string[]; queues?: Queue[]; library?: { total: number; held: number } };
+type ReelPlan = { posts?: PlannedPost[]; today: string; tomorrow: string };
+
+async function call<T = object>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, { cache: "no-store", ...init, headers: { "Content-Type": "application/json", ...(init?.headers || {}) } });
-  const data = (await res.json().catch(() => ({}))) as any;
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) throw new Error(data.error || "The request failed.");
   return data;
 }
@@ -148,13 +155,14 @@ export default function ReelSchedulePanel({ workspaceId }: { workspaceId: string
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [newSlot, setNewSlot] = useState({ account: "", time: "10:00", trial: false });
-  const [settings, setSettings] = useState<{ autoApprove: boolean; captionFooter: string; cloudPosting: boolean } | null>(null);
+  const [settings, setSettings] = useState<ReelSettings | null>(null);
   const [footerDraft, setFooterDraft] = useState<string | null>(null);
   const [plan, setPlan] = useState({ main: "", second: "" });
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     try {
-      const [slotData, planData, settingsData] = await Promise.all([call(`${base}/slots`), call(`${base}/plan`), call(`${base}/settings`)]);
+      const [slotData, planData, settingsData] = await Promise.all([call<SlotOverview>(`${base}/slots`, { signal }), call<ReelPlan>(`${base}/plan`, { signal }), call<ReelSettings>(`${base}/settings`, { signal })]);
+      if (signal?.aborted) return;
       setSettings({ autoApprove: Boolean(settingsData.autoApprove), captionFooter: settingsData.captionFooter || "", cloudPosting: Boolean(settingsData.cloudPosting) });
       setSlots(slotData.slots || []);
       setAccounts(slotData.accounts || []);
@@ -163,15 +171,21 @@ export default function ReelSchedulePanel({ workspaceId }: { workspaceId: string
       setPosts(planData.posts || []);
       setDays({ today: planData.today, tomorrow: planData.tomorrow });
       setError(null);
-    } catch (err: any) {
-      setError(err.message || "Could not load the reel plan.");
+    } catch (err) {
+      if (!signal?.aborted) setError(errorMessage(err, "Could not load the reel plan."));
     }
   }, [base]);
 
   useEffect(() => {
-    void load();
-    const timer = setInterval(() => void load(), POLL_MS);
-    return () => clearInterval(timer);
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const cancel = startPageRequest(signal => {
+      void load(signal);
+      timer = setInterval(() => void load(signal), POLL_MS);
+    });
+    return () => {
+      cancel();
+      clearInterval(timer);
+    };
   }, [load]);
 
   // The account pickers default to the connected accounts in order.
@@ -183,8 +197,8 @@ export default function ReelSchedulePanel({ workspaceId }: { workspaceId: string
     setBusy(true);
     try {
       await task();
-    } catch (err: any) {
-      addToast({ type: "error", title: failTitle, description: err.message });
+    } catch (err) {
+      addToast({ type: "error", title: failTitle, description: errorMessage(err) });
     } finally {
       setBusy(false);
       void load();
@@ -208,7 +222,7 @@ export default function ReelSchedulePanel({ workspaceId }: { workspaceId: string
 
   const saveSettings = (patch: { autoApprove?: boolean; captionFooter?: string; cloudPosting?: boolean }) =>
     run(async () => {
-      const res = await call(`${base}/settings`, { method: "POST", body: JSON.stringify(patch) });
+      const res = await call<ReelSettings>(`${base}/settings`, { method: "POST", body: JSON.stringify(patch) });
       setSettings({ autoApprove: Boolean(res.autoApprove), captionFooter: res.captionFooter || "", cloudPosting: Boolean(res.cloudPosting) });
       if (patch.cloudPosting === true) addToast({ type: "success", title: "Cloud posting on", description: "Reels are approved 7 days ahead and posted by the NEXUS cloud, even with your PC off." });
       if (patch.cloudPosting === false) addToast({ type: "info", title: "Cloud posting off", description: "Your Instagram token was deleted from the cloud. NEXUS posts from this PC again." });
@@ -218,7 +232,7 @@ export default function ReelSchedulePanel({ workspaceId }: { workspaceId: string
 
   const approve = (date: string) =>
     run(async () => {
-      const res = await call(`${base}/plan/approve`, { method: "POST", body: JSON.stringify({ date }) });
+      const res = await call<{ approved: number; problems?: string[] }>(`${base}/plan/approve`, { method: "POST", body: JSON.stringify({ date }) });
       if (res.approved > 0) addToast({ type: "success", title: `${res.approved} reels approved`, description: "Each one posts at its time while NEXUS is running." });
       if (res.problems?.length) addToast({ type: "error", title: "Some reels were not approved", description: res.problems.join("; ") });
       if (!res.approved && !res.problems?.length) addToast({ type: "info", title: "Nothing to approve", description: "No planned reels are waiting for that day." });

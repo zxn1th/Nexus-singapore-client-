@@ -31,7 +31,7 @@ const crypto = await import("../lib/ai/crypto.ts");
 const { oauthService, safeReturnPath } = await import("../lib/nexus/connectors/core/oauth-service.ts");
 const { toolRequiresApproval } = await import("../lib/nexus/connectors/approval-policy.ts");
 const { DuckDuckGoBrowserConnector } = await import("../lib/nexus/connectors/adapters/public/browser.connector.ts");
-const { safeArtifactName } = await import("../lib/nexus/artifact-store.ts");
+const { artifactPath, safeArtifactName, writeArtifact } = await import("../lib/nexus/artifact-store.ts");
 const sessions = await import("../lib/auth/session-token.ts");
 const { readFileSync } = await import("node:fs");
 
@@ -183,6 +183,27 @@ await check("files made by NEXUS get plain names with no folders", () => {
   assert.equal(safeArtifactName(".."), null);
   assert.equal(safeArtifactName(""), null);
   assert.equal(safeArtifactName(null), null);
+});
+
+await check("saved deliverables are unique and visible only to their generating account", () => {
+  const cwd = process.cwd();
+  try {
+    process.chdir(TMP);
+    const first = writeArtifact("account-a", "plan.md", "First version");
+    const second = writeArtifact("account-a", "plan.md", "Second version");
+    assert.notEqual(first.url, second.url);
+
+    const firstId = first.url.split("/").at(-1);
+    const secondId = second.url.split("/").at(-1);
+    assert.equal(artifactPath("account-a", firstId).name, "plan.md");
+    assert.equal(readFileSync(artifactPath("account-a", firstId).full, "utf8"), "First version");
+    assert.equal(readFileSync(artifactPath("account-a", secondId).full, "utf8"), "Second version");
+
+    assert.equal(artifactPath("account-b", firstId), null);
+    assert.equal(artifactPath("account-a", "plan.md"), null);
+  } finally {
+    process.chdir(cwd);
+  }
 });
 
 // --- Sign-in sessions -------------------------------------------------------------------------

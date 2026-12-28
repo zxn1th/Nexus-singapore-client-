@@ -5,6 +5,7 @@ import { requireWorkspaceAccess } from "@/lib/workspaces/authorization";
 import { connectionService } from "@/lib/ai/connection.service";
 import { canConnectAi } from "@/lib/ai/setup-guide";
 import { resolveTourAi } from "@/lib/ai/setup-ai.server";
+import { countDone } from "@/lib/ai/setup-tour";
 import { readSetupProgress } from "@/lib/ai/setup-progress.store";
 import SetupGuideClient, { type ConnectedAiSummary } from "./SetupGuideClient";
 
@@ -51,7 +52,9 @@ export default async function WorkspaceSetupPage(props: {
     connectedAi = null;
   }
 
-  const initialStep = step === "tour" ? "tour" : "choose";
+  const initialProgress = readSetupProgress(workspaceId);
+  const resumeTour = step === "resume" && countDone(initialProgress) > 0;
+  const initialStep = step === "tour" || resumeTour ? "tour" : "choose";
 
   // The tour runs on the user's own AI; without one it sends them back to the setup guide.
   let tourAiReady = false;
@@ -63,7 +66,6 @@ export default async function WorkspaceSetupPage(props: {
       tourAiReady = false;
     }
   }
-  const initialProgress = readSetupProgress(workspaceId);
 
   return (
     // Keyed by step so following "Start the tour" (same page, ?step=tour) shows the tour step.

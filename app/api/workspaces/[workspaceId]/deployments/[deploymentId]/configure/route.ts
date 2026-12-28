@@ -1,80 +1,52 @@
-import { NextRequest, NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/auth/server";
+import { apiUser, assertOrigin, failure, json, readJson } from "@/lib/auth/http";
+import { requireWorkspaceRole } from "@/lib/workspaces/authorization";
+import { hasActiveAgentAccess } from "@/lib/workspaces/agent.service";
+import { deploymentInput, publicAgentSettings, storedAgentSettings } from "@/lib/workspaces/agent-settings";
 import { prisma } from "@/lib/prisma";
 
 export const runtime = "nodejs";
 
 export async function POST(
-  req: NextRequest,
+  req: Request,
   { params }: { params: Promise<{ workspaceId: string; deploymentId: string }> }
 ) {
   try {
-    const user = await getCurrentUser();
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
+    assertOrigin(req);
+    const user = await apiUser();
     const { workspaceId, deploymentId } = await params;
-
-    // Verify workspace membership (OWNER, ADMIN, or MEMBER)
-    const membership = await prisma.workspaceMember.findFirst({
-      where: { workspaceId, userId: user.id, status: "ACTIVE" },
-    });
-    if (!membership) {
-      return NextResponse.json({ error: "Access denied" }, { status: 403 });
-    }
+    const { workspace } = await requireWorkspaceRole(user.id, workspaceId, ["OWNER", "ADMIN"]);
+    if (workspace.status !== "ACTIVE") return json({ error: "Restore the workspace before editing agents." }, 409);
+    const body = deploymentInput.parse(await readJson(req));
+    if (!body.configuration && !body.displayName) return json({ error: "Enter an agent name or settings." }, 400);
 
     const deployment = await prisma.agentDeployment.findFirst({
       where: { id: deploymentId, workspaceId },
-      include: { agentDefinition: true },
+      include: { agentDefinition: true, entitlement: true },
     });
+    if (!deployment) return json({ error: "Agent deployment not found" }, 404);
+    if (!hasActiveAgentAccess(deployment)) return json({ error: "Agent access is inactive." }, 403);
+    if (deployment.status === "RETIRED") return json({ error: "Redeploy this agent before editing it." }, 409);
 
-    if (!deployment) {
-      return NextResponse.json({ error: "Agent deployment not found" }, { status: 404 });
-    }
-
-    const body = (await req.json().catch(() => ({}))) as {
-      displayName?: string;
-      configuration?: Record<string, any>;
-    };
-
-    let existingConfig: Record<string, any> = {};
-    try {
-      if (deployment.configuration) {
-        existingConfig = JSON.parse(deployment.configuration);
-      }
-    } catch {
-      existingConfig = {};
-    }
-
-    const updatedConfig = {
-      ...existingConfig,
-      ...(body.configuration || {}),
+    // Preserve server-side credentials and reject a concurrent edit instead of overwriting it.
+    const configuration = JSON.stringify({
+      ...storedAgentSettings(deployment.configuration),
+      ...body.configuration,
       updatedAt: new Date().toISOString(),
       updatedBy: user.id,
-    };
-
-    const updatedDeployment = await prisma.agentDeployment.update({
-      where: { id: deploymentId },
-      data: {
-        displayName: typeof body.displayName === "string" && body.displayName.trim() ? body.displayName.trim() : deployment.displayName,
-        configuration: JSON.stringify(updatedConfig),
-      },
-      include: {
-        agentDefinition: true,
-      },
     });
+    const displayName = body.displayName || deployment.displayName;
+    const updated = await prisma.agentDeployment.updateMany({
+      where: { id: deploymentId, workspaceId, updatedAt: deployment.updatedAt },
+      data: { displayName, configuration },
+    });
+    if (!updated.count) return json({ error: "Agent settings changed. Reload and try again." }, 409);
 
-    return NextResponse.json({
+    return json({
       success: true,
-      deployment: {
-        id: updatedDeployment.id,
-        displayName: updatedDeployment.displayName,
-        configuration: updatedConfig,
-      },
-      message: `Configuration saved for ${updatedDeployment.displayName || updatedDeployment.agentDefinition.name}`,
+      deployment: { id: deploymentId, displayName, configuration: publicAgentSettings(configuration) },
+      message: `Configuration saved for ${displayName || deployment.agentDefinition.name}`,
     });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Failed to update configuration" }, { status: 500 });
+  } catch (err) {
+    return failure(err);
   }
 }

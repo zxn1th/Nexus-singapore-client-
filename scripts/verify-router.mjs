@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { nexusDb } from "../lib/auth/db.ts";
 import { executeNexusCommand } from "../lib/nexus/orchestration/service.ts";
 import { ensurePersonalWorkspace, createBusinessWorkspace } from "../lib/workspaces/workspace.service.ts";
-import { seedAgentDefinitions, grantAgentEntitlement, deployAgent, pauseDeployment, getOperationalAgents } from "../lib/workspaces/agent.service.ts";
+import { seedAgentDefinitions, grantAgentEntitlement, deployAgent, pauseDeployment } from "../lib/workspaces/agent.service.ts";
 import { setAIProvider } from "../lib/ai/registry.ts";
 import { DeterministicProvider } from "../lib/ai/providers/deterministic.ts";
 

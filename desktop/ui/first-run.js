@@ -3,22 +3,26 @@
 
   const form = document.getElementById("form");
   const errorEl = document.getElementById("error");
+  const resultEl = document.getElementById("result");
   const submit = document.getElementById("submit");
   const note = document.getElementById("note");
+  const confirm = document.getElementById("confirm");
 
   window.nexusDesktop
     .getInfo()
     .then((info) => {
-      note.textContent = `Your password is hashed with scrypt before it is saved. Data folder: ${info.dataDir}`;
+      note.textContent = `Data folder: ${info.dataDir}`;
     })
     .catch(() => {});
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     errorEl.textContent = "";
+    resultEl.textContent = "";
     const password = form.password.value;
     if (password !== form.confirm.value) {
       errorEl.textContent = "Passwords do not match.";
+      confirm.focus();
       return;
     }
     submit.disabled = true;
@@ -38,11 +42,9 @@
         return;
       }
       submit.textContent = "Account created. Opening NEXUS…";
-      errorEl.className = "success";
-      errorEl.textContent = `Sign in as ${result.username} on the next screen.`;
+      resultEl.textContent = result.signedIn ? "You’re signed in." : `Sign in as ${result.username} on the next screen.`;
       if (result.usageConsentSaved === false) {
-        errorEl.className = "error";
-        errorEl.textContent += " Your choice about usage steps couldn't be saved; you can change it later in Settings → Privacy.";
+        errorEl.textContent = "Your usage preference could not be saved. You can update it in Settings.";
       }
     } catch (error) {
       errorEl.textContent = error && error.message ? error.message : String(error);

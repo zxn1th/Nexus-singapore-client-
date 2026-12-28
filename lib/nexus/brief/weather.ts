@@ -74,7 +74,10 @@ export async function fetchWeatherToday(date: string): Promise<WeatherToday> {
     `&hourly=precipitation_probability&timezone=Asia%2FSingapore&start_date=${date}&end_date=${date}`;
   const res = await connectorFetch(url, { timeoutMs: 10000, maxRetries: 1 });
   if (!res.ok) throw new Error(`The weather service answered HTTP ${res.status}.`);
-  const data = (await res.json()) as any;
+  const data: {
+    daily?: { temperature_2m_max?: number[]; temperature_2m_min?: number[]; precipitation_probability_max?: number[]; precipitation_sum?: number[]; weather_code?: number[] };
+    hourly?: { time?: string[]; precipitation_probability?: number[] };
+  } = await res.json();
   const d = data?.daily ?? {};
   const maxC = Number(d.temperature_2m_max?.[0]);
   const minC = Number(d.temperature_2m_min?.[0]);

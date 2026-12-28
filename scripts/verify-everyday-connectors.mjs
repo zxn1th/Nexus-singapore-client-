@@ -227,7 +227,7 @@ await check("registry: new connectors are registered; catalogue-only cards have 
     assert.equal(adapter.authType, "NO_AUTH");
     assert.ok(adapter.listTools().length > 0);
   }
-  for (const key of ["autodesk", "procore", "sharepoint_project", "custom_rest_api", "mcp_server"]) {
+  for (const key of ["autodesk", "procore", "sharepoint_project", "custom_rest_api"]) {
     assert.equal(connectorRegistry.get(key), undefined, `${key} stays Coming Soon`);
   }
 });

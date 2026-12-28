@@ -7,6 +7,39 @@ import {
   ConnectorConnectionTestResult,
 } from "../../core/types";
 import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { errorMessage } from "@/lib/error-message";
+import { errorNumber, errorString } from "@/lib/error-details";
+
+interface NotionRichText {
+  plain_text?: string;
+}
+
+interface NotionItem {
+  id: string;
+  object: string;
+  url: string;
+  created_time: string;
+  last_edited_time: string;
+  title?: NotionRichText[];
+  properties?: Record<string, { type?: string; title?: NotionRichText[] }>;
+}
+
+interface NotionBlock extends Record<string, unknown> {
+  id: string;
+  type: string;
+  has_children?: boolean;
+}
+
+interface NotionBlockContent {
+  checked?: boolean;
+  title?: string;
+  rich_text?: NotionRichText[];
+}
+
+interface NotionList<T> {
+  results?: T[];
+  has_more?: boolean;
+}
 
 export class NotionConnector implements NexusConnector {
   readonly key = "notion";
@@ -23,9 +56,9 @@ export class NotionConnector implements NexusConnector {
   private static BASE_URL = "https://api.notion.com/v1";
   private static NOTION_VERSION = "2022-06-28";
 
-  private getAuthHeaders(credentials: Record<string, any>) {
+  private getAuthHeaders(credentials: Record<string, unknown>) {
     const token = credentials.apiKey || credentials.accessToken || credentials.token;
-    if (!token) throw new Error("No Notion integration token provided.");
+    if (typeof token !== "string" || !token) throw new Error("No Notion integration token provided.");
     return {
       Authorization: `Bearer ${token}`,
       "Notion-Version": NotionConnector.NOTION_VERSION,
@@ -34,7 +67,7 @@ export class NotionConnector implements NexusConnector {
   }
 
   async testConnection(
-    credentials: Record<string, any>
+    credentials: Record<string, unknown>
   ): Promise<ConnectorConnectionTestResult> {
     const startTime = Date.now();
     try {
@@ -50,7 +83,7 @@ export class NotionConnector implements NexusConnector {
         };
       }
 
-      const bot = (await res.json()) as any;
+      const bot = (await res.json()) as { name?: string; bot?: { owner?: { workspace_name?: string } } };
       const name = bot.name || bot.bot?.owner?.workspace_name || "Notion Bot";
       return {
         success: true,
@@ -59,12 +92,12 @@ export class NotionConnector implements NexusConnector {
         latencyMs: Date.now() - startTime,
         message: `Verified Notion workspace integration for '${name}'.`,
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "ERROR",
         latencyMs: Date.now() - startTime,
-        error: err.message,
+        error: errorMessage(err, ""),
       };
     }
   }
@@ -139,20 +172,18 @@ export class NotionConnector implements NexusConnector {
   async executeTool(
     toolKey: string,
     context: ConnectorExecutionContext,
-    input: Record<string, any>
+    input: Record<string, unknown>
   ): Promise<ConnectorToolResult> {
     try {
       const headers = this.getAuthHeaders(context.credentials);
 
       switch (toolKey) {
         case "notion.search": {
-          const body: any = {
+          const body = {
             query: input.query,
-            page_size: Math.min(input.pageSize || 15, 50),
+            page_size: Math.min(Number(input.pageSize) || 15, 50),
+            filter: input.filter ? { value: input.filter, property: "object" } : undefined,
           };
-          if (input.filter) {
-            body.filter = { value: input.filter, property: "object" };
-          }
 
           const res = await connectorFetch(`${NotionConnector.BASE_URL}/search`, {
             method: "POST",
@@ -162,11 +193,11 @@ export class NotionConnector implements NexusConnector {
 
           if (!res.ok) throw new ConnectorHttpError(res.status, "NOTION_SEARCH_FAILED", "Notion search failed.");
 
-          const data = (await res.json()) as any;
-          const items = (data.results || []).map((r: any) => {
+          const data = (await res.json()) as NotionList<NotionItem>;
+          const items = (data.results || []).map((r) => {
             let title = "(Untitled)";
             if (r.object === "page") {
-              const titleProp = Object.values(r.properties || {}).find((p: any) => p.type === "title") as any;
+              const titleProp = Object.values(r.properties || {}).find((property) => property?.type === "title");
               title = titleProp?.title?.[0]?.plain_text || title;
             } else if (r.object === "database") {
               title = r.title?.[0]?.plain_text || title;
@@ -193,13 +224,13 @@ export class NotionConnector implements NexusConnector {
         }
 
         case "notion.get_page": {
-          const res = await connectorFetch(`${NotionConnector.BASE_URL}/pages/${encodeURIComponent(input.pageId)}`, {
+          const res = await connectorFetch(`${NotionConnector.BASE_URL}/pages/${encodeURIComponent(String(input.pageId ?? ""))}`, {
             headers,
           });
 
           if (!res.ok) throw new ConnectorHttpError(res.status, "NOT_FOUND", `Notion page ${input.pageId} not found.`);
 
-          const page = (await res.json()) as any;
+          const page = (await res.json()) as NotionItem;
           return {
             success: true,
             status: "SUCCESS",
@@ -217,21 +248,21 @@ export class NotionConnector implements NexusConnector {
         }
 
         case "notion.get_page_content": {
-          const pageSize = Math.min(input.maxBlocks || 100, 100);
+          const pageSize = Math.min(Number(input.maxBlocks) || 100, 100);
           const res = await connectorFetch(
-            `${NotionConnector.BASE_URL}/blocks/${encodeURIComponent(input.pageId)}/children?page_size=${pageSize}`,
+            `${NotionConnector.BASE_URL}/blocks/${encodeURIComponent(String(input.pageId ?? ""))}/children?page_size=${pageSize}`,
             { headers }
           );
 
           if (!res.ok) throw new ConnectorHttpError(res.status, "NOT_FOUND", `Notion page ${input.pageId} content not readable.`);
 
-          const payload = (await res.json()) as any;
-          const blocks: any[] = Array.isArray(payload.results) ? payload.results : [];
-          const richTextToPlain = (rt: any[] | undefined) =>
+          const payload = (await res.json()) as NotionList<NotionBlock>;
+          const blocks = Array.isArray(payload.results) ? payload.results : [];
+          const richTextToPlain = (rt: NotionRichText[] | undefined) =>
             Array.isArray(rt) ? rt.map((t) => t?.plain_text ?? "").join("") : "";
           const lines = blocks.map((b) => {
-            const type = b.type as string;
-            const inner = b[type] || {};
+            const type = b.type;
+            const inner = (b[type] || {}) as NotionBlockContent;
             const text = richTextToPlain(inner.rich_text);
             const prefix: Record<string, string> = {
               heading_1: "# ",
@@ -266,9 +297,9 @@ export class NotionConnector implements NexusConnector {
         }
 
         case "notion.query_database": {
-          const pageSize = Math.min(input.pageSize || 20, 50);
+          const pageSize = Math.min(Number(input.pageSize) || 20, 50);
           const res = await connectorFetch(
-            `${NotionConnector.BASE_URL}/databases/${encodeURIComponent(input.databaseId)}/query`,
+            `${NotionConnector.BASE_URL}/databases/${encodeURIComponent(String(input.databaseId ?? ""))}/query`,
             {
               method: "POST",
               headers,
@@ -278,8 +309,8 @@ export class NotionConnector implements NexusConnector {
 
           if (!res.ok) throw new ConnectorHttpError(res.status, "NOTION_DB_FAILED", "Database query failed.");
 
-          const data = (await res.json()) as any;
-          const rows = (data.results || []).map((r: any) => ({
+          const data = (await res.json()) as NotionList<NotionItem>;
+          const rows = (data.results || []).map((r) => ({
             id: r.id,
             url: r.url,
             properties: r.properties,
@@ -343,7 +374,7 @@ export class NotionConnector implements NexusConnector {
 
           if (!res.ok) throw new ConnectorHttpError(res.status, "NOTION_PAGE_CREATE_FAILED", "Failed to create page.");
 
-          const created = (await res.json()) as any;
+          const created = (await res.json()) as NotionItem;
           return {
             success: true,
             status: "SUCCESS",
@@ -367,14 +398,14 @@ export class NotionConnector implements NexusConnector {
             isLive: true,
           };
       }
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "FAILED",
         error: {
-          code: err.code || "CONNECTOR_ERROR",
-          message: err.message || "Notion error.",
-          retryAfterMs: err.retryAfterMs,
+          code: errorString(err, "code") || "CONNECTOR_ERROR",
+          message: errorMessage(err, "Notion error."),
+          retryAfterMs: errorNumber(err, "retryAfterMs"),
         },
         fetchedAt: new Date().toISOString(),
         isLive: true,

@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../../prisma";
 import type {
   MemoryScope,
@@ -51,13 +52,18 @@ export class MemoryService {
     }
 
     // Security: Filter out credentials and API keys
-    if (containsSecretCredential(trimmedContent)) {
+    if (containsSecretCredential(trimmedContent) || containsSecretCredential(input.summary || "")) {
       throw new Error("Security Alert: Memory cannot store credentials, API keys, or secrets.");
     }
 
-    // Tenant safety: WORKSPACE scope requires workspaceId
-    if (input.scope === "WORKSPACE" && !input.workspaceId) {
+    if (input.scope !== "USER" && !input.workspaceId) {
       throw new Error("Workspace-scoped memory requires a valid workspaceId.");
+    }
+    if (input.scope === "AGENT" && !input.agentDeploymentId) {
+      throw new Error("Agent memory requires a deployment.");
+    }
+    if (input.scope === "CONVERSATION" && !input.conversationId) {
+      throw new Error("Conversation memory requires a conversation.");
     }
 
     // Deduplication check: check if a very similar memory already exists in this scope
@@ -66,6 +72,8 @@ export class MemoryService {
         ownerUserId: input.userId,
         workspaceId: input.workspaceId || null,
         scope: input.scope,
+        ...(input.scope === "AGENT" && { agentDeploymentId: input.agentDeploymentId }),
+        ...(input.scope === "CONVERSATION" && { conversationId: input.conversationId }),
         type: input.type,
         archivedAt: null,
         content: trimmedContent,
@@ -109,20 +117,26 @@ export class MemoryService {
    * Search memory with strict workspace isolation and deterministic relevance scoring
    */
   async searchMemory(params: SearchMemoryQuery): Promise<ScoredMemoryResult[]> {
-    const limit = Math.min(params.limit || 10, 50);
+    const limit = Math.min(Math.max(Math.floor(params.limit || 10), 1), 50);
 
     // Build tenancy filter:
     // When inside a workspace, we allow WORKSPACE scope for this specific workspace,
     // plus USER scope belonging to this user (for personal style preferences),
     // and CONVERSATION/AGENT scope if matching.
     // CRITICAL: We NEVER match records with a different workspaceId.
-    const whereOr: any[] = [];
+    const whereOr: Prisma.MemoryRecordWhereInput[] = [];
 
     if (params.workspaceId) {
-      whereOr.push({
-        workspaceId: params.workspaceId,
-        scope: { in: ["WORKSPACE", "AGENT", "CONVERSATION"] },
-      });
+      const workspaceId = params.workspaceId;
+      whereOr.push({ workspaceId, scope: "WORKSPACE" });
+      if (params.agentDeploymentId) {
+        whereOr.push({ workspaceId, scope: "AGENT", agentDeploymentId: params.agentDeploymentId });
+      }
+      if (params.conversationId) {
+        whereOr.push({ workspaceId, scope: "CONVERSATION", conversationId: params.conversationId, ownerUserId: params.userId });
+      }
+      // Older workspace-scoped personal records remain private to their owner in that workspace.
+      whereOr.push({ workspaceId, scope: "USER", ownerUserId: params.userId });
     }
 
     // User scope (workspaceId is null or empty)
@@ -146,7 +160,6 @@ export class MemoryService {
           },
           ...(params.scopes ? [{ scope: { in: params.scopes } }] : []),
           ...(params.types ? [{ type: { in: params.types } }] : []),
-          ...(params.conversationId ? [{ conversationId: params.conversationId }] : []),
         ],
       },
       orderBy: [{ importance: "desc" }, { updatedAt: "desc" }],
@@ -213,38 +226,31 @@ export class MemoryService {
     return results;
   }
 
-  /**
-   * Archive / soft-delete a memory record safely
-   */
-  async archiveMemory(id: string, userId: string, workspaceId?: string): Promise<boolean> {
-    const existing = await prisma.memoryRecord.findUnique({ where: { id } });
-    if (!existing) return false;
-
-    // Security check: User must own the record or it must belong to their workspace
-    if (existing.ownerUserId !== userId && existing.workspaceId !== workspaceId) {
-      throw new Error("Unauthorized to archive this memory record.");
-    }
-
-    await prisma.memoryRecord.update({
-      where: { id },
-      data: { archivedAt: new Date() },
-    });
-    return true;
+  /** Apply the caller's scope in the mutation itself. Only shared workspace notes
+   * may be managed by another member of the same workspace. */
+  private mutableRecord(id: string, userId: string, workspaceId?: string): Prisma.MemoryRecordWhereInput {
+    const personal = { ownerUserId: userId, scope: "USER" as const, workspaceId: null };
+    return {
+      id,
+      OR: workspaceId ? [
+        personal,
+        { workspaceId, ownerUserId: userId },
+        { workspaceId, scope: "WORKSPACE" },
+      ] : [personal],
+    };
   }
 
-  /**
-   * Delete a memory record permanently
-   */
+  async archiveMemory(id: string, userId: string, workspaceId?: string): Promise<boolean> {
+    const result = await prisma.memoryRecord.updateMany({
+      where: this.mutableRecord(id, userId, workspaceId),
+      data: { archivedAt: new Date() },
+    });
+    return result.count === 1;
+  }
+
   async deleteMemory(id: string, userId: string, workspaceId?: string): Promise<boolean> {
-    const existing = await prisma.memoryRecord.findUnique({ where: { id } });
-    if (!existing) return false;
-
-    if (existing.ownerUserId !== userId && existing.workspaceId !== workspaceId) {
-      throw new Error("Unauthorized to delete this memory record.");
-    }
-
-    await prisma.memoryRecord.delete({ where: { id } });
-    return true;
+    const result = await prisma.memoryRecord.deleteMany({ where: this.mutableRecord(id, userId, workspaceId) });
+    return result.count === 1;
   }
 
   /**
@@ -255,11 +261,15 @@ export class MemoryService {
     workspaceId: string;
     query?: string;
     maxTokens?: number;
+    agentDeploymentId?: string;
+    conversationId?: string;
   }): Promise<string> {
     const maxTokens = params.maxTokens || 1000;
     const memories = await this.searchMemory({
       userId: params.userId,
       workspaceId: params.workspaceId,
+      agentDeploymentId: params.agentDeploymentId,
+      conversationId: params.conversationId,
       query: params.query,
       limit: 8,
     });

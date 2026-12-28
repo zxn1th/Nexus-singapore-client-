@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/server";
 import { buildIntegrationHub } from "@/lib/nexus/gateway/hub";
+import { errorMessage } from "@/lib/error-message";
+import { errorNumber } from "@/lib/error-details";
 
 export const runtime = "nodejs";
 
@@ -16,8 +18,8 @@ export async function GET(req: NextRequest) {
     const hub = await buildIntegrationHub(user.id, workspaceId);
 
     return NextResponse.json({ success: true, ...hub });
-  } catch (error: any) {
-    if (!error.status) console.error("[GatewayHubAPI] Error:", error);
-    return NextResponse.json({ error: error.message || "Failed to load Integration Hub" }, { status: error.status || 500 });
+  } catch (error) {
+    if (!errorNumber(error, "status")) console.error("[GatewayHubAPI] Error:", error);
+    return NextResponse.json({ error: errorMessage(error, "Failed to load Integration Hub") }, { status: errorNumber(error, "status") || 500 });
   }
 }

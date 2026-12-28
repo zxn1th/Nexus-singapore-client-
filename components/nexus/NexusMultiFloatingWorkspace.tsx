@@ -1,37 +1,29 @@
 "use client";
 
+import { errorMessage } from "@/lib/error-message";
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import { useExecutionElapsed } from "./use-execution-elapsed";
 import { useNexus } from "@/lib/nexus/store";
 import {
   Activity,
   Bot,
   Check,
-  ChevronRight,
-  Copy,
   Download,
-  ExternalLink,
   Eye,
   FileCheck2,
-  FileText,
   Globe,
   GripHorizontal,
-  Layers,
   Maximize2,
   Minimize2,
   Network,
-  Pause,
-  Play,
   Plug,
   RefreshCw,
-  Search,
   ShieldAlert,
-  ShieldCheck,
   Sparkles,
   StopCircle,
   Terminal,
   Wrench,
   X,
-  Zap,
 } from "lucide-react";
 import type { Artifact, ToolRouteItem } from "@/lib/nexus/types";
 import { buildConnectorChips, hasSucceededToolCall, toolRouteStatus, type ConnectorChip } from "@/lib/nexus/tool-routes";
@@ -83,15 +75,12 @@ interface PanelSize {
 export default function NexusMultiFloatingWorkspace() {
   const execution = useNexus((s) => s.execution);
   const workforce = useNexus((s) => s.workforce);
-  const cancelExecution = useNexus((s) => (s as any).cancelCurrentExecution);
+  const cancelExecution = useNexus((s) => s.cancelCurrentExecution);
 
-  // Visibility toggles for the modular floating windows
-  const [panelVisibility, setPanelVisibility] = useState({
-    executing: true,
-    tools: true,
-    workspace: true,
-    agents: true,
-    approval: true,
+  // The lazy chunk can load after the command has already finished.
+  const [panelVisibility, setPanelVisibility] = useState(() => {
+    const running = execution?.phase !== "complete" && execution?.phase !== "rejected";
+    return { executing: running, tools: running, workspace: running, agents: running, approval: running };
   });
 
   // Minimized state per panel
@@ -116,13 +105,16 @@ export default function NexusMultiFloatingWorkspace() {
   // Animated closing state when task completes
   const [closingAnim, setClosingAnim] = useState(false);
   const prevPhaseRef = useRef<string | null>(null);
-  const resultWindowOpen = useNexus((s) => (s as any).resultWindowOpen ?? false);
+  const resultWindowOpen = useNexus((s) => s.resultWindowOpen ?? false);
+
+  const executionId = execution?.id;
+  const currentPhase = execution?.phase;
 
   // Task lifecycle animation: auto-open mini windows on start; auto-close mini windows on finish & open result tab
   useEffect(() => {
-    if (!execution) return;
-    const currentPhase = execution.phase;
+    if (!executionId || !currentPhase) return;
     const prevPhase = prevPhaseRef.current;
+    prevPhaseRef.current = currentPhase;
 
     // 1. Task begins running -> automatically open all working mini windows with entrance animation
     if (
@@ -153,6 +145,9 @@ export default function NexusMultiFloatingWorkspace() {
       prevPhase !== null
     ) {
       setClosingAnim(true);
+      // The command stream already presents its results. Closing these panels must not reopen them.
+      const state = useNexus.getState();
+      const needsResultWindow = !state.resultWindowOpen && state.lastCompletedResult?.id !== executionId;
       const timer = setTimeout(() => {
         setPanelVisibility({
           executing: false,
@@ -162,15 +157,15 @@ export default function NexusMultiFloatingWorkspace() {
           approval: false,
         });
         setClosingAnim(false);
-        // Retain and display consolidated operational output & AI response tab
-        useNexus.setState({ resultWindowOpen: true });
+        const current = useNexus.getState();
+        if (needsResultWindow && current.execution?.id === executionId) {
+          useNexus.setState({ resultWindowOpen: true });
+        }
       }, 360);
 
       return () => clearTimeout(timer);
     }
-
-    prevPhaseRef.current = currentPhase;
-  }, [execution?.phase]);
+  }, [executionId, currentPhase]);
 
   // Z-index management to bring clicked windows to front
   const [zIndices, setZIndices] = useState<Record<string, number>>({
@@ -206,41 +201,35 @@ export default function NexusMultiFloatingWorkspace() {
   }, []);
 
   // Panel Positions
-  const [positions, setPositions] = useState<Record<string, Position>>({
-    executing: { x: 50, y: 110 },
-    tools: { x: 50, y: 450 },
-    workspace: { x: 920, y: 440 },
-    agents: { x: 940, y: 110 },
-    approval: { x: 520, y: 120 },
-  });
-
-  // Initial arrangement adapted to screen dimensions
-  useEffect(() => {
-    const w = dimensions.width;
-    const h = dimensions.height;
-    setPositions({
-      executing: {
-        x: Math.max(30, Math.floor(w * 0.035)),
-        y: Math.max(90, Math.floor(h * 0.12)),
-      },
-      tools: {
-        x: Math.max(30, Math.floor(w * 0.035)),
-        y: Math.max(420, Math.floor(h * 0.52)),
-      },
-      workspace: {
-        x: Math.max(500, Math.floor(w - 480)),
-        y: Math.max(420, Math.floor(h * 0.52)),
-      },
-      agents: {
-        x: Math.max(500, Math.floor(w - 450)),
-        y: Math.max(90, Math.floor(h * 0.12)),
-      },
-      approval: {
-        x: Math.max(100, Math.floor(w * 0.38)),
-        y: Math.max(90, Math.floor(h * 0.11)),
-      },
-    });
-  }, [dimensions.width, dimensions.height]);
+  const viewport = `${dimensions.width}x${dimensions.height}`;
+  const [positionOverrides, setPositionOverrides] = useState<{ viewport: string; values: Record<string, Position> } | null>(null);
+  const w = dimensions.width;
+  const h = dimensions.height;
+  const defaultPositions = {
+    executing: {
+      x: Math.max(30, Math.floor(w * 0.035)),
+      y: Math.max(90, Math.floor(h * 0.12)),
+    },
+    tools: {
+      x: Math.max(30, Math.floor(w * 0.035)),
+      y: Math.max(420, Math.floor(h * 0.52)),
+    },
+    workspace: {
+      x: Math.max(500, Math.floor(w - 480)),
+      y: Math.max(420, Math.floor(h * 0.52)),
+    },
+    agents: {
+      x: Math.max(500, Math.floor(w - 450)),
+      y: Math.max(90, Math.floor(h * 0.12)),
+    },
+    approval: {
+      x: Math.max(100, Math.floor(w * 0.38)),
+      y: Math.max(90, Math.floor(h * 0.11)),
+    },
+  };
+  const positions: Record<string, Position> = positionOverrides?.viewport === viewport
+    ? { ...defaultPositions, ...positionOverrides.values }
+    : defaultPositions;
 
   // Panel Dimensions
   const [sizes, setSizes] = useState<Record<string, PanelSize>>({
@@ -291,9 +280,12 @@ export default function NexusMultiFloatingWorkspace() {
       const newX = Math.max(10, Math.min(dimensions.width - pWidth - 10, dragRef.current.initialPos.x + dx));
       const newY = Math.max(65, Math.min(dimensions.height - 100, dragRef.current.initialPos.y + dy));
 
-      setPositions((prev) => ({
-        ...prev,
-        [k]: { x: newX, y: newY },
+      setPositionOverrides(previous => ({
+        viewport,
+        values: {
+          ...(previous?.viewport === viewport ? previous.values : {}),
+          [k]: { x: newX, y: newY },
+        },
       }));
     };
 
@@ -397,21 +389,7 @@ export default function NexusMultiFloatingWorkspace() {
     []
   );
 
-  // Live stopwatch timer driven by backend execution
-  const [elapsedMs, setElapsedMs] = useState(0);
-  useEffect(() => {
-    if (!execution?.startedAt) return;
-    const start = new Date(execution.startedAt).getTime();
-    const isRunning = !["complete", "rejected"].includes(execution.phase);
-    if (!isRunning) {
-      setElapsedMs(Math.max(100, Date.now() - start));
-      return;
-    }
-    const interval = setInterval(() => {
-      setElapsedMs(Math.max(0, Date.now() - start));
-    }, 100);
-    return () => clearInterval(interval);
-  }, [execution?.phase, execution?.startedAt]);
+  const elapsedMs = useExecutionElapsed(execution);
 
   const formattedTimer = useMemo(() => {
     const totalSeconds = Math.floor(elapsedMs / 1000);
@@ -468,7 +446,7 @@ export default function NexusMultiFloatingWorkspace() {
         }
       );
     });
-  }, [execution?.agentIds, execution?.specialistName, execution?.specialistRole, workforce]);
+  }, [execution, workforce]);
 
   // Active specialist in tabs
   const currentSpecialist = mobilizedSpecialists[activeAgentTab] || mobilizedSpecialists[0];
@@ -491,8 +469,8 @@ export default function NexusMultiFloatingWorkspace() {
         }));
         setApprovalFeedback(null);
       }, APPROVAL_OUTCOME_VISIBLE_MS);
-    } catch (err: any) {
-      setApprovalFeedback(`Error: ${err.message}`);
+    } catch (err) {
+      setApprovalFeedback(`Error: ${errorMessage(err)}`);
     } finally {
       setApprovalResolving(false);
     }

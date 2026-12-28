@@ -23,7 +23,7 @@ export async function POST(
       defaultModel?: string;
     }>(request);
 
-    let testTarget: any;
+    let testTarget: Parameters<typeof connectionService.testConnection>[1];
     if (body.connectionId) {
       testTarget = body.connectionId;
     } else if (body.providerType) {

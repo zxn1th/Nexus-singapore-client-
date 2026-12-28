@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type {
   UniversalLLMAdapter,
   AdapterConfig,
@@ -9,6 +10,30 @@ import type {
   NexusToolCall,
 } from "../types";
 import { GEMINI_DEFAULT_MODEL } from "../starter-models";
+import { errorMessage } from "@/lib/error-message";
+import { errorString } from "@/lib/error-details";
+
+type GeminiPart =
+  | { text: string }
+  | { functionResponse: { name: string; response: { content: string } } }
+  | { functionCall: { name: string; args: NexusToolCall["arguments"] } };
+
+const geminiResponse = z.object({
+  candidates: z.array(z.object({
+    content: z.object({
+      parts: z.array(z.object({
+        text: z.string().optional(),
+        functionCall: z.object({ name: z.string(), args: z.record(z.string(), z.unknown()).optional() }).optional(),
+      })).optional(),
+    }).optional(),
+    finishReason: z.string().optional(),
+  })).optional(),
+  usageMetadata: z.object({
+    promptTokenCount: z.number().optional(),
+    candidatesTokenCount: z.number().optional(),
+    totalTokenCount: z.number().optional(),
+  }).optional(),
+});
 
 export class GeminiAdapter implements UniversalLLMAdapter {
   type = "GEMINI" as const;
@@ -86,15 +111,15 @@ export class GeminiAdapter implements UniversalLLMAdapter {
         message: `Gemini connected successfully. ${modelCount} models discovered.`,
         toolCallingVerified: true,
       };
-    } catch (err: any) {
+    } catch (err) {
       const latencyMs = Date.now() - start;
-      const isAbort = err.name === "AbortError";
+      const isAbort = errorString(err, "name") === "AbortError";
       return {
         success: false,
         latencyMs,
         status: isAbort ? "UNREACHABLE" : "ERROR",
         model: config.defaultModel || GEMINI_DEFAULT_MODEL,
-        error: isAbort ? "Connection timed out." : err.message || "Failed to reach Gemini API.",
+        error: isAbort ? "Connection timed out." : errorMessage(err, "Failed to reach Gemini API."),
       };
     } finally {
       clearTimeout(timer);
@@ -165,7 +190,7 @@ export class GeminiAdapter implements UniversalLLMAdapter {
     const model = rawModel.replace(/^models\//, "");
 
     // Convert messages to Gemini format
-    const contents: any[] = [];
+    const contents: Array<{ role: "user" | "model"; parts: GeminiPart[] }> = [];
     let systemInstruction: string | undefined;
 
     for (const msg of messages) {
@@ -218,30 +243,11 @@ export class GeminiAdapter implements UniversalLLMAdapter {
     if (options.tools && options.tools.length > 0) {
       payload.tools = [
         {
-          functionDeclarations: options.tools.map((t) => {
-            const rawParams = (t.parameters || {}) as any;
-            const sanitizedParams: any = {
-              type: rawParams.type || "object",
-              properties: {},
-              required: rawParams.required || [],
-            };
-
-            if (rawParams.properties && typeof rawParams.properties === "object") {
-              for (const [pKey, pVal] of Object.entries(rawParams.properties)) {
-                const prop = { ...(pVal as any) };
-                if (prop.type === "array" && !prop.items) {
-                  prop.items = { type: "string" };
-                }
-                sanitizedParams.properties[pKey] = prop;
-              }
-            }
-
-            return {
-              name: t.name,
-              description: t.description,
-              parameters: sanitizedParams,
-            };
-          }),
+          functionDeclarations: options.tools.map((tool) => ({
+            name: tool.name,
+            description: tool.description,
+            parametersJsonSchema: tool.parameters,
+          })),
         },
       ];
     }
@@ -255,7 +261,7 @@ export class GeminiAdapter implements UniversalLLMAdapter {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
-        signal: controller.signal,
+        signal: options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal,
       });
 
       if (!response.ok) {
@@ -263,7 +269,7 @@ export class GeminiAdapter implements UniversalLLMAdapter {
         throw new Error(`Gemini API HTTP ${response.status}: ${errorText.slice(0, 300)}`);
       }
 
-      const data = (await response.json()) as any;
+      const data = geminiResponse.parse(await response.json());
       const candidate = data.candidates?.[0];
       const parts = candidate?.content?.parts || [];
 

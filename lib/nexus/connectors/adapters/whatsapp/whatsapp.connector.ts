@@ -7,6 +7,25 @@ import {
   ConnectorConnectionTestResult,
 } from "../../core/types";
 import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { errorMessage } from "@/lib/error-message";
+import { errorNumber, errorString } from "@/lib/error-details";
+
+const sendTemplateInput = z.object({
+  to: z.string().describe("Recipient phone number in E.164 format (e.g. 6591234567)"),
+  templateName: z.string().describe("Approved Meta template name"),
+  languageCode: z.string().default("en_US"),
+});
+const sendMessageInput = z.object({
+  to: z.string().describe("Recipient phone number in E.164 format"),
+  text: z.string().describe("Message text content"),
+});
+const phoneDetails = z.object({
+  display_phone_number: z.string().optional(),
+  verified_name: z.string().optional(),
+  quality_rating: z.string().optional(),
+  code_verification_status: z.string().optional(),
+});
+const messageReceipt = z.object({ messages: z.array(z.object({ id: z.string() })).optional() });
 
 export class WhatsAppBusinessConnector implements NexusConnector {
   readonly key = "whatsapp_business";
@@ -20,20 +39,25 @@ export class WhatsAppBusinessConnector implements NexusConnector {
   readonly iconKey = "whatsapp";
   readonly supportsWebhooks = true;
 
-  private static BASE_URL = "https://graph.facebook.com/v19.0";
+  private static BASE_URL = "https://graph.facebook.com/v25.0";
 
-  private getCredentials(credentials: Record<string, any>, config?: Record<string, any>) {
-    const token = credentials.apiKey || credentials.accessToken || credentials.token;
-    const phoneNumberId = config?.phoneNumberId || credentials.phoneNumberId || credentials.phoneId;
-    if (!token || !phoneNumberId) {
+  private getCredentials(credentials: Record<string, unknown>, config?: Record<string, unknown>) {
+    const token = [credentials.apiKey, credentials.accessToken, credentials.token]
+      .find((value): value is string => typeof value === "string" && Boolean(value.trim()));
+    const rawPhoneNumberId = config?.phoneNumberId || credentials.phoneNumberId || credentials.phoneId;
+    if (!token || (typeof rawPhoneNumberId !== "string" && typeof rawPhoneNumberId !== "number")) {
       throw new Error("WhatsApp Cloud API Access Token and Phone Number ID are required.");
+    }
+    const phoneNumberId = String(rawPhoneNumberId).trim();
+    if (!/^\d+$/.test(phoneNumberId)) {
+      throw new Error("Enter the numeric Phone Number ID from Meta’s WhatsApp API Setup page.");
     }
     return { token, phoneNumberId };
   }
 
   async testConnection(
-    credentials: Record<string, any>,
-    config?: Record<string, any>
+    credentials: Record<string, unknown>,
+    config?: Record<string, unknown>
   ): Promise<ConnectorConnectionTestResult> {
     const startTime = Date.now();
     try {
@@ -51,21 +75,21 @@ export class WhatsAppBusinessConnector implements NexusConnector {
         };
       }
 
-      const data = (await res.json()) as any;
+      const data = phoneDetails.parse(await res.json());
       const phoneDisplay = data.display_phone_number || phoneNumberId;
       return {
         success: true,
         status: "CONNECTED",
         accountIdentifier: `${phoneDisplay} (${data.verified_name || "Verified"})`,
         latencyMs: Date.now() - startTime,
-        message: `Verified WhatsApp Business number ${phoneDisplay} (${data.quality_rating || "GREEN"}).`,
+        message: `Verified WhatsApp Business number ${phoneDisplay}.`,
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "ERROR",
         latencyMs: Date.now() - startTime,
-        error: err.message,
+        error: errorMessage(err, ""),
       };
     }
   }
@@ -88,11 +112,7 @@ export class WhatsAppBusinessConnector implements NexusConnector {
         actionClass: "SEND_EXTERNAL",
         riskLevel: "HIGH",
         requiredScopes: [],
-        inputSchema: z.object({
-          to: z.string().describe("Recipient phone number in E.164 format (e.g. 6591234567)"),
-          templateName: z.string().describe("Approved Meta template name"),
-          languageCode: z.string().default("en_US"),
-        }),
+        inputSchema: sendTemplateInput,
       },
       {
         key: "whatsapp.send_message",
@@ -101,10 +121,7 @@ export class WhatsAppBusinessConnector implements NexusConnector {
         actionClass: "SEND_EXTERNAL",
         riskLevel: "HIGH",
         requiredScopes: [],
-        inputSchema: z.object({
-          to: z.string().describe("Recipient phone number in E.164 format"),
-          text: z.string().describe("Message text content"),
-        }),
+        inputSchema: sendMessageInput,
       },
     ];
   }
@@ -112,7 +129,7 @@ export class WhatsAppBusinessConnector implements NexusConnector {
   async executeTool(
     toolKey: string,
     context: ConnectorExecutionContext,
-    input: Record<string, any>
+    input: Record<string, unknown>
   ): Promise<ConnectorToolResult> {
     try {
       const { token, phoneNumberId } = this.getCredentials(context.credentials, context.config);
@@ -128,7 +145,7 @@ export class WhatsAppBusinessConnector implements NexusConnector {
           });
           if (!res.ok) throw new ConnectorHttpError(res.status, "GET_PHONE_FAILED", "Failed to get phone info.");
 
-          const data = (await res.json()) as any;
+          const data = phoneDetails.parse(await res.json());
           return {
             success: true,
             status: "SUCCESS",
@@ -145,18 +162,19 @@ export class WhatsAppBusinessConnector implements NexusConnector {
         }
 
         case "whatsapp.send_template": {
-          if (!input.__nexus_approved) {
+          const { to, templateName, languageCode } = sendTemplateInput.parse(input);
+          if (input.__nexus_approved !== true) {
             return {
               success: false,
               status: "APPROVAL_REQUIRED",
               preparedPayload: {
                 action: "SEND_WHATSAPP_TEMPLATE",
-                to: input.to,
-                templateName: input.templateName,
+                to,
+                templateName,
                 connectionId: context.connectionId,
               },
               data: {
-                message: `Ready to send WhatsApp template '${input.templateName}' to ${input.to}. Awaiting approval.`,
+                message: `Ready to send WhatsApp template '${templateName}' to ${to}. Awaiting approval.`,
               },
               fetchedAt: new Date().toISOString(),
               isLive: true,
@@ -165,11 +183,11 @@ export class WhatsAppBusinessConnector implements NexusConnector {
 
           const body = {
             messaging_product: "whatsapp",
-            to: input.to.replace(/^\+/, ""),
+            to: to.replace(/^\+/, ""),
             type: "template",
             template: {
-              name: input.templateName,
-              language: { code: input.languageCode || "en_US" },
+              name: templateName,
+              language: { code: languageCode || "en_US" },
             },
           };
 
@@ -181,29 +199,30 @@ export class WhatsAppBusinessConnector implements NexusConnector {
 
           if (!res.ok) throw new ConnectorHttpError(res.status, "SEND_FAILED", "Failed to send template message.");
 
-          const data = (await res.json()) as any;
+          const data = messageReceipt.safeParse(await res.json().catch(() => null)).data;
           return {
             success: true,
             status: "SUCCESS",
-            data: { messageId: data.messages?.[0]?.id, status: "SENT" },
+            data: { messageId: data?.messages?.[0]?.id, status: "SENT" },
             fetchedAt: new Date().toISOString(),
             isLive: true,
           };
         }
 
         case "whatsapp.send_message": {
-          if (!input.__nexus_approved) {
+          const { to, text } = sendMessageInput.parse(input);
+          if (input.__nexus_approved !== true) {
             return {
               success: false,
               status: "APPROVAL_REQUIRED",
               preparedPayload: {
                 action: "SEND_WHATSAPP_TEXT",
-                to: input.to,
-                text: input.text,
+                to,
+                text,
                 connectionId: context.connectionId,
               },
               data: {
-                message: `Ready to send WhatsApp message to ${input.to}. Awaiting approval.`,
+                message: `Ready to send WhatsApp message to ${to}. Awaiting approval.`,
               },
               fetchedAt: new Date().toISOString(),
               isLive: true,
@@ -212,9 +231,9 @@ export class WhatsAppBusinessConnector implements NexusConnector {
 
           const body = {
             messaging_product: "whatsapp",
-            to: input.to.replace(/^\+/, ""),
+            to: to.replace(/^\+/, ""),
             type: "text",
-            text: { body: input.text },
+            text: { body: text },
           };
 
           const res = await connectorFetch(`${WhatsAppBusinessConnector.BASE_URL}/${phoneNumberId}/messages`, {
@@ -225,11 +244,11 @@ export class WhatsAppBusinessConnector implements NexusConnector {
 
           if (!res.ok) throw new ConnectorHttpError(res.status, "SEND_FAILED", "Failed to send WhatsApp message.");
 
-          const data = (await res.json()) as any;
+          const data = messageReceipt.safeParse(await res.json().catch(() => null)).data;
           return {
             success: true,
             status: "SUCCESS",
-            data: { messageId: data.messages?.[0]?.id, status: "SENT" },
+            data: { messageId: data?.messages?.[0]?.id, status: "SENT" },
             fetchedAt: new Date().toISOString(),
             isLive: true,
           };
@@ -244,14 +263,14 @@ export class WhatsAppBusinessConnector implements NexusConnector {
             isLive: true,
           };
       }
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "FAILED",
         error: {
-          code: err.code || "CONNECTOR_ERROR",
-          message: err.message || "WhatsApp error.",
-          retryAfterMs: err.retryAfterMs,
+          code: errorString(err, "code") || "CONNECTOR_ERROR",
+          message: errorMessage(err, "WhatsApp error."),
+          retryAfterMs: errorNumber(err, "retryAfterMs"),
         },
         fetchedAt: new Date().toISOString(),
         isLive: true,

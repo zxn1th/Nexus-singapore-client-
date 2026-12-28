@@ -59,7 +59,7 @@ export default function HelpButton() {
             position: "absolute",
             top: "calc(100% + 8px)",
             right: 0,
-            width: "min(320px, 90vw)",
+            width: "min(320px, calc(100vw - 76px))",
             zIndex: 9970,
             padding: "14px 16px",
             borderRadius: "10px",

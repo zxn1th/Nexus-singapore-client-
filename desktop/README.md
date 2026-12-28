@@ -64,8 +64,9 @@ NEXUS AI OS.exe / .app / AppImage
 
 Environment variables for the shell (all optional): `NEXUS_DESKTOP_USER_DATA` (data folder
 override), `NEXUS_DESKTOP_APP_DIR` (bundle location in dev), `NEXUS_DESKTOP_RUN_IN_PLACE=1` (dev:
-skip the runtime copy), `NEXUS_DESKTOP_SMOKE=1` / `--smoke-test`, `NEXUS_SMOKE_USERNAME`,
-`NEXUS_SMOKE_PASSWORD`.
+skip the runtime copy). Run smoke checks through `npm run desktop:smoke`. The launcher creates
+a disposable profile with a marker checked by the shell before startup. To keep reports outside
+`dist`, set `NEXUS_SMOKE_OUTPUT_DIR` to a fresh output directory.
 
 ## Singapore case pilot
 

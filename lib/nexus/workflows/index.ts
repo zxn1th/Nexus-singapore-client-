@@ -1,3 +1,4 @@
+import type { AIProvider } from "@/lib/ai/types";
 import { WorkflowExecutionResult, WorkflowKind, isDemoWorkflowsEnabled } from "./types";
 import { executeDocumentDataWorkflow } from "./data-workflow";
 import { executeTravelPlanningWorkflow } from "./travel-workflow";
@@ -46,7 +47,7 @@ export function detectSpecializedWorkflow(command: string): WorkflowKind | null 
 export async function tryExecuteSpecializedWorkflow(
   command: string,
   options?: {
-    aiProvider?: any;
+    aiProvider?: Pick<AIProvider, "generate">;
     workspaceContext?: Record<string, unknown>;
     /** Receives the workflow's real connector calls (only the travel workflow makes any) */
     onToolEvent?: (event: ToolExecutionEvent) => void;

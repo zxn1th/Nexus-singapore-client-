@@ -19,6 +19,7 @@ import {
   sgToday,
   type InvoiceView,
 } from "../../../invoices/invoices";
+import { errorMessage } from "@/lib/error-message";
 
 /**
  * Invoices with a PayNow QR code. The user's own PayNow details go on every invoice, so the
@@ -27,6 +28,9 @@ import {
  */
 
 const NOTE = "NEXUS does not send invoices or touch money. The customer pays straight into your PayNow.";
+
+const invoiceStatus = z.enum(["UNPAID", "PAID", "CANCELLED"]);
+const invoicePaidOn = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional();
 
 function brief(inv: InvoiceView, today: string) {
   return { id: inv.id, number: inv.number, customer: inv.customerName, total: money(inv.total), issuedOn: inv.issuedOn, dueOn: inv.dueOn, status: dueText(inv, today).text };
@@ -64,7 +68,7 @@ export class PayNowInvoicesConnector implements NexusConnector {
         key: "invoice.list",
         name: "List Invoices",
         description: "List invoices, newest first. status UNPAID shows who still owes money.",
-        inputSchema: z.object({ status: z.enum(["UNPAID", "PAID", "CANCELLED"]).optional(), limit: z.number().int().min(1).max(50).optional() }),
+        inputSchema: z.object({ status: invoiceStatus.optional(), limit: z.number().int().min(1).max(50).optional() }),
       },
       {
         ...base,
@@ -78,7 +82,7 @@ export class PayNowInvoicesConnector implements NexusConnector {
         key: "invoice.mark_paid",
         name: "Mark an Invoice Paid",
         description: "Mark an invoice as paid when the user says the money came in. paidOn defaults to today.",
-        inputSchema: z.object({ invoice: ref, paidOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }),
+        inputSchema: z.object({ invoice: ref, paidOn: invoicePaidOn }),
       },
       {
         ...base,
@@ -90,7 +94,7 @@ export class PayNowInvoicesConnector implements NexusConnector {
     ];
   }
 
-  async executeTool(toolKey: string, context: ConnectorExecutionContext, input: Record<string, any>): Promise<ConnectorToolResult> {
+  async executeTool(toolKey: string, context: ConnectorExecutionContext, input: Record<string, unknown>): Promise<ConnectorToolResult> {
     const fetchedAt = new Date().toISOString();
     const ws = context.workspaceId;
     const today = sgToday();
@@ -111,7 +115,9 @@ export class PayNowInvoicesConnector implements NexusConnector {
           return ok({ ...brief(inv, today), items: inv.items, message: `Invoice ${inv.number} made, with a PayNow QR code for ${money(inv.total)}. NEXUS has not sent it to the customer. ${where}` });
         }
         case "invoice.list": {
-          const list = await listInvoices(ws, { status: input?.status, limit: Number(input?.limit) || 20 });
+          const status = invoiceStatus.optional().safeParse(input.status);
+          if (!status.success) return fail("INVALID_INPUT", "Choose UNPAID, PAID, or CANCELLED.");
+          const list = await listInvoices(ws, { status: status.data, limit: Number(input.limit) || 20 });
           return ok({ count: list.length, invoices: list.map((i) => brief(i, today)) });
         }
         case "invoice.unpaid": {
@@ -122,7 +128,9 @@ export class PayNowInvoicesConnector implements NexusConnector {
         case "invoice.mark_paid": {
           const found = await one(String(input.invoice || ""));
           if ("success" in found) return found;
-          const inv = await setInvoiceStatus(ws, found.id, "PAID", input.paidOn);
+          const paidOn = invoicePaidOn.safeParse(input.paidOn);
+          if (!paidOn.success) return fail("INVALID_INPUT", "Enter the paid date as YYYY-MM-DD.");
+          const inv = await setInvoiceStatus(ws, found.id, "PAID", paidOn.data);
           return ok({ ...brief(inv, today), message: `${inv.number} marked as paid. NEXUS stops reminding you about it.` });
         }
         case "invoice.cancel": {
@@ -134,9 +142,9 @@ export class PayNowInvoicesConnector implements NexusConnector {
         default:
           return fail("UNKNOWN_TOOL", `Tool ${toolKey} is not supported by ${this.name}.`);
       }
-    } catch (err: any) {
-      if (err instanceof InvoiceInputError) return fail("INVALID_INPUT", err.message);
-      return fail("INVOICE_TOOL_FAILED", err?.message || "The invoice could not be saved.");
+    } catch (err) {
+      if (err instanceof InvoiceInputError) return fail("INVALID_INPUT", errorMessage(err, ""));
+      return fail("INVOICE_TOOL_FAILED", errorMessage(err, "The invoice could not be saved."));
     }
   }
 }

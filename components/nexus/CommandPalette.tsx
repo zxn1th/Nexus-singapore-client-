@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Activity, Bot, Fingerprint, Layers3, Network, Plus, Search, Settings, ShieldCheck, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { Bot, Fingerprint, Layers3, Network, Plus, Search, Settings, ShieldCheck, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { useNexus } from "@/lib/nexus/store";
 import { IconControl, useFocusLayer } from "./Primitives";
 
@@ -25,8 +25,7 @@ export default function CommandPalette() {
       hint: "Owner overview",
       icon: Network,
       run: () => {
-        enter(null);
-        router.push("/app");
+        if (enter(null)) router.push("/app?all=1");
       },
     },
     {
@@ -42,8 +41,7 @@ export default function CommandPalette() {
       hint: w.type === "PERSONAL" ? "Personal workspace" : "Business workspace",
       icon: Fingerprint,
       run: () => {
-        enter(w.id);
-        router.push(`/app/w/${w.id}`);
+        if (enter(w.id)) router.push(`/app/w/${encodeURIComponent(w.id)}`);
       },
     })),
     ...(workspaceId ? [
@@ -101,8 +99,10 @@ export default function CommandPalette() {
           if (["ArrowDown", "ArrowUp"].includes(e.key)) {
             e.preventDefault();
             const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>(".palette-option"));
+            if (!buttons.length) return;
             const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
-            buttons[(index + (e.key === "ArrowDown" ? 1 : buttons.length - 1)) % buttons.length]?.focus();
+            const next = e.key === "ArrowDown" ? index + 1 : (index < 0 ? buttons.length - 1 : index - 1);
+            buttons[(next + buttons.length) % buttons.length]?.focus();
           }
           if (e.key === "Enter" && e.target instanceof HTMLInputElement && actions[0]) {
             actions[0].run();

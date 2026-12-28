@@ -1,10 +1,5 @@
 import { prisma } from "../prisma";
-import type {
-  LLMProviderType,
-  LLMConnectionStatus,
-  LLMProviderConnection,
-  LLMModelProfile,
-} from "@prisma/client";
+import type { Prisma, LLMProviderType, LLMConnectionStatus, LLMProviderConnection } from "@prisma/client";
 import { encryptApiKey, decryptApiKey, maskApiKey } from "./crypto";
 import { validateAndNormalizeBaseUrl } from "./security";
 import { trackUsage } from "../nexus/telemetry/client";
@@ -75,7 +70,7 @@ export interface ResolvedProviderRuntime {
   config: AdapterConfig;
   model: string;
   connectionId?: string;
-  providerType: LLMProviderType;
+  providerType: LLMProviderType | "DETERMINISTIC";
   supportsTools: boolean;
   source: "AGENT_OVERRIDE" | "WORKSPACE_DEFAULT" | "USER_DEFAULT" | "SYSTEM_ENV";
 }
@@ -85,7 +80,7 @@ export class ConnectionService {
    * List connections accessible to the workspace
    */
   async listConnections(workspaceId: string, userId?: string): Promise<SafeConnectionViewModel[]> {
-    const whereConditions: any[] = [{ workspaceId }];
+    const whereConditions: Prisma.LLMProviderConnectionWhereInput[] = [{ workspaceId }];
     if (userId) {
       whereConditions.push({ userId, workspaceId: null });
     }
@@ -429,17 +424,11 @@ export class ConnectionService {
         adapter,
         config: { defaultModel: "nexus-deterministic-v2" },
         model: "nexus-deterministic-v2",
-        providerType: "DETERMINISTIC" as any,
+        providerType: "DETERMINISTIC",
         supportsTools: true,
         source: "SYSTEM_ENV",
       };
     }
-
-    // Check workspace privacy policy if configured
-    const workspace = await prisma.workspace.findUnique({
-      where: { id: workspaceId },
-    });
-    const isLocalOnly = ((workspace as any)?.settings as any)?.aiPolicy === "LOCAL_ONLY";
 
     // 1. Check Agent Deployment override
     if (options?.agentDeploymentId) {
@@ -447,18 +436,21 @@ export class ConnectionService {
         where: { id: options.agentDeploymentId, workspaceId },
       });
 
-      const rawConfig = (deployment as any)?.configuration;
-      if (rawConfig) {
-        const cfg = typeof rawConfig === "string" ? JSON.parse(rawConfig) : rawConfig;
+      let cfg: { providerConnectionId?: string; modelId?: string } | undefined;
+      if (deployment?.configuration) {
+        try {
+          cfg = JSON.parse(deployment.configuration);
+        } catch {
+          // A legacy malformed override can still use the workspace provider.
+        }
+      }
+      if (cfg) {
         if (cfg.providerConnectionId) {
           const conn = await prisma.lLMProviderConnection.findFirst({
             where: { id: cfg.providerConnectionId, workspaceId },
             include: { models: true },
           });
           if (conn) {
-            if (isLocalOnly && conn.providerType !== "OLLAMA") {
-              throw new Error("Workspace is configured as LOCAL_ONLY. Cloud AI provider is rejected.");
-            }
             const adapter = universalProviderRegistry.getAdapter(conn.providerType);
             const apiKey = conn.encryptedApiKey ? decryptApiKey(conn.encryptedApiKey) : "";
             const model = cfg.modelId || conn.models[0]?.modelId || "default";
@@ -479,7 +471,7 @@ export class ConnectionService {
     }
 
     // 1b. Check stored settings from file store (nexus-ai-settings.json) for this workspace first
-    const stored = getStoredSettings(workspaceId) || getStoredSettings();
+    const stored = getStoredSettings(workspaceId);
     if (stored?.apiKey && stored.apiKey.trim().length > 0) {
       let provType: LLMProviderType = "OPENAI";
       const key = stored.apiKey.trim();
@@ -512,180 +504,103 @@ export class ConnectionService {
       };
     }
 
-    // 2. Check Workspace Default Connection (excluding UNREACHABLE or INVALID)
-    const wsDefault = await prisma.lLMProviderConnection.findFirst({
-      where: { workspaceId, isDefault: true, status: { notIn: ["UNREACHABLE", "INVALID_KEY", "ERROR"] } },
+    // Workspace providers take priority over the actor's own unscoped connection.
+    // Connections attached to a different workspace belong to that workspace.
+    const usableStatus = { notIn: ["UNREACHABLE", "INVALID_KEY", "MISCONFIGURED", "ERROR"] satisfies LLMConnectionStatus[] };
+    const byPreference = [{ isDefault: "desc" as const }, { priority: "desc" as const }];
+    const workspaceConnection = workspaceId ? await prisma.lLMProviderConnection.findFirst({
+      where: { workspaceId, status: usableStatus },
       include: { models: true },
-    });
-
-    if (wsDefault) {
-      if (isLocalOnly && wsDefault.providerType !== "OLLAMA") {
-        throw new Error("Workspace is configured as LOCAL_ONLY. Cloud AI provider is rejected.");
-      }
-      const adapter = universalProviderRegistry.getAdapter(wsDefault.providerType);
-      const apiKey = wsDefault.encryptedApiKey ? decryptApiKey(wsDefault.encryptedApiKey) : "";
-      const model = wsDefault.models.find((m) => m.enabled)?.modelId || wsDefault.models[0]?.modelId || "default";
-      const supportsTools = await adapter.supportsTools(model, { apiKey, baseUrl: wsDefault.baseUrl || undefined });
+      orderBy: byPreference,
+    }) : null;
+    const personalConnection = !workspaceConnection && options?.userId ? await prisma.lLMProviderConnection.findFirst({
+      where: { workspaceId: null, userId: options.userId, status: usableStatus },
+      include: { models: true },
+      orderBy: byPreference,
+    }) : null;
+    const connection = workspaceConnection ?? personalConnection;
+    if (connection) {
+      const adapter = universalProviderRegistry.getAdapter(connection.providerType);
+      const apiKey = connection.encryptedApiKey ? decryptApiKey(connection.encryptedApiKey) : "";
+      const model = connection.models.find((item) => item.enabled)?.modelId || connection.models[0]?.modelId || "default";
+      const baseUrl = connection.baseUrl || undefined;
+      const supportsTools = await adapter.supportsTools(model, { apiKey, baseUrl });
 
       return {
         adapter,
-        config: { apiKey, baseUrl: wsDefault.baseUrl || undefined, defaultModel: model },
+        config: { apiKey, baseUrl, defaultModel: model },
         model,
-        connectionId: wsDefault.id,
-        providerType: wsDefault.providerType,
+        connectionId: connection.id,
+        providerType: connection.providerType,
         supportsTools: Boolean(supportsTools),
-        source: "WORKSPACE_DEFAULT",
+        source: workspaceConnection ? "WORKSPACE_DEFAULT" : "USER_DEFAULT",
       };
     }
 
-    // 3. Check any configured connection in this workspace
-    const anyWsConn = await prisma.lLMProviderConnection.findFirst({
-      where: { workspaceId },
-      include: { models: true },
-      orderBy: { priority: "desc" },
-    });
-
-    if (anyWsConn) {
-      if (isLocalOnly && anyWsConn.providerType !== "OLLAMA") {
-        throw new Error("Workspace is configured as LOCAL_ONLY. Cloud AI provider is rejected.");
-      }
-      const adapter = universalProviderRegistry.getAdapter(anyWsConn.providerType);
-      const apiKey = anyWsConn.encryptedApiKey ? decryptApiKey(anyWsConn.encryptedApiKey) : "";
-      const model = anyWsConn.models[0]?.modelId || "default";
-      const supportsTools = await adapter.supportsTools(model, { apiKey, baseUrl: anyWsConn.baseUrl || undefined });
-
+    // System environment credentials are explicitly shared by this deployment.
+    // NVIDIA ENV
+    if (process.env.NVIDIA_API_KEY && process.env.NVIDIA_API_KEY.trim().length > 0) {
+      const adapter = universalProviderRegistry.getAdapter("NVIDIA");
       return {
         adapter,
-        config: { apiKey, baseUrl: anyWsConn.baseUrl || undefined, defaultModel: model },
-        model,
-        connectionId: anyWsConn.id,
-        providerType: anyWsConn.providerType,
-        supportsTools: Boolean(supportsTools),
-        source: "WORKSPACE_DEFAULT",
+        config: { apiKey: process.env.NVIDIA_API_KEY.trim(), defaultModel: NVIDIA_DEFAULT_MODEL },
+        model: NVIDIA_DEFAULT_MODEL,
+        providerType: "NVIDIA",
+        supportsTools: true,
+        source: "SYSTEM_ENV",
       };
     }
 
-    // 3b. Check user-accessible workspaces for any active connection
-    if (options?.userId) {
-      const userWorkspaces = await prisma.workspaceMember.findMany({
-        where: { userId: options.userId },
-        select: { workspaceId: true },
-      });
-      const wsIds = userWorkspaces.map((m: { workspaceId: string }) => m.workspaceId);
-      if (wsIds.length > 0) {
-        const userWsConn = await prisma.lLMProviderConnection.findFirst({
-          where: { workspaceId: { in: wsIds } },
-          include: { models: true },
-          orderBy: [{ isDefault: "desc" }, { priority: "desc" }],
-        });
-        if (userWsConn) {
-          const adapter = universalProviderRegistry.getAdapter(userWsConn.providerType);
-          const apiKey = userWsConn.encryptedApiKey ? decryptApiKey(userWsConn.encryptedApiKey) : "";
-          const model = userWsConn.models.find((m) => m.enabled)?.modelId || userWsConn.models[0]?.modelId || "default";
-          const supportsTools = await adapter.supportsTools(model, { apiKey, baseUrl: userWsConn.baseUrl || undefined });
-
-          return {
-            adapter,
-            config: { apiKey, baseUrl: userWsConn.baseUrl || undefined, defaultModel: model },
-            model,
-            connectionId: userWsConn.id,
-            providerType: userWsConn.providerType,
-            supportsTools: Boolean(supportsTools),
-            source: "USER_DEFAULT",
-          };
-        }
-      }
-    }
-
-    // 3c. Check ANY configured database connection with an active encrypted API key
-    const anyActiveDbConn = await prisma.lLMProviderConnection.findFirst({
-      where: { encryptedApiKey: { not: null } },
-      include: { models: true },
-      orderBy: [{ isDefault: "desc" }, { priority: "desc" }],
-    });
-    if (anyActiveDbConn) {
-      const adapter = universalProviderRegistry.getAdapter(anyActiveDbConn.providerType);
-      const apiKey = anyActiveDbConn.encryptedApiKey ? decryptApiKey(anyActiveDbConn.encryptedApiKey) : "";
-      const model = anyActiveDbConn.models.find((m) => m.enabled)?.modelId || anyActiveDbConn.models[0]?.modelId || "default";
-      const supportsTools = await adapter.supportsTools(model, { apiKey, baseUrl: anyActiveDbConn.baseUrl || undefined });
-
+    // OpenAI ENV
+    if (process.env.OPENAI_API_KEY && process.env.OPENAI_API_KEY.trim().length > 0) {
+      const adapter = universalProviderRegistry.getAdapter("OPENAI");
       return {
         adapter,
-        config: { apiKey, baseUrl: anyActiveDbConn.baseUrl || undefined, defaultModel: model },
-        model,
-        connectionId: anyActiveDbConn.id,
-        providerType: anyActiveDbConn.providerType,
-        supportsTools: Boolean(supportsTools),
-        source: "USER_DEFAULT",
+        config: { apiKey: process.env.OPENAI_API_KEY.trim(), defaultModel: "gpt-4o-mini" },
+        model: "gpt-4o-mini",
+        providerType: "OPENAI",
+        supportsTools: true,
+        source: "SYSTEM_ENV",
       };
     }
 
-    // 4. System ENV Provider Fallback (unless LOCAL_ONLY)
-    if (!isLocalOnly) {
-      // NVIDIA ENV
-      if (process.env.NVIDIA_API_KEY && process.env.NVIDIA_API_KEY.trim().length > 0) {
-        const adapter = universalProviderRegistry.getAdapter("NVIDIA");
-        return {
-          adapter,
-          config: { apiKey: process.env.NVIDIA_API_KEY.trim(), defaultModel: NVIDIA_DEFAULT_MODEL },
-          model: NVIDIA_DEFAULT_MODEL,
-          providerType: "NVIDIA",
-          supportsTools: true,
-          source: "SYSTEM_ENV",
-        };
-      }
+    // Anthropic ENV
+    if (process.env.ANTHROPIC_API_KEY && process.env.ANTHROPIC_API_KEY.trim().length > 0) {
+      const adapter = universalProviderRegistry.getAdapter("ANTHROPIC");
+      return {
+        adapter,
+        config: { apiKey: process.env.ANTHROPIC_API_KEY.trim(), defaultModel: "claude-opus-5-5" },
+        model: "claude-opus-5-5",
+        providerType: "ANTHROPIC",
+        supportsTools: true,
+        source: "SYSTEM_ENV",
+      };
+    }
 
-      // OpenAI ENV
-      if (process.env.OPENAI_API_KEY && process.env.OPENAI_API_KEY.trim().length > 0) {
-        const adapter = universalProviderRegistry.getAdapter("OPENAI");
-        return {
-          adapter,
-          config: { apiKey: process.env.OPENAI_API_KEY.trim(), defaultModel: "gpt-4o-mini" },
-          model: "gpt-4o-mini",
-          providerType: "OPENAI",
-          supportsTools: true,
-          source: "SYSTEM_ENV",
-        };
-      }
+    // OpenRouter ENV
+    if (process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY.trim().length > 0) {
+      const adapter = universalProviderRegistry.getAdapter("OPENROUTER");
+      return {
+        adapter,
+        config: { apiKey: process.env.OPENROUTER_API_KEY.trim(), defaultModel: "meta-llama/llama-3.1-70b-instruct" },
+        model: "meta-llama/llama-3.1-70b-instruct",
+        providerType: "OPENROUTER",
+        supportsTools: true,
+        source: "SYSTEM_ENV",
+      };
+    }
 
-      // Anthropic ENV
-      if (process.env.ANTHROPIC_API_KEY && process.env.ANTHROPIC_API_KEY.trim().length > 0) {
-        const adapter = universalProviderRegistry.getAdapter("ANTHROPIC");
-        return {
-          adapter,
-          config: { apiKey: process.env.ANTHROPIC_API_KEY.trim(), defaultModel: "claude-opus-5-5" },
-          model: "claude-opus-5-5",
-          providerType: "ANTHROPIC",
-          supportsTools: true,
-          source: "SYSTEM_ENV",
-        };
-      }
-
-      // OpenRouter ENV
-      if (process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY.trim().length > 0) {
-        const adapter = universalProviderRegistry.getAdapter("OPENROUTER");
-        return {
-          adapter,
-          config: { apiKey: process.env.OPENROUTER_API_KEY.trim(), defaultModel: "meta-llama/llama-3.1-70b-instruct" },
-          model: "meta-llama/llama-3.1-70b-instruct",
-          providerType: "OPENROUTER",
-          supportsTools: true,
-          source: "SYSTEM_ENV",
-        };
-      }
-
-      // Gemini ENV
-      if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0) {
-        const adapter = universalProviderRegistry.getAdapter("GEMINI");
-        return {
-          adapter,
-          config: { apiKey: process.env.GEMINI_API_KEY.trim(), defaultModel: GEMINI_DEFAULT_MODEL },
-          model: GEMINI_DEFAULT_MODEL,
-          providerType: "GEMINI",
-          supportsTools: true,
-          source: "SYSTEM_ENV",
-        };
-      }
+    // Gemini ENV
+    if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0) {
+      const adapter = universalProviderRegistry.getAdapter("GEMINI");
+      return {
+        adapter,
+        config: { apiKey: process.env.GEMINI_API_KEY.trim(), defaultModel: GEMINI_DEFAULT_MODEL },
+        model: GEMINI_DEFAULT_MODEL,
+        providerType: "GEMINI",
+        supportsTools: true,
+        source: "SYSTEM_ENV",
+      };
     }
 
     // Check Local Ollama fallback if running
@@ -714,7 +629,7 @@ export class ConnectionService {
       adapter: deterministic,
       config: { defaultModel: "nexus-deterministic-v2" },
       model: "nexus-deterministic-v2",
-      providerType: "DETERMINISTIC" as any,
+      providerType: "DETERMINISTIC",
       supportsTools: true,
       source: "SYSTEM_ENV",
     };

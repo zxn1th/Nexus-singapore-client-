@@ -7,7 +7,6 @@ import { AiNotConfiguredError, deterministicFallbackAllowed } from "./fallback-p
 
 // Workspace or singleton provider cache
 const providerCache = new Map<string, AIProvider>();
-let defaultProvider: AIProvider | null = null;
 
 /** Stands in where no real model is configured in the shipped app: every call says "connect an AI". */
 class UnconfiguredProvider implements AIProvider {

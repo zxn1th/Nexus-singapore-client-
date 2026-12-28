@@ -1,4 +1,5 @@
 import { SourceRecord } from "../types";
+import { errorMessage } from "@/lib/error-message";
 
 /**
  * YouTube Research Handler
@@ -34,7 +35,7 @@ export async function retrieveYouTubeSource(videoUrl: string): Promise<SourceRec
     let author = "YouTube Creator";
 
     if (metaRes.ok) {
-      const meta = (await metaRes.json()) as any;
+      const meta: { title?: string; author_name?: string } = await metaRes.json();
       if (meta.title) title = meta.title;
       if (meta.author_name) author = meta.author_name;
     }
@@ -59,8 +60,8 @@ export async function retrieveYouTubeSource(videoUrl: string): Promise<SourceRec
         const html = await watchRes.text();
         const timedTextMatch = html.match(/"captionTracks":\s*(\[.*?\])/);
         if (timedTextMatch && timedTextMatch[1]) {
-          const tracks = JSON.parse(timedTextMatch[1]);
-          const englishTrack = tracks.find((t: any) => t.languageCode === "en" || t.vssId?.includes(".en")) || tracks[0];
+          const tracks: { languageCode?: string; vssId?: string; baseUrl?: string }[] = JSON.parse(timedTextMatch[1]);
+          const englishTrack = tracks.find((t) => t.languageCode === "en" || t.vssId?.includes(".en")) || tracks[0];
           if (englishTrack?.baseUrl) {
             const captionRes = await fetch(englishTrack.baseUrl, {
               signal: AbortSignal.timeout(5000),
@@ -101,14 +102,14 @@ export async function retrieveYouTubeSource(videoUrl: string): Promise<SourceRec
       reliability: transcriptAvailable ? "VERIFIED_PRIMARY" : "QUALITATIVE_EVIDENCE",
       limitations,
     };
-  } catch (err: any) {
+  } catch (err) {
     return {
       url: canonicalUrl,
       title: `YouTube Video: ${videoId}`,
       platform: "youtube",
       retrievedAt,
       reliability: "INFERRED_CANDIDATE",
-      limitations: `Failed to fetch live YouTube metadata (${err.message || "Network timeout"}).`,
+      limitations: `Failed to fetch live YouTube metadata (${errorMessage(err, "Network timeout")}).`,
     };
   }
 }

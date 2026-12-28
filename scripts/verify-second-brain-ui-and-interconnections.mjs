@@ -1,5 +1,4 @@
 import fs from "fs";
-import path from "path";
 
 const BASE_URL = "http://localhost:3000";
 const WORKSPACE_ID = "cmuzt2nc00001w1qcua4ui6oq"; // Personal workspace in database

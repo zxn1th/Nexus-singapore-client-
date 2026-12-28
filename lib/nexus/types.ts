@@ -33,13 +33,21 @@ export interface ToolRouteItem {
   durationMs?: number;
   message?: string;
   riskLevel?: string;
-  data?: any;
+  data?: unknown;
 }
 export interface AvailableConnector {
   key: string;
   name: string;
   isPublic: boolean;
   toolCount: number;
+}
+export interface ApprovalDetails {
+  recipient?: string;
+  connectorName?: string;
+  amount?: number;
+  totalAmountSgd?: number;
+  itemizedBreakdown?: Array<{ item: string; amountSgd: number }>;
+  paymentMethodMasked?: string;
 }
 export interface Execution {
   id: string;
@@ -72,7 +80,7 @@ export interface Execution {
     pendingActionId: string;
     summary: string;
     riskLevel: string;
-    details: Record<string, any>;
+    details: ApprovalDetails;
   } | null;
 }
 export interface ActivityEvent { id: string; timestamp: string; workspaceId: string; actor: string; action: string; kind: "task" | "agent" | "connector" | "approval"; }

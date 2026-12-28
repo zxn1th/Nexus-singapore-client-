@@ -19,12 +19,7 @@ export class NexusBotRegistry {
   }
 
   get(id: string): NexusBotAgentContract | undefined {
-    return (
-      this.agents.get(id) ||
-      (id.includes("social")
-        ? this.agents.get("nexus-social-media") || this.agents.get("social_media")
-        : undefined)
-    );
+    return this.agents.get(id);
   }
 
   getTeam(id: string): NexusBotTeamContract | undefined {
@@ -32,11 +27,7 @@ export class NexusBotRegistry {
   }
 
   has(id: string): boolean {
-    if (this.agents.has(id)) return true;
-    if (id.includes("social")) {
-      return this.agents.has("nexus-social-media") || this.agents.has("social_media");
-    }
-    return false;
+    return this.agents.has(id);
   }
 
   listAgents(category?: string): NexusBotAgentContract[] {

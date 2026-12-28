@@ -1,3 +1,5 @@
+import { errorMessage } from "@/lib/error-message";
+import { errorString } from "@/lib/error-details";
 import { prisma } from "../../prisma";
 import { toolRegistry } from "./registry";
 import type { NexusToolContext, ToolPermission } from "./types";
@@ -7,6 +9,7 @@ import type {
   ModelMessage,
   NexusToolCall,
   NexusToolResult,
+  ModelUsage,
   NexusToolDefinition,
   GenerateOptions,
   GenerateResult,
@@ -15,6 +18,7 @@ import type {
 } from "../types";
 
 export const MAX_TOOL_ROUNDS = 8;
+const TOOL_TIMEOUT_MS = 90_000;
 
 export interface ToolExecutionEvent {
   type: "tool.requested" | "tool.started" | "tool.completed" | "tool.failed";
@@ -25,10 +29,6 @@ export interface ToolExecutionEvent {
   durationMs?: number;
 }
 
-/**
- * Fallback parser for instruct models (e.g. Llama-3.2, Mistral) that output function call proposals
- * in conversational text rather than via native tool_calls JSON envelopes.
- */
 /**
  * If a response stopped because it hit the output limit, ask the model to continue
  * from where it left off (up to `maxRounds` times) and return the stitched text.
@@ -63,15 +63,27 @@ async function continueIfTruncated(
     );
     text += res.text || "";
     finishReason = res.finishReason;
-    if (res.usage && usage) {
-      usage = {
-        promptTokens: usage.promptTokens + res.usage.promptTokens,
-        completionTokens: usage.completionTokens + res.usage.completionTokens,
-        totalTokens: usage.totalTokens + res.usage.totalTokens,
-      };
-    }
+    usage = sumUsage(usage, res.usage);
   }
   return { text, finishReason, usage };
+}
+
+function sumUsage(first?: ModelUsage, second?: ModelUsage): ModelUsage | undefined {
+  if (!first || !second) return first ?? second;
+  return {
+    promptTokens: first.promptTokens + second.promptTokens,
+    completionTokens: first.completionTokens + second.completionTokens,
+    totalTokens: first.totalTokens + second.totalTokens,
+  };
+}
+
+function toolCallSignature(call: NexusToolCall): string {
+  const name = toolRegistry.resolve(call.name)?.key ?? call.name;
+  const input = JSON.stringify(call.arguments ?? {}, (_key, value: unknown) => {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+  });
+  return `${name}:${input}`;
 }
 
 /**
@@ -87,13 +99,18 @@ function safeAuditSlice(value: string, max: number): string {
     .replace(/(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "$1");
 }
 
+/** Fallback for instruct models that describe a read-only call in text. */
 function extractTextToolCalls(
   text: string,
   availableTools?: NexusToolDefinition[]
 ): NexusToolCall[] {
   if (!text || !availableTools || availableTools.length === 0) return [];
   const calls: NexusToolCall[] = [];
-  const availableToolNames = new Set(availableTools.map((t) => t.name));
+  const availableToolNames = new Set(availableTools.filter((definition) => {
+    const tool = toolRegistry.resolve(definition.name);
+    // Prose and code samples can describe side effects without requesting them.
+    return tool?.requiredPermissions.every((permission) => permission.startsWith("READ_"));
+  }).map((definition) => definition.name));
 
   const matchesAvailable = (name: string): string | null => {
     if (availableToolNames.has(name)) return name;
@@ -114,10 +131,13 @@ function extractTextToolCalls(
     if (matched) {
       const queryVal = nlMatch[2];
       const argsJson = nlMatch[3];
-      let argsObj: any = {};
+      let argsObj: Record<string, unknown> = {};
       if (argsJson) {
         try {
-          argsObj = JSON.parse(argsJson);
+          const parsed: unknown = JSON.parse(argsJson);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            argsObj = parsed as Record<string, unknown>;
+          }
         } catch {}
       } else if (queryVal) {
         argsObj = { query: queryVal.trim().replace(/^["']|["']$/g, "") };
@@ -188,19 +208,10 @@ export class ToolExecutor {
       grantedPermissions?: ToolPermission[];
     }
   ): Promise<NexusToolResult> {
+    context.signal?.throwIfAborted();
     const startTime = Date.now();
-    let toolKey = toolCall.name;
-
-    // Check if tool exists (exact or sanitized)
-    let tool = toolRegistry.get(toolKey);
-    if (!tool) {
-      tool =
-        toolRegistry.get(toolKey.replace(/_/g, ".")) ||
-        toolRegistry.listAll().find((t) => t.key.replace(/[^a-zA-Z0-9_-]/g, "_") === toolKey);
-      if (tool) {
-        toolKey = tool.key;
-      }
-    }
+    const tool = toolRegistry.resolve(toolCall.name);
+    const toolKey = tool?.key ?? toolCall.name;
 
     if (!tool) {
       return {
@@ -218,29 +229,22 @@ export class ToolExecutor {
     if (context.userId && context.userId !== "anonymous") {
       try {
         await requireActiveSubscription(context.userId);
-      } catch (subErr: any) {
+      } catch (subErr) {
         return {
           toolCallId: toolCall.id,
           toolName: toolKey,
           success: false,
           error: {
-            code: subErr.code || "TRIAL_EXPIRED",
-            message: subErr.message || "Active subscription or trial is required to execute tools.",
+            code: errorString(subErr, "code") || "TRIAL_EXPIRED",
+            message: errorMessage(subErr, "Active subscription or trial is required to execute tools."),
           },
         };
       }
     }
 
-    // Permission check: ensure agent or context is allowed to use this tool
-    const isAllowed =
-      !options?.allowedToolKeys ||
-      options.allowedToolKeys.some(
-        (k) =>
-          k === toolKey ||
-          k.replace(/[^a-zA-Z0-9_-]/g, "_") === toolKey ||
-          k === toolCall.name ||
-          k.replace(/[^a-zA-Z0-9_-]/g, "_") === toolCall.name
-      );
+    // Permission check: apply the same canonical lookup used to advertise the schemas.
+    const isAllowed = options?.allowedToolKeys === undefined
+      || options.allowedToolKeys.some((key) => toolRegistry.resolve(key) === tool);
 
     if (!isAllowed) {
       await this.recordAudit({
@@ -295,7 +299,7 @@ export class ToolExecutor {
     }
 
     // Argument validation using Zod with robust LLM coercion
-    let rawArgs = toolCall.arguments || {};
+    let rawArgs: unknown = toolCall.arguments || {};
     if (typeof rawArgs === "string") {
       try {
         rawArgs = JSON.parse(rawArgs);
@@ -305,7 +309,7 @@ export class ToolExecutor {
     let parseResult = tool.inputSchema.safeParse(rawArgs);
     if (!parseResult.success && typeof rawArgs === "object" && rawArgs !== null) {
       // Automatically attempt gentle coercion for stringified numbers/booleans
-      const coercedArgs: Record<string, any> = { ...rawArgs };
+      const coercedArgs: Record<string, unknown> = { ...rawArgs };
       for (const [key, val] of Object.entries(coercedArgs)) {
         if (typeof val === "string") {
           const trimmed = val.trim();
@@ -325,7 +329,7 @@ export class ToolExecutor {
     }
 
     if (!parseResult.success) {
-      const validationError = parseResult.error.errors.map((e) => `${e.path.join(".")}: ${e.message}`).join("; ");
+      const validationError = parseResult.error.issues.map((e) => `${e.path.join(".")}: ${e.message}`).join("; ");
 
       await this.recordAudit({
         commandId: context.commandId,
@@ -351,15 +355,20 @@ export class ToolExecutor {
       };
     }
 
-    // Execute actual server tool with a hard 15s execution timeout
+    // Bound the wait even when an integration does not support cancellation.
+    context.signal?.throwIfAborted();
+    const timeoutController = new AbortController();
+    const signal = context.signal ? AbortSignal.any([context.signal, timeoutController.signal]) : timeoutController.signal;
+    const timer = setTimeout(() => {
+      timeoutController.abort(new Error(`Tool '${toolKey}' execution timed out after ${TOOL_TIMEOUT_MS}ms.`));
+    }, TOOL_TIMEOUT_MS);
+    let onAbort: (() => void) | undefined;
     try {
-      let timeoutHandle: any;
-      const toolPromise = tool.execute(context, parseResult.data);
-      const timeoutPromise = new Promise((_, reject) => {
-        timeoutHandle = setTimeout(() => reject(new Error(`Tool '${toolKey}' execution timed out after 90000ms.`)), 90000);
+      const aborted = new Promise<never>((_resolve, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
       });
-      const output = await Promise.race([toolPromise, timeoutPromise]);
-      if (timeoutHandle) clearTimeout(timeoutHandle);
+      const output = await Promise.race([aborted, tool.execute({ ...context, signal }, parseResult.data)]);
       const durationMs = Date.now() - startTime;
 
       await this.recordAudit({
@@ -369,7 +378,7 @@ export class ToolExecutor {
         toolKey,
         status: "COMPLETED",
         safeInputSummary: safeAuditSlice(JSON.stringify(toolCall.arguments), 500),
-        safeOutputSummary: safeAuditSlice(JSON.stringify(output), 1000),
+        safeOutputSummary: safeAuditSlice(JSON.stringify(output) ?? "null", 1000),
         durationMs,
         actorUserId: context.userId,
       });
@@ -380,9 +389,9 @@ export class ToolExecutor {
         success: true,
         data: output,
       };
-    } catch (err: any) {
+    } catch (err) {
       const durationMs = Date.now() - startTime;
-      const errorMessage = err.message || "Internal error executing tool.";
+      const errorMessage = err instanceof Error ? err.message : "Internal error executing tool.";
 
       await this.recordAudit({
         commandId: context.commandId,
@@ -406,6 +415,9 @@ export class ToolExecutor {
           message: `Tool execution failed: ${errorMessage}`,
         },
       };
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) signal.removeEventListener("abort", onAbort);
     }
   }
 
@@ -435,20 +447,25 @@ export class ToolExecutor {
     const conversation: ModelMessage[] = [...params.messages];
     const executedTools: NexusToolResult[] = [];
     let rounds = 0;
-    let totalPrompt = 0;
-    let totalCompletion = 0;
+    let usage: ModelUsage | undefined;
     const loopStartTime = Date.now();
     const MAX_TOTAL_LOOP_TIME_MS = 300000;
 
-    const toolDefinitions = toolRegistry.getDefinitions(params.allowedToolKeys);
+    const grantedPermissions = params.grantedPermissions ?? defaultGrantedPermissions(params.context);
+    const allowedToolKeys = toolRegistry.listAvailable(params.context, params.allowedToolKeys)
+      .filter((tool) => missingPermissions(tool.requiredPermissions, grantedPermissions).length === 0)
+      .map((tool) => tool.key);
+    const toolDefinitions = toolRegistry.getDefinitions(allowedToolKeys);
     const generateOpts: GenerateOptions = {
       ...params.options,
-      tools: toolDefinitions,
+      signal: params.context.signal ?? params.options.signal,
+      tools: toolDefinitions.length > 0 ? toolDefinitions : undefined,
     };
 
-    const executedCallSignatures = new Set<string>();
+    const callResults = new Map<string, string>();
 
     while (rounds < MAX_TOOL_ROUNDS) {
+      generateOpts.signal?.throwIfAborted();
       if (Date.now() - loopStartTime > MAX_TOTAL_LOOP_TIME_MS) {
         console.warn(`[ToolExecutor] Overall tool loop deadline (${MAX_TOTAL_LOOP_TIME_MS}ms) reached. Breaking out to synthesize final output.`);
         break;
@@ -461,10 +478,7 @@ export class ToolExecutor {
         params.config
       );
 
-      if (response.usage) {
-        totalPrompt += response.usage.promptTokens;
-        totalCompletion += response.usage.completionTokens;
-      }
+      generateOpts.signal?.throwIfAborted();
 
       // Extract active tool calls either from native tool_calls or from text format emitted by instruct models
       let activeToolCalls: NexusToolCall[] = response.toolCalls || [];
@@ -489,19 +503,13 @@ export class ToolExecutor {
           messages: conversation,
           executedTools,
           rounds,
-          usage: {
-            promptTokens: totalPrompt,
-            completionTokens: totalCompletion,
-            totalTokens: totalPrompt + totalCompletion,
-          },
+          usage: sumUsage(usage, completed.usage),
         };
       }
 
-      // Detect infinite tool-calling loop (model requesting identical calls it already received data for)
-      const isRepeatedTurn = activeToolCalls.every((call) => {
-        const sig = `${call.name}:${JSON.stringify(call.arguments || {})}`;
-        return executedCallSignatures.has(sig);
-      });
+      usage = sumUsage(usage, response.usage);
+      const signatures = activeToolCalls.map(toolCallSignature);
+      const isRepeatedTurn = signatures.every((signature) => callResults.has(signature));
 
       if (isRepeatedTurn) {
         console.warn(`[ToolExecutor] Detected duplicate tool calls in round ${rounds}, breaking out to synthesize.`);
@@ -515,45 +523,50 @@ export class ToolExecutor {
         toolCalls: activeToolCalls,
       });
 
-      // Execute each tool call
-      for (const call of activeToolCalls) {
-        const sig = `${call.name}:${JSON.stringify(call.arguments || {})}`;
-        executedCallSignatures.add(sig);
+      for (const [index, call] of activeToolCalls.entries()) {
+        generateOpts.signal?.throwIfAborted();
+        const signature = signatures[index];
+        let content = callResults.get(signature);
 
-        params.onEvent?.({
-          type: "tool.requested",
-          toolKey: call.name,
-          toolCallId: call.id,
-          data: call.arguments,
-        });
+        if (content === undefined) {
+          params.onEvent?.({
+            type: "tool.requested",
+            toolKey: call.name,
+            toolCallId: call.id,
+            data: call.arguments,
+          });
 
-        const toolStartedAt = Date.now();
-        const result = await this.executeTool(call, params.context, {
-          allowedToolKeys: params.allowedToolKeys,
-          grantedPermissions: params.grantedPermissions,
-        });
+          const toolStartedAt = Date.now();
+          const result = await this.executeTool(call, params.context, {
+            allowedToolKeys,
+            grantedPermissions,
+          });
+          executedTools.push(result);
 
-        executedTools.push(result);
+          params.onEvent?.({
+            type: result.success ? "tool.completed" : "tool.failed",
+            toolKey: call.name,
+            toolCallId: call.id,
+            data: result.success ? result.data : result.error,
+            durationMs: Date.now() - toolStartedAt,
+          });
 
-        params.onEvent?.({
-          type: result.success ? "tool.completed" : "tool.failed",
-          toolKey: call.name,
-          toolCallId: call.id,
-          data: result.success ? result.data : result.error,
-          durationMs: Date.now() - toolStartedAt,
-        });
+          content = JSON.stringify(result.success ? result.data : { error: result.error }) ?? "null";
+          callResults.set(signature, content);
+        }
 
-        // Append tool result to conversation history
+        // Each model call ID gets a result, even when a previously executed call supplied it.
         conversation.push({
           role: "tool",
           name: call.name,
           toolCallId: call.id,
-          content: JSON.stringify(result.success ? result.data : { error: result.error }),
+          content,
         });
       }
     }
 
     // Synthesis turn: if tools executed successfully, force model to generate a final answer without tools
+    generateOpts.signal?.throwIfAborted();
     if (executedTools.length > 0) {
       try {
         const synthesisPrompt: ModelMessage = {
@@ -564,7 +577,7 @@ export class ToolExecutor {
         const synthesisRes = await params.adapter.generate(
           [...conversation, synthesisPrompt],
           {
-            ...params.options,
+            ...generateOpts,
             tools: undefined,
             // Long tool transcripts (trip plans) need more than the per-round budget to write up.
             timeoutMs: Math.max(params.options.timeoutMs || 0, 300000),
@@ -578,7 +591,7 @@ export class ToolExecutor {
           params.adapter,
           params.config,
           [...conversation, synthesisPrompt],
-          { ...params.options, tools: undefined, timeoutMs: Math.max(params.options.timeoutMs || 0, 300000), maxTokens: Math.max(params.options.maxTokens || 0, 16384) },
+          { ...generateOpts, tools: undefined, timeoutMs: Math.max(params.options.timeoutMs || 0, 300000), maxTokens: Math.max(params.options.maxTokens || 0, 16384) },
           synthesisRes
         );
         if (synthesisDone.text && synthesisDone.text.trim()) {
@@ -592,14 +605,11 @@ export class ToolExecutor {
             messages: conversation,
             executedTools,
             rounds,
-            usage: {
-              promptTokens: totalPrompt + (synthesisRes.usage?.promptTokens || 0),
-              completionTokens: totalCompletion + (synthesisRes.usage?.completionTokens || 0),
-              totalTokens: totalPrompt + totalCompletion + (synthesisRes.usage?.totalTokens || 0),
-            },
+            usage: sumUsage(usage, synthesisDone.usage),
           };
         }
       } catch (synthErr) {
+        generateOpts.signal?.throwIfAborted();
         console.warn("[ToolExecutor] Synthesis turn failed, falling back to structured summary:", synthErr);
       }
 
@@ -608,8 +618,10 @@ export class ToolExecutor {
       if (successfulTools.length > 0) {
         let fallbackSummary = "### Executed Tool Deliverable\n\n";
         for (const st of successfulTools) {
-          const d = st.data as any;
-          if (d?.repositories && Array.isArray(d.repositories)) {
+          const d = st.data as { repositories?: Array<{
+            fullName?: string; name?: string; htmlUrl?: string; description?: string; private?: boolean;
+          }> } | undefined;
+          if (Array.isArray(d?.repositories)) {
             fallbackSummary += `#### Repositories (${d.repositories.length} found)\n\n`;
             for (const repo of d.repositories) {
               const desc = repo.description ? ` - ${repo.description}` : "";
@@ -631,18 +643,14 @@ export class ToolExecutor {
           messages: conversation,
           executedTools,
           rounds,
-          usage: {
-            promptTokens: totalPrompt,
-            completionTokens: totalCompletion,
-            totalTokens: totalPrompt + totalCompletion,
-          },
+          usage,
         };
       }
     }
 
     // Hit tool round cap without tool success
     const fallbackMessage =
-      "I have completed multiple tool operations and reached the maximum execution rounds for this command.";
+      "I could not complete this request with the available tools.";
     conversation.push({
       role: "assistant",
       content: fallbackMessage,
@@ -653,11 +661,7 @@ export class ToolExecutor {
       messages: conversation,
       executedTools,
       rounds,
-      usage: {
-        promptTokens: totalPrompt,
-        completionTokens: totalCompletion,
-        totalTokens: totalPrompt + totalCompletion,
-      },
+      usage,
     };
   }
 

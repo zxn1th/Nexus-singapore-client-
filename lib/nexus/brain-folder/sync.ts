@@ -93,12 +93,17 @@ interface FoundFile {
   mtimeMs: number;
 }
 
-async function walk(root: string): Promise<{ files: FoundFile[]; truncated: boolean }> {
+async function walk(root: string): Promise<{ files: FoundFile[]; warning: string | null }> {
   const files: FoundFile[] = [];
   let truncated = false;
+  let unreadable = false;
   let dirs = 0;
   async function visit(dir: string, depth: number) {
-    if (depth > MAX_DEPTH || truncated) return;
+    if (truncated) return;
+    if (depth > MAX_DEPTH) {
+      unreadable = true;
+      return;
+    }
     dirs += 1;
     if (dirs > MAX_DIRS) {
       truncated = true;
@@ -108,6 +113,7 @@ async function walk(root: string): Promise<{ files: FoundFile[]; truncated: bool
     try {
       entries = await fsp.readdir(dir, { withFileTypes: true });
     } catch {
+      unreadable = true;
       return;
     }
     for (const entry of entries) {
@@ -119,11 +125,16 @@ async function walk(root: string): Promise<{ files: FoundFile[]; truncated: bool
         continue;
       }
       if (!entry.isFile()) continue;
+      if (files.length >= MAX_FILES) {
+        truncated = true;
+        return;
+      }
       let stat: fs.Stats;
       try {
         stat = await fsp.stat(abs);
       } catch {
-        continue; // removed while we looked
+        unreadable = true;
+        continue;
       }
       const relPath = path.relative(root, abs).split(path.sep).join("/");
       if (relPath === README_NAME && stat.size === Buffer.byteLength(README_TEXT)) {
@@ -132,11 +143,15 @@ async function walk(root: string): Promise<{ files: FoundFile[]; truncated: bool
       }
       // Whole milliseconds: the database keeps them exactly, so an unchanged file always compares equal.
       files.push({ relPath, absPath: abs, sizeBytes: stat.size, mtimeMs: Math.floor(stat.mtimeMs) });
-      if (files.length >= MAX_FILES) truncated = true;
     }
   }
   await visit(root, 0);
-  return { files, truncated };
+  const warning = truncated
+    ? `Only part of the folder was scanned (up to ${MAX_FILES} files in ${MAX_DIRS} folders). Previously indexed files were kept.`
+    : unreadable
+      ? `Some paths could not be scanned. Check folder permissions and nesting (up to ${MAX_DEPTH} levels). Previously indexed files were kept.`
+      : null;
+  return { files, warning };
 }
 
 type FileRow = Awaited<ReturnType<typeof prisma.brainFolderFile.findMany>>[number];
@@ -241,17 +256,21 @@ async function syncFolderNow(workspaceId: string): Promise<SyncResult | null> {
 
   const userId = settings.enabledBy || (await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { ownerId: true } }))?.ownerId;
   if (!userId) return null;
-  const { files, truncated } = await walk(dir);
+  const { files, warning } = await walk(dir);
   const rows = await prisma.brainFolderFile.findMany({ where: { workspaceId } });
   const seen = new Set(files.map((f) => f.relPath));
   const result: SyncResult = { added: 0, updated: 0, removed: 0, failed: 0, skipped: 0 };
   const now = new Date();
 
-  // Removals first, so a renamed file is added fresh under its new name.
-  for (const row of rows.filter((r) => !seen.has(r.relPath))) {
-    await releaseDocument(workspaceId, row);
-    await prisma.brainFolderFile.delete({ where: { id: row.id } });
-    result.removed += 1;
+  // An incomplete scan cannot establish deletion. Defer removals until a
+  // complete scan, then process them first so renames are added under the new name.
+  if (!warning) {
+    for (const row of rows) {
+      if (seen.has(row.relPath)) continue;
+      await releaseDocument(workspaceId, row);
+      await prisma.brainFolderFile.delete({ where: { id: row.id } });
+      result.removed += 1;
+    }
   }
 
   const known = new Map<string, string>();
@@ -293,7 +312,7 @@ async function syncFolderNow(workspaceId: string): Promise<SyncResult | null> {
 
   await prisma.brainFolderSettings.update({
     where: { workspaceId },
-    data: { lastSyncAt: now, lastError: truncated ? `The folder is very big, so only part of it is synced (up to ${MAX_FILES} files in ${MAX_DIRS} folders).` : null },
+    data: { lastSyncAt: now, lastError: warning },
   });
   return result;
 }

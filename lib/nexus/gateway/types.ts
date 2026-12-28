@@ -1,4 +1,3 @@
-import { z } from "zod";
 
 /**
  * NEXUS Integration Gateway & Hub Specification Types
@@ -182,7 +181,7 @@ export interface GatewayAuditLogEntry {
   /** Shared by the rows of one command. */
   correlationId?: string | null;
   /** APPROVED / REJECTED rows are human decisions, not action outcomes. */
-  resultStatus: "SUCCESS" | "HANDOFF" | "APPROVAL_REQUIRED" | "FAILED" | "PERMISSION_DENIED" | "APPROVED" | "REJECTED";
+  resultStatus: "SUCCESS" | "HANDOFF" | "APPROVAL_REQUIRED" | "FAILED" | "PERMISSION_DENIED" | "APPROVED" | "REJECTED" | "REQUESTED" | "RUNNING";
   resultSummary: string;
   errorCode?: string;
   errorMessage?: string;

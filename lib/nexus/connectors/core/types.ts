@@ -24,15 +24,17 @@ export type ActionClass =
 
 export type RiskLevel = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
 
-export interface ConnectorToolDefinition<TInput = any, TOutput = any> {
+export interface ConnectorToolDefinition<TInput = Record<string, unknown>, TOutput = unknown> {
   key: string; // e.g. "gmail.search_messages"
   name: string;
   description: string;
   actionClass: ActionClass;
   riskLevel: RiskLevel;
   requiredScopes: string[];
-  inputSchema: z.ZodType<TInput, any, any>;
-  outputSchema?: z.ZodType<TOutput, any, any>;
+  /** This tool is only available to agents with an explicit connection grant. */
+  requiresAgentGrant?: boolean;
+  inputSchema: z.ZodType<TInput>;
+  outputSchema?: z.ZodType<TOutput>;
   /** Extra per-call approval rule on top of the actionClass/riskLevel policy (e.g. only when attendees are invited). */
   approvalWhen?: (input: TInput) => boolean;
 }
@@ -43,8 +45,8 @@ export interface ConnectorExecutionContext {
   agentDeploymentId?: string;
   commandId?: string;
   connectionId: string;
-  credentials: Record<string, any>; // Decrypted in-memory credentials
-  config?: Record<string, any>;      // Non-secret connector configuration (e.g. tenantId, shopDomain)
+  credentials: Record<string, unknown>; // Decrypted in-memory credentials
+  config?: Record<string, unknown>;      // Non-secret connector configuration (e.g. tenantId, shopDomain)
 }
 
 export interface OAuthTokenResult {
@@ -54,7 +56,7 @@ export interface OAuthTokenResult {
   tokenType?: string;
   scopes?: string[];
   accountIdentifier?: string; // e.g. "sales@acme.com"
-  metadata?: Record<string, any>;
+  metadata?: Record<string, unknown>;
   /** Other refreshed secrets to store with the credentials (e.g. Instagram DM tokens). */
   extraCredentials?: Record<string, unknown>;
 }
@@ -110,11 +112,11 @@ export interface NexusConnector {
     state?: string;
   }): Promise<OAuthTokenResult>;
 
-  refreshCredentials?(credentials: Record<string, any>): Promise<OAuthTokenResult>;
+  refreshCredentials?(credentials: Record<string, unknown>): Promise<OAuthTokenResult>;
 
   testConnection(
-    credentials: Record<string, any>,
-    config?: Record<string, any>
+    credentials: Record<string, unknown>,
+    config?: Record<string, unknown>
   ): Promise<ConnectorConnectionTestResult>;
 
   listTools(): ConnectorToolDefinition[];
@@ -122,16 +124,16 @@ export interface NexusConnector {
   executeTool(
     toolKey: string,
     context: ConnectorExecutionContext,
-    input: Record<string, any>
+    input: Record<string, unknown>
   ): Promise<ConnectorToolResult>;
 
   /**
    * No-login connectors only: runs an action the user approved in NEXUS > Approvals. The action
    * was queued by one of this connector's own tools (PendingAction.connectionId = LOCAL_APPROVAL_CONNECTION).
    */
-  executeApproved?(toolKey: string, context: ConnectorExecutionContext, input: Record<string, any>): Promise<ConnectorToolResult>;
+  executeApproved?(toolKey: string, context: ConnectorExecutionContext, input: Record<string, unknown>): Promise<ConnectorToolResult>;
 
-  revokeAccess?(credentials: Record<string, any>): Promise<boolean>;
+  revokeAccess?(credentials: Record<string, unknown>): Promise<boolean>;
 }
 
 /** PendingAction.connectionId for actions queued by a no-login connector (there is no connection row). */

@@ -1,15 +1,24 @@
 "use strict";
 
-const fs = require("node:fs");
 const path = require("node:path");
+const { createRotatingLog } = require("./rotating-log");
 
 let stream = null;
 let filePath = null;
 
 function init(logsDir, name = "main.log") {
-  fs.mkdirSync(logsDir, { recursive: true });
+  stream?.end();
   filePath = path.join(logsDir, name);
-  stream = fs.createWriteStream(filePath, { flags: "a" });
+  const current = createRotatingLog(filePath);
+  current.on("error", (error) => {
+    if (stream === current) stream = null;
+    try {
+      process.stderr.write(`NEXUS could not write diagnostics: ${error.message}\n`);
+    } catch {
+      // A packaged GUI process may have no console.
+    }
+  });
+  stream = current;
 }
 
 function format(value) {
@@ -24,7 +33,7 @@ function format(value) {
 
 function write(level, args) {
   const line = `${new Date().toISOString()} [${level}] ${args.map(format).join(" ")}\n`;
-  if (stream) stream.write(line);
+  if (stream && !stream.destroyed && !stream.writableNeedDrain) stream.write(line);
   try {
     (level === "ERROR" ? process.stderr : process.stdout).write(line);
   } catch {

@@ -20,16 +20,12 @@ async function main() {
     }
   }
 
-  const user = await prisma.user.findFirst();
-  const workspaces = await prisma.workspace.findMany({ take: 2 });
-
-  if (!user || workspaces.length < 2) {
-    console.log("[SKIP] Need a user and at least 2 workspaces to test multi-tenant memory isolation.");
-    return;
-  }
-
-  const wsA = workspaces[0];
-  const wsB = workspaces[1];
+  const user = await prisma.user.create({ data: { firebaseUid: "memory-test", email: "memory@nexus.test" } });
+  const createWorkspace = (slug) => prisma.workspace.create({
+    data: { name: slug, slug, ownerId: user.id, type: "BUSINESS" },
+  });
+  const wsA = await createWorkspace("memory-a");
+  const wsB = await createWorkspace("memory-b");
 
   console.log(`Testing with User: ${user.email}`);
   console.log(`Workspace A: ${wsA.name} (${wsA.id})`);
@@ -109,6 +105,30 @@ async function main() {
   });
   assert(promptContext.includes("Retrieved Workspace & User Memories"), "Formatted memory header");
   assert(promptContext.includes(testFact), "Included relevant memory in prompt context");
+
+  const base = { userId: user.id, workspaceId: wsA.id, type: "FACT" };
+  const writeScoped = (scope, fields = {}) => memoryService.writeMemory({
+    ...base, scope, content: "Separate " + scope + " record", ...fields,
+  });
+  const agent = await writeScoped("AGENT", { agentDeploymentId: "alpha" });
+  const otherAgent = await writeScoped("AGENT", { agentDeploymentId: "beta" });
+  const conversation = await writeScoped("CONVERSATION", { conversationId: "one" });
+  const otherConversation = await writeScoped("CONVERSATION", { conversationId: "two" });
+  const privateNote = await writeScoped("USER", { workspaceId: undefined });
+  const getIds = async (filters) => (await memoryService.searchMemory({
+    userId: user.id, workspaceId: wsA.id, ...filters,
+  })).map(({ record }) => record.id);
+  const matching = await getIds({ agentDeploymentId: "alpha", conversationId: "one" });
+  assert([m1, agent, conversation, privateNote].every((r) => matching.includes(r.id)), "Matching context includes shared and personal notes");
+  assert(!matching.includes(otherAgent.id) && !matching.includes(otherConversation.id), "Other conversations and deployments stay isolated");
+  const general = await getIds({});
+  assert(general.length === 2 && general.includes(m1.id) && general.includes(privateNote.id), "No scoped records in a context-free search");
+  const member = await getIds({ userId: "member", conversationId: "one" });
+  assert(member.length === 1 && member[0] === m1.id, "Another member sees only shared notes");
+  assert(!await memoryService.deleteMemory(privateNote.id, "member", wsA.id), "A member cannot delete a personal note");
+  assert(!await memoryService.archiveMemory(m1.id, user.id, wsB.id), "Archiving checks workspace even for the owner");
+  assert(await memoryService.archiveMemory(privateNote.id, user.id, wsA.id), "Owner can archive personal notes");
+  assert(!(await getIds({})).includes(privateNote.id), "Archived notes are excluded");
 
   // 6. Cleanup / Deletion
   console.log("\n--- 6. DELETION & ARCHIVAL ---");

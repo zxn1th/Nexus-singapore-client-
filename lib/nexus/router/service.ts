@@ -10,7 +10,7 @@ import {
   RoutingPlan,
   RoutingPlanSchema,
 } from "./schemas";
-import { ModelMessage } from "@/lib/ai/types";
+import type { GenerateStructuredOptions, ModelMessage } from "@/lib/ai/types";
 
 /**
  * Builds the strict, server-only router system prompt (Sections 17, 22, 28-31, 71, 76)
@@ -106,14 +106,16 @@ export async function routeCommand(input: NexusRouterInput): Promise<RoutingPlan
 
 
   // 3. Invoke AI Router
-  let provider: any = getAIProvider(input.workspaceId);
+  let provider: {
+    generateStructured(messages: ModelMessage[], options: GenerateStructuredOptions<RoutingPlan>): Promise<{ data: RoutingPlan }>;
+  } = getAIProvider(input.workspaceId);
   try {
     const { connectionService } = await import("@/lib/ai/connection.service");
     const runtime = await connectionService.resolveActiveProvider(input.workspaceId || "", {
       userId: input.userId,
     });
     provider = {
-      generateStructured: async (messages: any[], options: any) => {
+      generateStructured: async (messages, options) => {
         try {
           const res = await runtime.adapter.generate(
             messages,
@@ -186,7 +188,7 @@ export async function routeCommand(input: NexusRouterInput): Promise<RoutingPlan
   });
 
   try {
-    const res = await (provider as any).generateStructured(
+    const res = await provider.generateStructured(
       messages,
       {
         schema: RoutingPlanSchema,
@@ -321,7 +323,7 @@ export async function routeCommand(input: NexusRouterInput): Promise<RoutingPlan
     const lowerCmd = input.command.toLowerCase();
     let requiresExternalData = false;
     let requiredConnectors: string[] = [];
-    let actionClass: any = "KNOWLEDGE_REASONING";
+    let actionClass: RoutingPlan["actionClass"] = "KNOWLEDGE_REASONING";
 
     if (/\b(gmail|email|inbox|mail)\b/.test(lowerCmd)) {
       requiresExternalData = true;

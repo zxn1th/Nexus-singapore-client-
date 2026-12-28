@@ -3,6 +3,7 @@ import { getCurrentUser } from "@/lib/auth/server";
 import { requireWorkspaceAccess } from "@/lib/workspaces/authorization";
 import { executionLabService } from "@/lib/nexus/execution-lab/lab-service";
 import { checkExecutionLabGate } from "../_guard";
+import { errorMessage } from "@/lib/error-message";
 
 export const runtime = "nodejs";
 
@@ -36,8 +37,8 @@ export async function GET(
       server: devServer,
       devServer,
     });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Failed to get preview status" }, { status: 500 });
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err, "Failed to get preview status") }, { status: 500 });
   }
 }
 
@@ -57,9 +58,15 @@ export async function POST(
     const { workspaceId } = await context.params;
     await requireWorkspaceAccess(user.id, workspaceId);
 
-    const body = (await req.json()) as any;
-    const { action, runId, command } = body;
+    const body: unknown = await req.json();
+    if (typeof body !== "object" || body === null || Array.isArray(body)) {
+      return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
+    }
+    const { action, runId, command } = body as Record<string, unknown>;
 
+    if (runId != null && typeof runId !== "string") {
+      return NextResponse.json({ error: "Invalid runId" }, { status: 400 });
+    }
     const targetRunId = runId || "default";
 
     if (action === "stop") {
@@ -78,7 +85,7 @@ export async function POST(
     }
 
     return NextResponse.json({ error: "Invalid action. Must be 'start' or 'stop'." }, { status: 400 });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Preview operation failed" }, { status: 500 });
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err, "Preview operation failed") }, { status: 500 });
   }
 }

@@ -1,3 +1,4 @@
+import { ollamaChat, toolArguments } from "./chat-wire";
 import type {
   UniversalLLMAdapter,
   AdapterConfig,
@@ -9,6 +10,7 @@ import type {
   NexusToolCall,
 } from "../types";
 import { validateAndNormalizeBaseUrl } from "../security";
+import { errorString } from "@/lib/error-details";
 
 export class OllamaAdapter implements UniversalLLMAdapter {
   type = "OLLAMA" as const;
@@ -56,16 +58,27 @@ export class OllamaAdapter implements UniversalLLMAdapter {
 
       if (models.length === 0) {
         return {
-          success: true,
+          success: false,
           latencyMs,
-          status: "CONNECTED",
+          status: "MISCONFIGURED",
           model: config.defaultModel || "none",
-          message: "Ollama is running, but no models are installed yet. Run `ollama pull <model>`.",
+          error: "Ollama is running, but no models are installed yet. Install a model and test again.",
           toolCallingVerified: false,
         };
       }
 
       const activeModel = config.defaultModel || modelNames[0];
+      const normalizeTag = (name: string) => name.replace(/:latest$/, "");
+      if (!modelNames.some((name) => normalizeTag(name) === normalizeTag(activeModel))) {
+        return {
+          success: false,
+          latencyMs,
+          status: "MISCONFIGURED",
+          model: activeModel,
+          error: "The selected Ollama model is not installed. Choose an installed model and test again.",
+          toolCallingVerified: false,
+        };
+      }
       const supportsTools = this.supportsTools(activeModel);
 
       return {
@@ -76,9 +89,9 @@ export class OllamaAdapter implements UniversalLLMAdapter {
         message: `Ollama connected. ${models.length} installed model(s) detected.`,
         toolCallingVerified: supportsTools,
       };
-    } catch (err: any) {
+    } catch (err) {
       const latencyMs = Date.now() - start;
-      const isAbort = err.name === "AbortError";
+      const isAbort = errorString(err, "name") === "AbortError";
       return {
         success: false,
         latencyMs,
@@ -103,6 +116,7 @@ export class OllamaAdapter implements UniversalLLMAdapter {
           Accept: "application/json",
           ...(config.customHeaders || {}),
         },
+        signal: AbortSignal.timeout(config.timeoutMs || 10000),
       });
 
       if (!response.ok) return [];
@@ -141,7 +155,6 @@ export class OllamaAdapter implements UniversalLLMAdapter {
     const baseUrl = this.getBaseUrl(config);
     const model = options.model || config.defaultModel || "llama3.1:latest";
 
-    // Ollama supports OpenAI-compatible /v1/chat/completions natively
     const payload: Record<string, unknown> = {
       model,
       messages: this.formatMessages(messages),
@@ -175,7 +188,7 @@ export class OllamaAdapter implements UniversalLLMAdapter {
           ...(config.customHeaders || {}),
         },
         body: JSON.stringify(payload),
-        signal: controller.signal,
+        signal: options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal,
       });
 
       if (!response.ok) {
@@ -183,7 +196,7 @@ export class OllamaAdapter implements UniversalLLMAdapter {
         throw new Error(`Ollama HTTP ${response.status}: ${errorText.slice(0, 300)}`);
       }
 
-      const data = (await response.json()) as any;
+      const data = ollamaChat.parse(await response.json());
       const message = data.message;
 
       const toolCalls: NexusToolCall[] = [];
@@ -192,7 +205,7 @@ export class OllamaAdapter implements UniversalLLMAdapter {
           toolCalls.push({
             id: `call_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
             name: tc.function?.name || "unknown",
-            arguments: tc.function?.arguments || {},
+            arguments: toolArguments(tc.function?.arguments),
           });
         }
       }
@@ -214,12 +227,22 @@ export class OllamaAdapter implements UniversalLLMAdapter {
     }
   }
 
-  private formatMessages(messages: ModelMessage[]): any[] {
+  private formatMessages(messages: ModelMessage[]) {
     return messages.map((m) => {
       if (m.role === "tool") {
         return {
           role: "tool",
+          tool_name: m.name,
           content: m.content,
+        };
+      }
+      if (m.role === "assistant" && m.toolCalls?.length) {
+        return {
+          role: "assistant",
+          content: m.content,
+          tool_calls: m.toolCalls.map(({ name, arguments: args }) => ({
+            function: { name, arguments: args },
+          })),
         };
       }
       return {

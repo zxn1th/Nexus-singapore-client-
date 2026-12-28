@@ -1,7 +1,5 @@
-import { ensureArtifactsDir } from "../artifact-store";
+import type { AIProvider } from "@/lib/ai/types";
 import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import {
   DEMO_BANNER_HTML,
   DEMO_BANNER_MD,
@@ -414,7 +412,7 @@ export function verifyDataWorkflow(metrics: ComputedMetrics, artifacts: Workflow
 
 export async function executeDocumentDataWorkflow(options?: {
   customRecords?: ComplaintRecord[];
-  aiProvider?: any;
+  aiProvider?: Pick<AIProvider, "generate">;
 }): Promise<WorkflowExecutionResult> {
   const records = options?.customRecords || generateCustomerComplaintsDataset();
   const metrics = computeComplaintMetrics(records);
@@ -450,18 +448,6 @@ CRITICAL: Do not invent any numbers. Use only the exact metrics provided above. 
   const reportMd = generateReportMarkdown(metrics, narrative);
   const deckHtml = generatePresentationHtml(metrics, narrative.slice(0, 300) + "...");
 
-  // Write artifacts to public/artifacts folder for direct browser download and UI preview
-  const artifactsDir = ensureArtifactsDir();
-  try {
-    if (!fs.existsSync(artifactsDir)) {
-      fs.mkdirSync(artifactsDir, { recursive: true });
-    }
-    fs.writeFileSync(path.join(artifactsDir, "regional_complaints_executive_report.md"), reportMd, "utf8");
-    fs.writeFileSync(path.join(artifactsDir, "management_presentation_deck.html"), deckHtml, "utf8");
-  } catch (err) {
-    console.warn("[DataWorkflow] Warning saving to disk:", err);
-  }
-
   const mdChecksum = crypto.createHash("sha256").update(reportMd).digest("hex").slice(0, 16);
   const htmlChecksum = crypto.createHash("sha256").update(deckHtml).digest("hex").slice(0, 16);
 
@@ -470,7 +456,6 @@ CRITICAL: Do not invent any numbers. Use only the exact metrics provided above. 
       name: "regional_complaints_executive_report.md",
       type: "markdown",
       content: reportMd,
-      downloadUrl: "/artifacts/regional_complaints_executive_report.md",
       fileSize: Buffer.byteLength(reportMd, "utf8"),
       checksum: mdChecksum,
       validationStatus: "VALIDATED",
@@ -479,7 +464,6 @@ CRITICAL: Do not invent any numbers. Use only the exact metrics provided above. 
       name: "management_presentation_deck.html",
       type: "html",
       content: deckHtml,
-      downloadUrl: "/artifacts/management_presentation_deck.html",
       fileSize: Buffer.byteLength(deckHtml, "utf8"),
       checksum: htmlChecksum,
       validationStatus: "VALIDATED",

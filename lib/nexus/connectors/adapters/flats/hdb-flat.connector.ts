@@ -9,6 +9,7 @@ import {
 import { isQuestion, listWatches, lookupFlat, money, refreshWatches, unwatchFlat, watchFlat } from "../../../flats/watch";
 import { saleStatus, startSale, updateSale, type SaleEvent } from "../../../flats/sale";
 import { checkAgent } from "../../../flats/cea";
+import { errorMessage } from "@/lib/error-message";
 
 /**
  * HDB flat value: the same free valuation as nexusaios.space/flat-worth, inside the assistant,
@@ -123,7 +124,7 @@ export class HdbFlatConnector implements NexusConnector {
     ];
   }
 
-  async executeTool(toolKey: string, context: ConnectorExecutionContext, input: Record<string, any>): Promise<ConnectorToolResult> {
+  async executeTool(toolKey: string, context: ConnectorExecutionContext, input: Record<string, unknown>): Promise<ConnectorToolResult> {
     const fetchedAt = new Date().toISOString();
     const ok = (data: Record<string, unknown>, isLive = true): ConnectorToolResult => ({ success: true, status: "SUCCESS", data: { ...data, note: NOTE }, fetchedAt, isLive });
     const fail = (code: string, message: string): ConnectorToolResult => ({ success: false, status: "FAILED", error: { code, message, recoverable: true }, fetchedAt, isLive: false });
@@ -194,8 +195,8 @@ export class HdbFlatConnector implements NexusConnector {
         default:
           return fail("UNKNOWN_TOOL", `Tool ${toolKey} is not supported by ${this.name}.`);
       }
-    } catch (err: any) {
-      return fail("FLAT_LOOKUP_FAILED", err?.message || "The flat could not be valued right now.");
+    } catch (err) {
+      return fail("FLAT_LOOKUP_FAILED", errorMessage(err, "The flat could not be valued right now."));
     }
   }
 }

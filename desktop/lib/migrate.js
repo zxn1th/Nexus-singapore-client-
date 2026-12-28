@@ -25,7 +25,8 @@ async function runMigrations({ runtimeDir, dbPath, log }) {
     child.stdout.on("data", (chunk) => (stdout += chunk));
     child.stderr.on("data", (chunk) => (stderr += chunk));
     child.on("error", reject);
-    child.on("exit", (code) => {
+    // "exit" can precede the final stdout chunk. Wait for both pipes to close.
+    child.on("close", (code) => {
       const line = stdout.trim().split("\n").filter(Boolean).pop() || "";
       let result = null;
       try {

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { getAIProvider } from "@/lib/ai/registry";
 import { AgentResult } from "../execution/schemas";
-import { ModelMessage } from "@/lib/ai/types";
+import type { GenerateStructuredOptions, ModelMessage } from "@/lib/ai/types";
 
 export const SynthesisResultSchema = z.object({
   title: z.string().describe("Clear summary title for the unified workforce plan"),
@@ -32,13 +32,15 @@ export async function synthesizeAgentResults(
   agentOutputs: AgentRunOutput[],
   workspaceId?: string
 ): Promise<SynthesisResult> {
-  let provider: any = getAIProvider(workspaceId);
+  let provider: {
+    generateStructured(messages: ModelMessage[], options: GenerateStructuredOptions<SynthesisResult>): Promise<{ data: SynthesisResult }>;
+  } = getAIProvider(workspaceId);
   if (workspaceId) {
     try {
       const { connectionService } = await import("@/lib/ai/connection.service");
       const runtime = await connectionService.resolveActiveProvider(workspaceId);
       provider = {
-        generateStructured: async (messages: any[], options: any) => {
+        generateStructured: async (messages, options) => {
           try {
             const res = await runtime.adapter.generate(
               messages,
@@ -104,7 +106,7 @@ ${JSON.stringify(formattedAgentOutputs, null, 2)}
   ];
 
   try {
-    const res = await (provider as any).generateStructured(
+    const res = await provider.generateStructured(
       messages,
       {
 

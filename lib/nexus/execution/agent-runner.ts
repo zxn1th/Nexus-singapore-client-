@@ -1,8 +1,7 @@
-import { connectionService, AI_NOT_CONFIGURED_MESSAGE } from "@/lib/ai/connection.service";
+import { connectionService, AI_NOT_CONFIGURED_MESSAGE, type ResolvedProviderRuntime } from "@/lib/ai/connection.service";
 import { memoryService } from "@/lib/ai/memory/memory.service";
+import { incompleteToolResult, resolveRunPolicy } from "./run-policy";
 import { toolExecutor } from "@/lib/ai/tools/executor";
-import { toolRegistry } from "@/lib/ai/tools/registry";
-import { universalProviderRegistry } from "@/lib/ai/universal-registry";
 import { resolveConnectorToolAccess } from "@/lib/nexus/connectors/agent-tool-access";
 import type { ModelMessage, GenerateOptions } from "@/lib/ai/types";
 import {
@@ -15,10 +14,6 @@ import {
  * Builds the server-only system prompt for a deployed neural agent
  */
 function buildAgentSystemPrompt(input: AgentExecutionInput, memoryContext?: string): string {
-  const customConfig = input.configuration
-    ? `\nDEPLOYMENT CUSTOM CONFIGURATION:\n${JSON.stringify(input.configuration, null, 2)}`
-    : "";
-
   const memoryBlock = memoryContext ? `\n${memoryContext}\n` : "";
 
   return `You are a dedicated NEXUS Deployed Neural Agent running in an operational workspace.
@@ -27,7 +22,6 @@ IDENTITY & ROLE:
 - Agent Name: ${input.agentName} (Key: ${input.agentKey})
 - Role Description: ${input.roleDescription}
 - Assigned Capabilities: ${input.capabilities.join(", ")}
-${customConfig}
 
 WORKSPACE OPERATIONAL CONTEXT:
 - Workspace: ${input.workspaceContext.workspaceName} (${input.workspaceContext.workspaceType})
@@ -69,15 +63,17 @@ ABSOLUTE TRUTHFULNESS & EXECUTION BOUNDARIES (NO FAKE EXECUTION):
  */
 import { nexusBotRegistry } from "../nexusbot";
 import { requireActiveSubscription } from "@/lib/auth/subscription";
-import { isExecutionLabEnabled, EXECUTION_LAB_TOOL_KEYS } from "../execution-lab/feature-gate";
+import { isExecutionLabEnabled } from "../execution-lab/feature-gate";
+import { errorMessage } from "@/lib/error-message";
+import { errorString } from "@/lib/error-details";
 
 export async function runAgent(input: AgentExecutionInput): Promise<AgentResult> {
   if (input.userId && input.userId !== "anonymous") {
     await requireActiveSubscription(input.userId);
   }
 
-  if (nexusBotRegistry.has(input.agentKey)) {
-    const specialist = nexusBotRegistry.get(input.agentKey)!;
+  const specialist = nexusBotRegistry.get(input.agentKey);
+  if (specialist) {
     const specialistOutput = await specialist.execute({
       userId: input.userId || "anonymous",
       workspaceId: input.workspaceContext.workspaceId,
@@ -95,28 +91,26 @@ export async function runAgent(input: AgentExecutionInput): Promise<AgentResult>
       })),
     });
 
-    if (specialistOutput.content && typeof specialistOutput.content === "string") {
-      try {
-        const parsed = tryParseAgentResult(specialistOutput.content, input.agentName, input.userCommand);
-        if (parsed && (parsed.status === "NEEDS_INFORMATION" || parsed.needsMoreInformation)) {
-          return parsed;
-        }
-      } catch {}
+    if (specialistOutput.status === "COMPLETED") {
+      // Only unwrap a complete status envelope. JSON examples and structured user
+      // deliverables within prose are part of the answer, not execution metadata.
+      const envelope = parseResultEnvelope(specialistOutput.content);
+      if (envelope) return { ...envelope, artifacts: specialistOutput.artifacts };
     }
 
     return {
-      status: specialistOutput.status === "COMPLETED" ? "COMPLETED" : "FAILED",
+      status: specialistOutput.status === "REQUIRES_APPROVAL" ? "PREPARED_ACTION" : specialistOutput.status,
       summary: specialistOutput.summary,
       content: specialistOutput.content,
-      artifacts: (specialistOutput as any).artifacts,
+      artifacts: specialistOutput.artifacts,
       needsMoreInformation: false,
       questions: [],
-      requiresExternalAction: false,
+      requiresExternalAction: specialistOutput.status === "REQUIRES_APPROVAL",
       suggestedConnectors: [],
     };
   }
 
-  let runtime: any;
+  let runtime: ResolvedProviderRuntime;
   try {
     runtime = await connectionService.resolveActiveProvider(
       input.workspaceContext.workspaceId,
@@ -125,8 +119,8 @@ export async function runAgent(input: AgentExecutionInput): Promise<AgentResult>
         userId: input.userId,
       }
     );
-  } catch (err: any) {
-    console.warn(`[NEXUS AgentRunner] No active AI provider resolved: ${err.message}`);
+  } catch (err) {
+    console.warn(`[NEXUS AgentRunner] No active AI provider resolved: ${errorMessage(err, "")}`);
     return {
       status: "FAILED",
       summary: "Connect an AI first",
@@ -141,11 +135,13 @@ export async function runAgent(input: AgentExecutionInput): Promise<AgentResult>
 
   // Retrieve relevant local memories
   let memoryContext = "";
-  if (input.userId) {
+  if (input.userId && input.configuration?.enableMemoryMesh !== false) {
     try {
       memoryContext = await memoryService.buildMemoryContext({
         userId: input.userId,
         workspaceId: input.workspaceContext.workspaceId,
+        agentDeploymentId: input.deploymentId,
+        conversationId: input.conversationId,
         query: input.userCommand,
         maxTokens: 600,
       });
@@ -270,57 +266,71 @@ export async function runAgent(input: AgentExecutionInput): Promise<AgentResult>
     });
     const filteredConnectorToolKeys = connectorAccess.toolKeys;
 
-    const effectiveAllowedToolKeys = Array.from(new Set([...coreBaseTools, ...roleTools, ...filteredConnectorToolKeys]));
-
-    // Execute via Real Tool Loop with sensible timeout (60s)
+    const context = {
+      userId: input.userId || "anonymous",
+      workspaceId: input.workspaceContext.workspaceId,
+      agentDeploymentId: input.deploymentId,
+      commandId: input.commandId,
+      conversationId: input.conversationId,
+    };
+    const { toolKeys, grantedPermissions, instructions, temperature } = resolveRunPolicy(
+      context, [...coreBaseTools, ...roleTools, ...filteredConnectorToolKeys], input.configuration
+    );
+    if (instructions) messages[0].content += `\n${instructions}`;
     const executeOpts: GenerateOptions = {
       ...generateOptions,
-      timeoutMs: generateOptions.timeoutMs && generateOptions.timeoutMs >= 30000 ? generateOptions.timeoutMs : 300000,
+      temperature,
+      timeoutMs: 300000,
       maxTokens: 16384,
     };
 
     if (runtime.supportsTools) {
-      input.onToolsResolved?.(effectiveAllowedToolKeys);
-      try {
-        const loopResult = await toolExecutor.runToolLoop({
-          adapter: runtime.adapter,
-          config: runtime.config,
-          messages,
-          options: executeOpts,
-          allowedToolKeys: effectiveAllowedToolKeys,
-          onEvent: input.onToolEvent,
-          context: {
-            userId: input.userId || "anonymous",
-            workspaceId: input.workspaceContext.workspaceId,
-            agentDeploymentId: input.deploymentId,
-            commandId: input.commandId,
-            conversationId: input.conversationId,
-          },
-        });
-        rawText = loopResult.finalText;
-      } catch (toolLoopError: any) {
-        console.warn(`[NEXUS AgentRunner] Tool loop encountered issue (${toolLoopError?.message}), attempting direct model synthesis:`, toolLoopError);
-        // Fallback: direct prompt without tool schemas so user receives operational output
-        const fallbackRes = await runtime.adapter.generate(
-          messages,
-          { ...executeOpts, tools: undefined, timeoutMs: 60000 },
-          runtime.config
-        );
-        rawText = fallbackRes.text;
+      input.onToolsResolved?.(toolKeys);
+      // Do not replay the original prompt without tool results after a provider
+      // failure. A write might already have run, and the replay cannot see it.
+      const loopResult = await toolExecutor.runToolLoop({
+        adapter: runtime.adapter,
+        config: runtime.config,
+        messages,
+        options: executeOpts,
+        allowedToolKeys: toolKeys,
+        grantedPermissions,
+        onEvent: input.onToolEvent,
+        context,
+      });
+      const incomplete = incompleteToolResult(loopResult.executedTools);
+      if (incomplete) {
+        return {
+          ...incomplete,
+          status: incomplete.status === "REQUIRES_APPROVAL" ? "PREPARED_ACTION" : "FAILED",
+          needsMoreInformation: false,
+          requiresExternalAction: incomplete.status === "REQUIRES_APPROVAL",
+          suggestedConnectors: [],
+          questions: [],
+        };
       }
+      rawText = loopResult.finalText;
     } else {
       const res = await runtime.adapter.generate(messages, executeOpts, runtime.config);
       rawText = res.text;
     }
 
     // Attempt to parse structured AgentResult JSON
-    const parsed = tryParseAgentResult(rawText, input.agentName, input.userCommand);
-    return parsed;
-  } catch (error: any) {
+    if (!rawText.trim()) throw new Error("The provider returned an empty response");
+    return parseResultEnvelope(rawText) ?? {
+      status: "COMPLETED",
+      summary: `Analysis provided by ${input.agentName}`,
+      content: rawText,
+      needsMoreInformation: false,
+      questions: [],
+      requiresExternalAction: false,
+      suggestedConnectors: [],
+    };
+  } catch (error) {
     if (
-      error.name === "SubscriptionAccessError" ||
-      error.code === "TRIAL_EXPIRED" ||
-      error.code === "SUBSCRIPTION_REQUIRED"
+      errorString(error, "name") === "SubscriptionAccessError" ||
+      errorString(error, "code") === "TRIAL_EXPIRED" ||
+      errorString(error, "code") === "SUBSCRIPTION_REQUIRED"
     ) {
       throw error;
     }
@@ -329,10 +339,10 @@ export async function runAgent(input: AgentExecutionInput): Promise<AgentResult>
       error
     );
 
-    const isAbort = error.name === "AbortError" || error.message?.includes("aborted");
+    const isAbort = errorString(error, "name") === "AbortError" || errorMessage(error, "")?.includes("aborted");
     const errMsg = isAbort
       ? "The configured AI provider took too long to complete this complex request (timeout). Please try again or select a faster model profile in Connections."
-      : error.message || "Model provider error";
+      : errorMessage(error, "Model provider error");
 
     return {
       status: "FAILED",
@@ -346,39 +356,28 @@ export async function runAgent(input: AgentExecutionInput): Promise<AgentResult>
   }
 }
 
-function tryParseAgentResult(rawText: string, agentName: string, userCommand: string): AgentResult {
+function parseResultEnvelope(rawText: string): AgentResult | undefined {
+  const body = rawText.trim();
+  const json = body.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1] ?? body;
+  if (!json.startsWith("{")) return;
   try {
-    const jsonMatch = rawText.match(/```json\s*([\s\S]*?)\s*```/) || rawText.match(/\{[\s\S]*\}/);
-    const jsonStr = jsonMatch ? (jsonMatch[1] || jsonMatch[0]) : rawText;
-    const parsed = JSON.parse(jsonStr);
-    const validated = AgentResultSchema.safeParse(parsed);
-    if (validated.success) {
-      return validated.data;
+    const parsed = AgentResultSchema.safeParse(JSON.parse(json));
+    if (!parsed.success) return;
+    const result = parsed.data;
+    // Model-generated links are not verified application artifacts.
+    delete result.artifacts;
+    if (result.status === "NEEDS_INFORMATION") result.needsMoreInformation = true;
+    if (result.status === "PREPARED_ACTION") result.requiresExternalAction = true;
+    if (!result.content.trim()) {
+      result.content = result.questions.join("\n") || result.summary;
+      if (!result.content.trim() || result.status === "COMPLETED") {
+        result.status = "FAILED";
+        result.summary = "The provider returned an empty response";
+        result.content = "Retry the task or select another model.";
+      }
     }
-    if (parsed && typeof parsed === "object") {
-      const content = typeof (parsed as any).content === "string" ? (parsed as any).content : rawText;
-      const summary = typeof (parsed as any).summary === "string" ? (parsed as any).summary : `Analysis provided by ${agentName}`;
-      return {
-        status: (typeof (parsed as any).status === "string" && (parsed as any).status.toUpperCase() === "FAILED") ? "FAILED" : "COMPLETED",
-        summary,
-        content,
-        needsMoreInformation: Boolean((parsed as any).needsMoreInformation),
-        questions: Array.isArray((parsed as any).questions) ? (parsed as any).questions : [],
-        requiresExternalAction: Boolean((parsed as any).requiresExternalAction),
-        suggestedConnectors: Array.isArray((parsed as any).suggestedConnectors) ? (parsed as any).suggestedConnectors : [],
-      };
-    }
+    return result;
   } catch {
-    // Not json, fallback to structured wrapper
+    return;
   }
-
-  return {
-    status: "COMPLETED",
-    summary: `Analysis provided by ${agentName}`,
-    content: rawText,
-    needsMoreInformation: false,
-    questions: [],
-    requiresExternalAction: false,
-    suggestedConnectors: [],
-  };
 }

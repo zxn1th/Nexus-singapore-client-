@@ -41,7 +41,7 @@ export default async function WorkspaceSettingsPage(props: {
   }
 
   return (
-    <main className="nexus-app" style={{ minHeight: "100vh", overflowY: "auto", background: "radial-gradient(circle at 50% 10%, #151329 0%, #06070b 80%)" }}>
+    <main className="settings-root">
       {process.env.NEXUS_IMMIGRATION === "on" && workspace.type === "BUSINESS" && workspace.status === "ACTIVE" && ["OWNER","ADMIN"].includes(workspace.role) &&
         <Link className="control" href={"/app/w/"+encodeURIComponent(workspaceId)+"/immigration?view=settings"}>Immigration case settings</Link>}
       <WorkspaceSettingsClient workspace={workspace} />

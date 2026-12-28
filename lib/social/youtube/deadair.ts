@@ -14,10 +14,10 @@ export function parseTranscriptCues(raw: string): TranscriptCue[] {
   if (raw.trim().startsWith("{") || raw.trim().startsWith("[")) {
     try {
       const data = JSON.parse(raw);
-      const segs = Array.isArray(data) ? data : (data.segments || []);
-      return segs.map((s: any) => ({
-        start: parseFloat(s.start || 0),
-        end: parseFloat(s.end || 0),
+      const segs: { start?: number | string; end?: number | string; text?: string }[] = Array.isArray(data) ? data : (data.segments || []);
+      return segs.map((s) => ({
+        start: parseFloat(String(s.start || 0)),
+        end: parseFloat(String(s.end || 0)),
         text: (s.text || "").trim(),
       })).filter((c: TranscriptCue) => c.end > c.start);
     } catch {

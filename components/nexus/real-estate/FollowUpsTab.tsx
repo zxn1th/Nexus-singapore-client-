@@ -1,5 +1,7 @@
 "use client";
 
+import { startPageRequest } from "../start-page-request";
+
 import { useCallback, useEffect, useState } from "react";
 import type { FollowUpView } from "@/lib/nexus/real-estate/service";
 import { card, hint } from "@/components/nexus/safety/styles";
@@ -15,18 +17,20 @@ export default function FollowUpsTab({ workspaceId, onOpenLead, onChanged }: { w
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     try {
-      const res = await reaGet<{ followUps: FollowUpView[]; today: string }>(workspaceId, "followups");
+      const res = await reaGet<{ followUps: FollowUpView[]; today: string }>(workspaceId, "followups", {}, signal);
+      if (signal?.aborted) return;
       setItems(res.followUps);
       setToday(res.today);
       setError(null);
     } catch (err) {
+      if (signal?.aborted) return;
       setError(errorText(err));
     }
   }, [workspaceId]);
   useEffect(() => {
-    void load();
+    return startPageRequest(signal => void load(signal));
   }, [load]);
 
   const run = async (body: Record<string, unknown>, done: string) => {

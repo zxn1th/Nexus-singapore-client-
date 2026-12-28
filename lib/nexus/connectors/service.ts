@@ -8,14 +8,22 @@ import {
   ConnectorToolResult,
   ConnectorConnectionTestResult,
 } from "./core/types";
-import { ConnectionStatus } from "@prisma/client";
 import { stripInternalKeys, toolNeedsAgentGrant, toolRequiresApproval } from "./approval-policy";
 import { isPhoneOrigin, phoneBlocksTool, phoneNeedsApproval, PHONE_REFUSAL } from "../app-chat/phone-rules";
 import { pendingActions } from "./pending-actions";
 import { classifyProviderError, plainConnectionMessage, RATE_LIMITED_CODE } from "./connection-health";
+import { parseAllowedToolKeys } from "./permission-keys";
 
 /** Outcome of the pre-call token check: "failed" means the call must not run. */
 export type CredentialRefreshOutcome = "valid" | "refreshed" | "failed";
+
+interface PermittedConnectorTool {
+  connectionId: string;
+  connectorKey: string;
+  displayName: string;
+  toolKey: string;
+  tool: ConnectorToolDefinition;
+}
 
 interface ExecutionAudit {
   startTime: number;
@@ -40,10 +48,10 @@ export class ConnectorService {
     connectorKey: string;
     connectedByUserId: string;
     displayName: string;
-    credentials: Record<string, any>;
+    credentials: Record<string, unknown>;
     accountIdentifier?: string;
     scopes?: string[];
-    metadata?: Record<string, any>;
+    metadata?: Record<string, unknown>;
     expiresAt?: Date;
   }) {
     const definition = await prisma.connectorDefinition.findUnique({
@@ -71,7 +79,7 @@ export class ConnectorService {
     // a reconnect keeps the stored one when the new grant has none.
     let credentials = params.credentials;
     let encryptedRefreshData: string | undefined;
-    if (credentials.refreshToken) {
+    if (typeof credentials.refreshToken === "string" && credentials.refreshToken) {
       encryptedRefreshData = encryptSecret(credentials.refreshToken);
     } else if (existing?.encryptedRefreshData) {
       encryptedRefreshData = existing.encryptedRefreshData;
@@ -132,7 +140,7 @@ export class ConnectorService {
   /**
    * Decrypt credentials in memory for a connection
    */
-  async getDecryptedCredentials(connectionId: string): Promise<Record<string, any>> {
+  async getDecryptedCredentials(connectionId: string): Promise<Record<string, unknown>> {
     const conn = await prisma.connectorConnection.findUnique({
       where: { id: connectionId },
     });
@@ -142,7 +150,11 @@ export class ConnectorService {
     if (!raw) throw new Error("Failed to decrypt connector credentials.");
 
     try {
-      return JSON.parse(raw);
+      const credentials: unknown = JSON.parse(raw);
+      if (typeof credentials !== "object" || credentials === null || Array.isArray(credentials)) {
+        throw new Error("Connector credentials must be a JSON object.");
+      }
+      return credentials as Record<string, unknown>;
     } catch {
       throw new Error("Corrupted credential payload.");
     }
@@ -160,6 +172,7 @@ export class ConnectorService {
       include: { connectorDefinition: true },
     });
     if (!conn) throw new Error("Connection not found in workspace.");
+    if (conn.status === "DISCONNECTED") throw new Error("This connection has been disconnected.");
 
     const adapter = connectorRegistry.get(conn.connectorDefinition.key);
     if (!adapter) throw new Error(`Adapter for ${conn.connectorDefinition.key} not found.`);
@@ -176,7 +189,7 @@ export class ConnectorService {
     }
 
     const creds = await this.getDecryptedCredentials(connectionId);
-    let config: Record<string, any> = {};
+    let config: Record<string, unknown> = {};
     if (conn.metadata) {
       try {
         config = JSON.parse(conn.metadata);
@@ -192,8 +205,8 @@ export class ConnectorService {
         : "ERROR";
 
     // Update connection status in DB
-    await prisma.connectorConnection.update({
-      where: { id: connectionId },
+    await prisma.connectorConnection.updateMany({
+      where: { id: connectionId, status: { not: "DISCONNECTED" } },
       data: {
         status: result.status,
         lastVerifiedAt: new Date(),
@@ -227,21 +240,20 @@ export class ConnectorService {
       }
     }
 
-    // Overwrite encrypted credentials with empty string and mark DISCONNECTED
-    await prisma.connectorConnection.update({
-      where: { id: connectionId },
-      data: {
-        status: "DISCONNECTED",
-        encryptedCredentialData: encryptSecret(JSON.stringify({})),
-        encryptedRefreshData: null,
-      },
-    });
-
-    // Remove or disable agent permissions for this connection
-    await prisma.agentConnectorPermission.updateMany({
-      where: { connectorConnectionId: connectionId },
-      data: { status: "REVOKED" },
-    });
+    await prisma.$transaction([
+      prisma.connectorConnection.update({
+        where: { id: connectionId },
+        data: {
+          status: "DISCONNECTED",
+          encryptedCredentialData: encryptSecret(JSON.stringify({})),
+          encryptedRefreshData: null,
+        },
+      }),
+      prisma.agentConnectorPermission.updateMany({
+        where: { connectorConnectionId: connectionId },
+        data: { status: "REVOKED" },
+      }),
+    ]);
 
     return true;
   }
@@ -255,7 +267,7 @@ export class ConnectorService {
       where: { id: connectionId },
       include: { connectorDefinition: true },
     });
-    if (!conn) return "failed";
+    if (!conn || conn.status === "DISCONNECTED") return "failed";
 
     // Check if expiry is near (within 5 minutes)
     if (conn.expiresAt && conn.expiresAt.getTime() > Date.now() + 5 * 60 * 1000) {
@@ -281,8 +293,8 @@ export class ConnectorService {
         ? new Date(Date.now() + newTokens.expiresIn * 1000)
         : undefined;
 
-      await prisma.connectorConnection.update({
-        where: { id: connectionId },
+      const refreshed = await prisma.connectorConnection.updateMany({
+        where: { id: connectionId, status: { not: "DISCONNECTED" } },
         data: {
           encryptedCredentialData,
           expiresAt,
@@ -291,10 +303,10 @@ export class ConnectorService {
         },
       });
 
-      return "refreshed";
+      return refreshed.count ? "refreshed" : "failed";
     } catch {
-      await prisma.connectorConnection.update({
-        where: { id: connectionId },
+      await prisma.connectorConnection.updateMany({
+        where: { id: connectionId, status: { not: "DISCONNECTED" } },
         data: {
           status: "REAUTH_REQUIRED",
           lastErrorCode: "REFRESH_FAILED",
@@ -314,45 +326,44 @@ export class ConnectorService {
     connectorConnectionId: string;
     allowedToolKeys: string[];
   }) {
-    // Validate connection belongs to workspace
-    const conn = await prisma.connectorConnection.findFirst({
-      where: { id: params.connectorConnectionId, workspaceId: params.workspaceId },
-    });
-    if (!conn) throw new Error("Connection not found in workspace.");
+    const [permission] = await this.setAgentPermissionsBatch({ ...params, updates: [params] });
+    return permission;
+  }
 
-    // Validate agent belongs to workspace
-    const agent = await prisma.agentDeployment.findFirst({
-      where: { id: params.agentDeploymentId, workspaceId: params.workspaceId },
-    });
-    if (!agent) throw new Error("Agent deployment not found in workspace.");
-
-    const existing = await prisma.agentConnectorPermission.findUnique({
-      where: {
-        agentDeploymentId_connectorConnectionId: {
-          agentDeploymentId: params.agentDeploymentId,
-          connectorConnectionId: params.connectorConnectionId,
-        },
-      },
-    });
-
-    if (existing) {
-      return await prisma.agentConnectorPermission.update({
-        where: { id: existing.id },
-        data: {
-          allowedToolKeys: JSON.stringify(params.allowedToolKeys),
-          status: "ACTIVE",
-        },
+  async setAgentPermissionsBatch(params: {
+    workspaceId: string;
+    connectorConnectionId: string;
+    updates: Array<{ agentDeploymentId: string; allowedToolKeys: string[] }>;
+  }) {
+    const { workspaceId, connectorConnectionId, updates } = params;
+    return prisma.$transaction(async (tx) => {
+      const connection = await tx.connectorConnection.findUnique({
+        where: { id: connectorConnectionId, workspaceId },
+        include: { connectorDefinition: true },
       });
-    } else {
-      return await prisma.agentConnectorPermission.create({
-        data: {
-          agentDeploymentId: params.agentDeploymentId,
-          connectorConnectionId: params.connectorConnectionId,
-          allowedToolKeys: JSON.stringify(params.allowedToolKeys),
-          status: "ACTIVE",
-        },
-      });
-    }
+      if (!connection) throw new Error("Connection not found in workspace.");
+      if (connection.status === "DISCONNECTED") throw new Error("This connection has been disconnected.");
+
+      const agentIds = updates.map((update) => update.agentDeploymentId);
+      const count = await tx.agentDeployment.count({ where: { id: { in: agentIds }, workspaceId } });
+      if (count !== agentIds.length) throw new Error("Some selected agents are not available in this workspace.");
+
+      const tools = new Set(connectorRegistry.getToolsForConnector(connection.connectorDefinition.key).map((tool) => tool.key));
+      if (updates.some((update) => update.allowedToolKeys.some((key) => !tools.has(key)))) {
+        throw new Error("Some selected tools are no longer available for this connection.");
+      }
+
+      const permissions = [];
+      for (const { agentDeploymentId, allowedToolKeys } of updates) {
+        const values = { allowedToolKeys: JSON.stringify([...new Set(allowedToolKeys)]), status: "ACTIVE" as const };
+        permissions.push(await tx.agentConnectorPermission.upsert({
+          where: { agentDeploymentId_connectorConnectionId: { agentDeploymentId, connectorConnectionId } },
+          update: values,
+          create: { ...values, agentDeploymentId, connectorConnectionId },
+        }));
+      }
+      return permissions;
+    });
   }
 
   /**
@@ -361,19 +372,10 @@ export class ConnectorService {
   async getPermittedToolsForAgent(params: {
     workspaceId: string;
     agentDeploymentId: string;
-  }): Promise<
-    Array<{
-      connectionId: string;
-      connectorKey: string;
-      displayName: string;
-      toolKey: string;
-      tool: any;
-    }>
-  > {
+  }): Promise<PermittedConnectorTool[]> {
     const permissions = await prisma.agentConnectorPermission.findMany({
       where: {
         agentDeploymentId: params.agentDeploymentId,
-        status: "ACTIVE",
         connectorConnection: {
           workspaceId: params.workspaceId,
           status: "CONNECTED",
@@ -386,19 +388,16 @@ export class ConnectorService {
       },
     });
 
-    const result: any[] = [];
+    const result: Array<PermittedConnectorTool> = [];
     const permittedConnectionIds = new Set<string>();
 
     for (const p of permissions) {
       const conn = p.connectorConnection;
       permittedConnectionIds.add(conn.id);
+      if (p.status !== "ACTIVE") continue;
       const adapter = connectorRegistry.get(conn.connectorDefinition.key);
       if (!adapter) continue;
-
-      let allowedKeys: string[] = [];
-      try {
-        allowedKeys = JSON.parse(p.allowedToolKeys);
-      } catch {}
+      const allowedKeys = parseAllowedToolKeys(p.allowedToolKeys);
 
       for (const tool of adapter.listTools()) {
         if (allowedKeys.includes(tool.key)) {
@@ -427,6 +426,7 @@ export class ConnectorService {
         const adapter = connectorRegistry.get(conn.connectorDefinition.key);
         if (!adapter) continue;
         for (const tool of adapter.listTools()) {
+          if (tool.requiresAgentGrant) continue;
           result.push({
             connectionId: conn.id,
             connectorKey: conn.connectorDefinition.key,
@@ -465,7 +465,7 @@ export class ConnectorService {
     connectionId: string;
     agentDeploymentId?: string;
     toolKey: string;
-    input: Record<string, any>;
+    input: Record<string, unknown>;
     commandId?: string;
     /** Set only by pendingActions.approveAndExecute after the user approved this exact action. */
     approvedActionId?: string;
@@ -525,6 +525,13 @@ export class ConnectorService {
       return denial;
     }
 
+    const validatedInput = toolDef.requiresAgentGrant ? toolDef.inputSchema.safeParse(input) : undefined;
+    if (validatedInput && !validatedInput.success) {
+      const invalid = failed("INVALID_INPUT", `Enter valid arguments for '${toolDef.name}'.`);
+      await this.recordExecution(params, audit, invalid);
+      return invalid;
+    }
+
     // 4. Token refresh check: a failed refresh stops the call instead of using stale credentials.
     if ((await this.refreshCredentialsIfNeeded(params.connectionId)) === "failed") {
       const refreshFailed = failed("REAUTH_REQUIRED", plainConnectionMessage(connectorName, "REAUTH_REQUIRED"));
@@ -534,7 +541,7 @@ export class ConnectorService {
 
     // 5. Decrypt credentials
     const credentials = await this.getDecryptedCredentials(params.connectionId);
-    let config: Record<string, any> = {};
+    let config: Record<string, unknown> = {};
     if (conn.metadata) {
       try {
         config = JSON.parse(conn.metadata);
@@ -556,18 +563,29 @@ export class ConnectorService {
     let result: ConnectorToolResult;
     if (params.approvedActionId) {
       const matches =
-        approved && approved.connectionId === params.connectionId && approved.toolKey === params.toolKey;
+        approved && approved.connectionId === params.connectionId && approved.toolKey === params.toolKey &&
+        (!toolDef.requiresAgentGrant || (
+          approved.agentDeploymentId === (params.agentDeploymentId ?? null) &&
+          approved.inputJson === JSON.stringify(input) &&
+          approved.decidedByUserId === params.userId &&
+          (!conn.lastVerifiedAt || approved.createdAt >= conn.lastVerifiedAt)
+        ));
       result = matches
         ? await adapter.executeTool(params.toolKey, context, { ...input, __nexus_approved: true })
         : failed("APPROVAL_INVALID", "The approval does not match this action.");
     } else if (toolRequiresApproval(toolDef, input) || (isPhoneOrigin() && phoneNeedsApproval(toolDef))) {
-      // From the phone, money records (an invoice marked paid or cancelled) also wait for Approve.
-      result = await this.queueForApproval(params, conn.connectorDefinition.key, toolDef, input);
+      // Include the verified server in the review details even when the agent had only one choice.
+      const approvalInput = validatedInput?.success
+        ? { ...validatedInput.data, account: conn.accountIdentifier ?? conn.displayName }
+        : input;
+      result = await this.queueForApproval(params, conn.connectorDefinition.key, toolDef, approvalInput);
     } else {
       result = await adapter.executeTool(params.toolKey, context, input);
       // Adapters that gate a call themselves (e.g. Notion page creation) also go to the queue.
       if (result.status === "APPROVAL_REQUIRED") {
-        const summary = (result.data as any)?.preparedSummary;
+        const summary = result.data && typeof result.data === "object" && "preparedSummary" in result.data
+          ? result.data.preparedSummary
+          : undefined;
         result = await this.queueForApproval(params, conn.connectorDefinition.key, toolDef, input, summary);
       }
     }
@@ -596,7 +614,7 @@ export class ConnectorService {
   private async checkAgentPermission(
     params: { workspaceId: string; userId: string; connectionId: string; agentDeploymentId?: string; toolKey: string; commandId?: string },
     toolDef: ConnectorToolDefinition,
-    input: Record<string, any>,
+    input: Record<string, unknown>,
     isApproved: boolean,
     connectorName: string
   ): Promise<ConnectorToolResult | null> {
@@ -614,16 +632,15 @@ export class ConnectorService {
       if (perm.status !== "ACTIVE") {
         return failed("TOOL_NOT_AUTHORIZED", "This agent's permission to access this connector has been revoked.");
       }
-      let allowedKeys: string[] = [];
-      try {
-        allowedKeys = JSON.parse(perm.allowedToolKeys);
-      } catch {}
-      if (allowedKeys.length > 0 && !allowedKeys.includes(params.toolKey)) {
+      if (!parseAllowedToolKeys(perm.allowedToolKeys).includes(params.toolKey)) {
         return failed("TOOL_KEY_DENIED", `Tool '${params.toolKey}' is not in the allowed list for this agent.`);
       }
       return null;
     }
 
+    if (toolDef.requiresAgentGrant) {
+      return failed("AGENT_NOT_GRANTED", `Allow '${toolDef.name}' for this agent in Integrations > Permissions.`);
+    }
     if (isApproved || !toolNeedsAgentGrant(toolDef, input)) return null;
     // The command id comes from the server-side run context, never from the model.
     const liveCommand = params.commandId
@@ -647,8 +664,8 @@ export class ConnectorService {
   ): Promise<ConnectorToolResult> {
     try {
       if (result.success) {
-        await prisma.connectorConnection.update({
-          where: { id: connectionId },
+        await prisma.connectorConnection.updateMany({
+          where: { id: connectionId, status: { not: "DISCONNECTED" } },
           data: { status: "CONNECTED", lastSuccessfulAt: new Date(), lastErrorCode: null, lastErrorMessage: null },
         });
         return result;
@@ -657,8 +674,8 @@ export class ConnectorService {
       if (!outcome || !result.error) return result;
       const message = plainConnectionMessage(connectorName, outcome);
       // A rate limit is temporary: the connection stays CONNECTED and calls keep running.
-      await prisma.connectorConnection.update({
-        where: { id: connectionId },
+      await prisma.connectorConnection.updateMany({
+        where: { id: connectionId, status: { not: "DISCONNECTED" } },
         data:
           outcome === "RATE_LIMITED"
             ? { lastErrorCode: RATE_LIMITED_CODE, lastErrorMessage: message }
@@ -710,7 +727,7 @@ export class ConnectorService {
     params: { workspaceId: string; userId: string; connectionId: string; agentDeploymentId?: string; commandId?: string },
     connectorKey: string,
     tool: ConnectorToolDefinition,
-    input: Record<string, any>,
+    input: Record<string, unknown>,
     adapterSummary?: unknown
   ): Promise<ConnectorToolResult> {
     const action = await pendingActions.create({

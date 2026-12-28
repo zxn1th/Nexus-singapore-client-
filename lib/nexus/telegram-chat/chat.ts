@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { prisma } from "../../prisma";
 import { connectorFetch } from "../connectors/core/http-client";
 import { connectorService } from "../connectors/service";
@@ -6,6 +7,7 @@ import { telegramChatId } from "../brief/cloud";
 import { balanceTags, escapeHtml, splitForTelegram, toTelegramHtml } from "./format";
 import { SHORTEN_SYSTEM_PROMPT, shortenForPhone } from "./shorten";
 import { handleAppItem, pairedAppLink, type AppChatDeps, type AppInboxItem } from "../app-chat/chat";
+import { errorMessage } from "@/lib/error-message";
 
 /**
  * Chat with NEXUS from your phone through your own Telegram bot.
@@ -38,8 +40,8 @@ interface CommandOutcome {
 }
 
 export interface TelegramChatDeps {
-  cloud: (route: string, body: Record<string, unknown>) => Promise<any>;
-  telegram: (token: string, method: string, payload: Record<string, unknown>) => Promise<any>;
+  cloud: AppChatDeps["cloud"];
+  telegram: (token: string, method: string, payload: Record<string, unknown>) => Promise<unknown>;
   runCommand: (params: { userId: string; workspaceId: string; command: string; conversationId?: string }) => Promise<CommandOutcome>;
   approve: (params: { id: string; workspaceId: string; userId: string }) => Promise<{ status: string; toolName: string; errorMessage: string | null }>;
   reject: (params: { id: string; workspaceId: string; userId: string }) => Promise<{ status: string; toolName: string }>;
@@ -50,7 +52,7 @@ export interface TelegramChatDeps {
   requestTool: AppChatDeps["requestTool"];
 }
 
-async function realTelegram(token: string, method: string, payload: Record<string, unknown>): Promise<any> {
+async function realTelegram(token: string, method: string, payload: Record<string, unknown>): Promise<unknown> {
   const res = await connectorFetch(`https://api.telegram.org/bot${token}/${method}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -58,7 +60,8 @@ async function realTelegram(token: string, method: string, payload: Record<strin
     timeoutMs: 15000,
     maxRetries: 1,
   });
-  const data = (await res.json().catch(() => ({}))) as any;
+  const envelope = z.object({ ok: z.boolean(), description: z.string().optional(), result: z.unknown() });
+  const data = envelope.safeParse(await res.json().catch(() => null)).data;
   if (!data?.ok) throw new Error(`Telegram ${method} failed: ${String(data?.description || `HTTP ${res.status}`).slice(0, 160)}`);
   return data.result;
 }
@@ -117,8 +120,8 @@ export function appChatDeps(): AppChatDeps {
 async function handleAppChannel(item: InboxItem): Promise<boolean> {
   try {
     return await handleAppItem(deps, item as unknown as AppInboxItem);
-  } catch (err: any) {
-    console.warn(`[NEXUS phone app] A message could not be handled: ${String(err?.message || err).slice(0, 200)}`);
+  } catch (err) {
+    console.warn(`[NEXUS phone app] A message could not be handled: ${String(errorMessage(err, "") || err).slice(0, 200)}`);
     return false;
   }
 }
@@ -235,8 +238,8 @@ async function handleMessage(settings: { workspaceId: string; userId: string; co
       command: text.slice(0, 2000),
       conversationId: settings.conversationId || undefined,
     });
-  } catch (err: any) {
-    await send(bot.token, bot.chatId, escapeHtml(`NEXUS couldn't do that: ${String(err?.message || "something went wrong").slice(0, 300)}`), replyTo);
+  } catch (err) {
+    await send(bot.token, bot.chatId, escapeHtml(`NEXUS couldn't do that: ${String(errorMessage(err, "something went wrong")).slice(0, 300)}`), replyTo);
     return;
   }
   if (outcome.conversationId && outcome.conversationId !== settings.conversationId) {
@@ -304,8 +307,8 @@ async function handleCallback(settings: { workspaceId: string; userId: string },
     const done = await deps.approve({ id, workspaceId: settings.workspaceId, userId: settings.userId });
     const line = done.status === "EXECUTED" ? `Done: ${done.toolName}.` : `${done.toolName} didn't work: ${done.errorMessage || "no reason given"}.`;
     await send(bot.token, bot.chatId, escapeHtml(line));
-  } catch (err: any) {
-    await send(bot.token, bot.chatId, escapeHtml(`NEXUS couldn't complete that: ${String(err?.message || "something went wrong").slice(0, 300)}`));
+  } catch (err) {
+    await send(bot.token, bot.chatId, escapeHtml(`NEXUS couldn't complete that: ${String(errorMessage(err, "something went wrong")).slice(0, 300)}`));
   }
 }
 
@@ -322,8 +325,8 @@ export async function pollTelegramChats(): Promise<number> {
     if (enabled.length === 0 && (await pairedAppLink())) {
       try {
         handled += await pollAppOnly();
-      } catch (err: any) {
-        console.warn(`[NEXUS phone app] The inbox could not be checked: ${String(err?.message || err).slice(0, 200)}`);
+      } catch (err) {
+        console.warn(`[NEXUS phone app] The inbox could not be checked: ${String(errorMessage(err, "") || err).slice(0, 200)}`);
       }
     }
     for (const settings of enabled) {
@@ -355,16 +358,16 @@ export async function pollTelegramChats(): Promise<number> {
               if (item.kind === "callback") await handleCallback(settings, bot, item);
               else await handleMessage(settings, bot, item);
               handled += 1;
-            } catch (err: any) {
-              console.warn(`[NEXUS Telegram chat] A message could not be handled: ${String(err?.message || err).slice(0, 200)}`);
+            } catch (err) {
+              console.warn(`[NEXUS Telegram chat] A message could not be handled: ${String(errorMessage(err, "") || err).slice(0, 200)}`);
             }
             done.push(item.id);
           }
           acks.set(settings.workspaceId, done);
         }
-      } catch (err: any) {
+      } catch (err) {
         await prisma.telegramChatSettings
-          .update({ where: { workspaceId: settings.workspaceId }, data: { lastError: String(err?.message || err).slice(0, 300) } })
+          .update({ where: { workspaceId: settings.workspaceId }, data: { lastError: String(errorMessage(err, "") || err).slice(0, 300) } })
           .catch(() => undefined);
       }
     }

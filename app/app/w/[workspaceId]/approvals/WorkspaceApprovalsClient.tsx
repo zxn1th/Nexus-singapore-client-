@@ -1,5 +1,8 @@
 "use client";
 
+import { startPageRequest } from "@/components/nexus/start-page-request";
+
+import { errorMessage } from "@/lib/error-message";
 import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, Clock, ShieldCheck, XCircle, AlertCircle, RefreshCw } from "lucide-react";
 import type { WorkspaceViewModel } from "@/lib/workspaces/types";
@@ -67,24 +70,31 @@ export default function WorkspaceApprovalsClient({ workspace }: { workspace: Wor
   const [busyId, setBusyId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     try {
-      const res = await fetch(`/api/workspaces/${workspace.id}/approvals`, { cache: "no-store" });
-      const data = (await res.json()) as any;
+      const res = await fetch(`/api/workspaces/${workspace.id}/approvals`, { cache: "no-store", signal });
+      const data: { actions?: ApprovalAction[]; error?: string } = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not load approvals.");
+      if (signal?.aborted) return;
       setActions(data.actions || []);
       setLoadError(null);
-    } catch (err: any) {
-      setLoadError(err.message || "Could not load approvals.");
+    } catch (err) {
+      if (!signal?.aborted) setLoadError(errorMessage(err, "Could not load approvals."));
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [workspace.id]);
 
   useEffect(() => {
-    void load();
-    const timer = setInterval(() => void load(), POLL_MS);
-    return () => clearInterval(timer);
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const cancel = startPageRequest(signal => {
+      void load(signal);
+      timer = setInterval(() => void load(signal), POLL_MS);
+    });
+    return () => {
+      cancel();
+      clearInterval(timer);
+    };
   }, [load]);
 
   async function decide(action: ApprovalAction, decision: "APPROVE" | "REJECT") {
@@ -95,14 +105,14 @@ export default function WorkspaceApprovalsClient({ workspace }: { workspace: Wor
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ decision }),
       });
-      const data = (await res.json()) as any;
-      if (!res.ok) throw new Error(data.error || "The decision could not be saved.");
+      const data: { action?: ApprovalAction; error?: string } = await res.json();
+      if (!res.ok || !data.action) throw new Error(data.error || "The decision could not be saved.");
       const updated: ApprovalAction = data.action;
       if (updated.status === "EXECUTED") addToast({ type: "success", title: "Done", description: `${updated.toolName} completed.` });
       else if (updated.status === "FAILED") addToast({ type: "error", title: "Approved but it failed", description: updated.errorMessage || "The service did not confirm the action." });
       else if (updated.status === "REJECTED") addToast({ type: "info", title: "Rejected", description: "Nothing was sent or changed." });
-    } catch (err: any) {
-      addToast({ type: "error", title: "Could not save your decision", description: err.message });
+    } catch (err) {
+      addToast({ type: "error", title: "Could not save your decision", description: errorMessage(err) });
     } finally {
       setBusyId(null);
       void load();
@@ -115,7 +125,7 @@ export default function WorkspaceApprovalsClient({ workspace }: { workspace: Wor
   return (
     <div className="workspace-subpage-layout">
       <WorkspaceSubpageHeader workspace={workspace} activeTab="approvals" />
-      <main className="subpage-content" style={{ padding: "28px 36px", maxWidth: "1100px", margin: "0 auto" }}>
+      <main className="subpage-content" style={{ maxWidth: "1100px", margin: "0 auto" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "24px", gap: "16px" }}>
           <div>
             <h1 style={{ fontSize: "24px", fontWeight: 600, color: "#f8fafc", margin: "0 0 6px", display: "flex", alignItems: "center", gap: "10px" }}>

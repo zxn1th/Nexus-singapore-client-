@@ -1,5 +1,8 @@
 "use client";
 
+import { startPageRequest } from "@/components/nexus/start-page-request";
+
+import { errorMessage } from "@/lib/error-message";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { AlertCircle, ClipboardCheck, Download, FileText, HardHat, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
@@ -231,20 +234,21 @@ export default function SafetyClient({ workspace }: { workspace: WorkspaceViewMo
   const [editingId, setEditingId] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     try {
-      const [s, r] = await Promise.all([api<SafetySummary>(base), api<{ records: FlaggedSafetyRecord[] }>(`${base}/records`)]);
+      const [s, r] = await Promise.all([api<SafetySummary>(base, { signal }), api<{ records: FlaggedSafetyRecord[] }>(`${base}/records`, { signal })]);
+      if (signal?.aborted) return;
       setSummary(s);
       setSiteName(s.siteName);
       setRecords(r.records);
       setLoadError(null);
-    } catch (err: any) {
-      setLoadError(err.message);
+    } catch (err) {
+      if (!signal?.aborted) setLoadError(errorMessage(err));
     }
   }, [base]);
 
   useEffect(() => {
-    void load();
+    return startPageRequest(signal => void load(signal));
   }, [load]);
 
   /** Runs a change, reloads, and shows what happened. */
@@ -255,8 +259,8 @@ export default function SafetyClient({ workspace }: { workspace: WorkspaceViewMo
       await load();
       addToast({ type: "success", title: done });
       return true;
-    } catch (err: any) {
-      addToast({ type: "error", title: "Not saved", description: err.message });
+    } catch (err) {
+      addToast({ type: "error", title: "Not saved", description: errorMessage(err) });
       return false;
     } finally {
       setBusy(false);
@@ -283,8 +287,8 @@ export default function SafetyClient({ workspace }: { workspace: WorkspaceViewMo
   const download = async (query: string) => {
     try {
       await downloadFile(`${base}/export${query}`);
-    } catch (err: any) {
-      addToast({ type: "error", title: "Not downloaded", description: err.message });
+    } catch (err) {
+      addToast({ type: "error", title: "Not downloaded", description: errorMessage(err) });
     }
   };
 
@@ -312,8 +316,8 @@ export default function SafetyClient({ workspace }: { workspace: WorkspaceViewMo
 
   return (
     <div className="workspace-subpage-layout">
-      <WorkspaceSubpageHeader workspace={workspace} activeTab="connections" />
-      <main className="subpage-content" style={{ padding: "28px 36px", maxWidth: "1100px", margin: "0 auto" }}>
+      <WorkspaceSubpageHeader workspace={workspace} activeTab="safety" />
+      <main className="subpage-content" style={{ maxWidth: "1100px" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "20px", gap: "16px", flexWrap: "wrap" }}>
           <div>
             <h1 style={{ fontSize: "24px", fontWeight: 600, color: "#f8fafc", margin: "0 0 6px", display: "flex", alignItems: "center", gap: "10px" }}>
@@ -342,7 +346,7 @@ export default function SafetyClient({ workspace }: { workspace: WorkspaceViewMo
           </div>
         )}
 
-        <div style={{ display: "grid", gap: "18px", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", alignItems: "start", marginBottom: "18px" }}>
+        <div style={{ display: "grid", gap: "18px", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 320px), 1fr))", alignItems: "start", marginBottom: "18px" }}>
           <section style={card} aria-label="Site Safety pack settings">
             <label style={{ display: "flex", gap: "10px", alignItems: "center", fontSize: "13px", color: "#e2e8f0", cursor: "pointer" }}>
               <input type="checkbox" checked={enabled} disabled={busy || !summary} onChange={(e) => void run(() => api(base, { method: "POST", body: JSON.stringify({ enabled: e.target.checked }) }), e.target.checked ? "Site Safety pack is on" : "Site Safety pack is off")} />

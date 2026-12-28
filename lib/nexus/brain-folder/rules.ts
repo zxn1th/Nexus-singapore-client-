@@ -55,7 +55,7 @@ export function skipReason(name: string): string | null {
 
 export function formatFor(fileName: string): SupportedFileFormat | null {
   const ext = fileName.includes(".") ? fileName.split(".").pop()!.toLowerCase() : "";
-  return BRAIN_FORMATS[ext] || null;
+  return Object.hasOwn(BRAIN_FORMATS, ext) ? BRAIN_FORMATS[ext] : null;
 }
 
 export interface PathEnv {
@@ -66,6 +66,10 @@ export interface PathEnv {
   dataDir?: string;
 }
 
+function pathApi(win: boolean) {
+  return win ? path.win32 : path.posix;
+}
+
 function home(opts: PathEnv): string {
   const env = opts.env || process.env;
   return opts.homedir || env.USERPROFILE || env.HOME || os.homedir();
@@ -73,11 +77,11 @@ function home(opts: PathEnv): string {
 
 /** %USERPROFILE%\NEXUS Brain: the user's own folder, not Documents or Desktop (often moved into OneDrive). */
 export function defaultBrainFolder(opts: PathEnv = {}): string {
-  return path.join(home(opts), BRAIN_FOLDER_NAME);
+  return pathApi((opts.platform ?? process.platform) === "win32").join(home(opts), BRAIN_FOLDER_NAME);
 }
 
 function norm(p: string, win: boolean): string {
-  const resolved = path.resolve(p).replace(/[\\/]+$/, "");
+  const resolved = pathApi(win).resolve(p).replace(/[\\/]+$/, "");
   return win ? resolved.toLowerCase() : resolved;
 }
 
@@ -85,12 +89,13 @@ function isUnder(child: string, parent: string | undefined, win: boolean): boole
   if (!parent) return false;
   const c = norm(child, win);
   const p = norm(parent, win);
-  return c === p || c.startsWith(`${p}${path.sep}`) || (!win && c.startsWith(`${p}/`));
+  return c === p || c.startsWith(`${p}${pathApi(win).sep}`);
 }
 
-function isRoot(p: string): boolean {
-  const resolved = path.resolve(p);
-  return path.parse(resolved).root.replace(/[\\/]+$/, "").toLowerCase() === resolved.replace(/[\\/]+$/, "").toLowerCase();
+function isRoot(p: string, win: boolean): boolean {
+  const api = pathApi(win);
+  const resolved = api.resolve(p);
+  return api.parse(resolved).root === resolved;
 }
 
 const ONEDRIVE_REASON =
@@ -104,12 +109,12 @@ function refusal(p: string, opts: PathEnv): string | null {
   const env = opts.env || process.env;
   const win = (opts.platform || process.platform) === "win32";
   if (isNetworkPath(p)) return NETWORK_REASON;
-  const segments = path.resolve(p).split(/[\\/]+/).filter(Boolean);
+  const segments = pathApi(win).resolve(p).split(/[\\/]+/).filter(Boolean);
   if (segments.some((s) => /^onedrive(\b|$)/i.test(s))) return ONEDRIVE_REASON;
   for (const key of ["OneDrive", "OneDriveCommercial", "OneDriveConsumer"]) {
     if (isUnder(p, env[key], win)) return ONEDRIVE_REASON;
   }
-  if (isRoot(p) || norm(p, win) === norm(home(opts), win)) return TOO_BIG_REASON;
+  if (isRoot(p, win) || norm(p, win) === norm(home(opts), win)) return TOO_BIG_REASON;
   if (opts.dataDir && (isUnder(p, opts.dataDir, win) || isUnder(opts.dataDir, p, win))) return NEXUS_DATA_REASON;
   if (win) {
     const systemDirs = [
@@ -119,7 +124,7 @@ function refusal(p: string, opts: PathEnv): string | null {
       env.ProgramData || "C:\\ProgramData",
       env.APPDATA,
       env.LOCALAPPDATA,
-      path.join(home(opts), "AppData"),
+      path.win32.join(home(opts), "AppData"),
     ];
     if (systemDirs.some((d) => isUnder(p, d, true))) return SYSTEM_REASON;
     if (segments.some((s) => /^(\$recycle\.bin|system volume information)$/i.test(s))) return SYSTEM_REASON;
@@ -142,10 +147,14 @@ export function checkFolderPath(input: unknown, opts: PathEnv = {}): FolderCheck
   const raw = typeof input === "string" ? input.trim().replace(/^["']|["']$/g, "").trim() : "";
   if (!raw) return { ok: false, reason: "Enter a folder path." };
   if (isNetworkPath(raw)) return { ok: false, reason: NETWORK_REASON }; // checked before any file system call
-  if (!path.isAbsolute(raw)) return { ok: false, reason: `Use the full folder path, like ${defaultBrainFolder(opts)}.` };
-  const resolved = path.resolve(raw);
+  const win = (opts.platform ?? process.platform) === "win32";
+  const api = pathApi(win);
+  if (!api.isAbsolute(raw)) return { ok: false, reason: `Use the full folder path, like ${defaultBrainFolder(opts)}.` };
+  const resolved = api.resolve(raw);
   const reason = refusal(resolved, opts);
   if (reason) return { ok: false, reason };
+  // A path for another platform can only be checked lexically on this host.
+  if (win !== (process.platform === "win32")) return { ok: true, path: resolved };
   const real = realPathOfNearest(resolved);
   const realReason = real && real !== resolved ? refusal(real, opts) : null;
   if (realReason) return { ok: false, reason: realReason };

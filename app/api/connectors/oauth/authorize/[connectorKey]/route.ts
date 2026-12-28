@@ -28,6 +28,10 @@ export async function GET(
       return json({ error: `Connector '${connectorKey}' not recognized.` }, 404);
     }
 
+    if (adapter.status !== "ACTIVE" && adapter.status !== "BETA") {
+      return json({ error: `Connector '${adapter.name}' is unavailable.` }, 400);
+    }
+
     if (adapter.authType !== "OAUTH2" || !adapter.getAuthorizationUrl) {
       return json(
         { error: `Connector '${connectorKey}' does not use OAuth 2.0 authorization.` },

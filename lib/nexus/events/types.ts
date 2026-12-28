@@ -43,6 +43,7 @@ export interface NexusLifecycleEvent {
   ticket?: Record<string, unknown>;
   artifact?: {
     name: string;
+    content?: string;
     type: string;
     sizeBytes?: number;
     url?: string;

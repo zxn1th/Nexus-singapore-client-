@@ -141,9 +141,9 @@ async function main() {
 main()
   .then((result) => {
     process.stdout.write(JSON.stringify(result) + "\n");
-    process.exit(0);
+    process.exitCode = 0;
   })
   .catch((error) => {
     process.stdout.write(JSON.stringify({ ok: false, error: error.message }) + "\n");
-    process.exit(1);
+    process.exitCode = 1;
   });

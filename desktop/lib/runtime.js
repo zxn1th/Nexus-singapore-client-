@@ -2,7 +2,8 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { readManifest, findProblems } = require("./bundle-manifest");
+const { randomUUID } = require("node:crypto");
+const { readManifest, findProblems, isRuntimeCache } = require("./bundle-manifest");
 
 const READY_MARKER = ".nexus-ready";
 const BUILD_INFO_FILE = "nexus-desktop-build.json";
@@ -34,6 +35,7 @@ function isUserContent(relativePath) {
 const WRITABLE_DIRS = ["data/second-brain", "data/artifacts", "prisma", ".next/cache"];
 /** User content carried from one runtime copy to the next on upgrade. */
 const CARRY_OVER = ["data", "public/artifacts", "prisma/nexus-ai-settings.json"];
+const LEGACY_DB_NAME = /^(.*\.db)(?:-[a-z]+)?$/;
 
 /** Files the server cannot start without; checked on every launch. */
 const ESSENTIAL_FILES = ["server.js", "package.json", ".next/BUILD_ID", "prisma/schema.prisma"];
@@ -92,11 +94,14 @@ function moveLegacyArtifacts(dir) {
       if (!entry.isFile()) continue;
       const from = path.join(legacy, entry.name);
       const name = entry.name.replace(/[^a-zA-Z0-9_.-]/g, "_");
-      let to = path.join(target, name);
-      // Never lose a file: a different file with the same name is kept under a new name.
-      if (fs.existsSync(to) && !fs.readFileSync(to).equals(fs.readFileSync(from))) to = path.join(target, `old-${Date.now()}-${name}`);
-      if (!fs.existsSync(to)) fs.copyFileSync(from, to);
-      if (fs.existsSync(to)) fs.rmSync(from, { force: true });
+      try {
+        fs.copyFileSync(from, path.join(target, name), fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+        const alternate = `old-${randomUUID()}-${name.slice(0, 140)}`;
+        fs.copyFileSync(from, path.join(target, alternate), fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);
+      }
+      fs.unlinkSync(from);
     }
     if (fs.readdirSync(legacy).length === 0) fs.rmSync(legacy, { recursive: true, force: true });
   } catch {
@@ -104,36 +109,21 @@ function moveLegacyArtifacts(dir) {
   }
 }
 
-/** True for a file, or a folder with at least one file somewhere inside it. */
-function hasFiles(target) {
-  const stat = fs.statSync(target, { throwIfNoEntry: false });
-  if (!stat) return false;
-  if (!stat.isDirectory()) return true;
-  return fs.readdirSync(target).some((name) => hasFiles(path.join(target, name)));
-}
-
 /**
- * Moves user content into the new runtime copy. What is already there is never deleted or
- * replaced: only an empty placeholder folder is removed, and a folder that already holds files
- * just gains the files it does not have yet.
+ * Merge older directory trees into the current runtime, leaving collisions in the older copy.
  */
 function moveEntry(from, to) {
-  if (!fs.existsSync(from)) return false;
-  fs.mkdirSync(path.dirname(to), { recursive: true });
-  if (fs.existsSync(to)) {
-    if (hasFiles(to)) {
-      if (!fs.statSync(to).isDirectory() || !fs.statSync(from).isDirectory()) return false;
-      fs.cpSync(from, to, { recursive: true, force: false });
-      return true;
-    }
-    fs.rmSync(to, { recursive: true, force: true });
-  }
-  try {
+  const source = fs.lstatSync(from, { throwIfNoEntry: false });
+  if (!source) return;
+  const destination = fs.lstatSync(to, { throwIfNoEntry: false });
+  if (!destination) {
+    fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.renameSync(from, to);
-  } catch {
-    fs.cpSync(from, to, { recursive: true });
+    return;
   }
-  return true;
+  if (!source.isDirectory() || !destination.isDirectory()) return;
+  for (const name of fs.readdirSync(from)) moveEntry(path.join(from, name), path.join(to, name));
+  if (fs.readdirSync(from).length === 0) fs.rmdirSync(from);
 }
 
 /** Other runtime copies in the folder, the most recently used first. */
@@ -149,34 +139,60 @@ function otherRuntimes(runtimeRoot, buildId) {
     .sort((a, b) => b.mtime - a.mtime);
 }
 
-/**
- * Carries user content from every older runtime copy into this one, the newest copy first. A copy
- * without the ready marker is included: an update that was cut short can already hold the user's files.
- */
-function carryOverUserContent(runtimeRoot, buildId, target, log) {
-  for (const other of otherRuntimes(runtimeRoot, buildId)) {
-    const moved = [];
-    for (const rel of CARRY_OVER) {
-      if (moveEntry(path.join(other.dir, rel), path.join(target, rel))) moved.push(rel);
-    }
-    const prismaDir = path.join(other.dir, "prisma");
-    if (fs.existsSync(prismaDir)) {
-      for (const name of fs.readdirSync(prismaDir)) {
-        if (/\.db(-[a-z]+)?$/.test(name) && moveEntry(path.join(prismaDir, name), path.join(target, "prisma", name))) moved.push(`prisma/${name}`);
-      }
-    }
-    if (moved.length > 0) log.info(`runtime: carried user content over from build ${other.name}: ${moved.join(", ")}`);
-  }
+function contentPaths(dir) {
+  const localEnvFiles = fs.readdirSync(dir).filter((name) => /^\.env(\..*)?$/.test(name));
+  return [...CARRY_OVER, ...localEnvFiles].filter((rel) => {
+    const parent = path.dirname(rel);
+    return parent === "." || fs.lstatSync(path.join(dir, parent), { throwIfNoEntry: false })?.isDirectory();
+  });
 }
 
-/** Removes the older runtime copies once this one is ready. Never stops NEXUS starting. */
-function removeOtherRuntimes(runtimeRoot, buildId, log) {
-  for (const entry of fs.readdirSync(runtimeRoot)) {
-    if (entry === buildId) continue;
+function legacyDatabaseGroups(dir) {
+  const prisma = path.join(dir, "prisma");
+  const groups = new Map();
+  if (!fs.lstatSync(prisma, { throwIfNoEntry: false })?.isDirectory()) return groups;
+  for (const name of fs.readdirSync(prisma)) {
+    const match = name.match(LEGACY_DB_NAME);
+    if (!match) continue;
+    const rel = path.join("prisma", name);
+    const files = groups.get(match[1]) || [];
+    files.push(rel);
+    groups.set(match[1], files);
+  }
+  return groups;
+}
+
+/** Carries data forward, saves conflicting versions, then removes the old application files. */
+function retireOtherRuntimes(runtimeRoot, buildId, target, log) {
+  for (const other of otherRuntimes(runtimeRoot, buildId)) {
     try {
-      fs.rmSync(path.join(runtimeRoot, entry), { recursive: true, force: true });
+      const legacy = legacyDatabaseGroups(other.dir);
+      const paths = contentPaths(other.dir);
+      const dataPaths = [...paths, ...[...legacy.values()].flat()];
+      const isRuntime = fs.existsSync(path.join(other.dir, READY_MARKER))
+        || fs.existsSync(path.join(other.dir, ".next", "BUILD_ID"))
+        || dataPaths.some((rel) => fs.existsSync(path.join(other.dir, rel)));
+      if (!isRuntime) continue;
+      for (const rel of paths) moveEntry(path.join(other.dir, rel), path.join(target, rel));
+      for (const [name, files] of legacy) {
+        const targetDb = path.join(target, "prisma", name);
+        // Keep a prior SQLite database and its journal files together on a conflict.
+        if (fs.existsSync(targetDb) || files.some((rel) => fs.existsSync(path.join(target, rel)))) continue;
+        for (const rel of files) moveEntry(path.join(other.dir, rel), path.join(target, rel));
+      }
+      const remaining = dataPaths.filter((rel) =>
+        fs.lstatSync(path.join(other.dir, rel), { throwIfNoEntry: false }),
+      );
+      if (remaining.length) {
+        const recoveryRoot = path.join(path.dirname(runtimeRoot), "runtime-recovery");
+        fs.mkdirSync(recoveryRoot, { recursive: true, mode: 0o700 });
+        const recovery = fs.mkdtempSync(path.join(recoveryRoot, `${other.name}-`));
+        for (const rel of remaining) moveEntry(path.join(other.dir, rel), path.join(recovery, rel));
+        log.info(`runtime: saved conflicting files from ${other.name} in recovery`);
+      }
+      fs.rmSync(other.dir, { recursive: true, force: true });
     } catch (error) {
-      log.warn(`runtime: could not remove the old copy ${entry} (${error.message})`);
+      log.warn(`runtime: kept the old copy ${other.name} (${error.message})`);
     }
   }
 }
@@ -303,12 +319,13 @@ async function completeFromManifest({ sourceAppDir, target, manifest, log, waitF
  * The ready marker is written only when the copy matches. Nothing here deletes user content.
  */
 async function ensureRuntime({ sourceAppDir, runtimeRoot, buildId, log, onStatus, packaged = false, source = null, waitMs, retryMs }) {
-  if (process.env.NEXUS_DESKTOP_RUN_IN_PLACE === "1") {
+  if (!packaged && process.env.NEXUS_DESKTOP_RUN_IN_PLACE === "1") {
     ensureWritableDirs(sourceAppDir);
     log.info(`runtime: running in place from ${sourceAppDir}`);
     return { dir: sourceAppDir, copied: false, ms: 0, repaired: [] };
   }
 
+  if (typeof buildId !== "string" || !/^[a-zA-Z0-9_-]+$/.test(buildId)) throw new Error("Invalid application build ID.");
   const target = path.join(runtimeRoot, buildId);
   const marker = path.join(target, READY_MARKER);
   const waitForSource = () => waitForBundle({ sourceAppDir, packaged, log, onStatus, waitMs, retryMs });
@@ -316,11 +333,12 @@ async function ensureRuntime({ sourceAppDir, runtimeRoot, buildId, log, onStatus
   if (fs.existsSync(marker)) {
     ensureWritableDirs(target);
     const list = readManifest(sourceAppDir);
-    if (list.state === "none") return { dir: target, copied: false, ms: 0, repaired: repairRuntime(sourceAppDir, target, log) };
-    const manifest = list.state === "ok" ? list.manifest : (await waitForSource()).manifest;
+    const manifest = list.state === "ok" ? list.manifest : list.state === "broken" ? (await waitForSource()).manifest : null;
     const repaired = manifest
       ? await completeFromManifest({ sourceAppDir, target, manifest, log, waitForSource })
       : repairRuntime(sourceAppDir, target, log);
+    retireOtherRuntimes(runtimeRoot, buildId, target, log);
+    ensureWritableDirs(target);
     return { dir: target, copied: false, ms: 0, repaired };
   }
 
@@ -334,13 +352,13 @@ async function ensureRuntime({ sourceAppDir, runtimeRoot, buildId, log, onStatus
 
   await fs.promises.cp(sourceAppDir, target, {
     recursive: true,
+    mode: fs.constants.COPYFILE_FICLONE,
     filter: (src) => {
       const rel = path.relative(sourceAppDir, src);
-      return rel === "" || !isUserContent(rel);
+      return rel === "" || (!isUserContent(rel) && !isRuntimeCache(rel.split(path.sep).join("/")));
     },
   });
 
-  carryOverUserContent(runtimeRoot, buildId, target, log);
   ensureWritableDirs(target);
   const repaired = checked.manifest
     ? await completeFromManifest({ sourceAppDir, target, manifest: checked.manifest, log, waitForSource })
@@ -348,7 +366,8 @@ async function ensureRuntime({ sourceAppDir, runtimeRoot, buildId, log, onStatus
 
   const ms = Date.now() - started;
   fs.writeFileSync(marker, JSON.stringify({ buildId, preparedAt: new Date().toISOString(), ms }));
-  removeOtherRuntimes(runtimeRoot, buildId, log);
+  retireOtherRuntimes(runtimeRoot, buildId, target, log);
+  ensureWritableDirs(target);
   log.info(`runtime: prepared ${target} in ${ms} ms`);
   return { dir: target, copied: true, ms, repaired };
 }

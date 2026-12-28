@@ -1,7 +1,5 @@
 import "./lib/test-db.mjs"; // throwaway database and test-only secrets; must load first
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import { nexusDb } from "../lib/auth/db.ts";
 import { executeNexusCommand } from "../lib/nexus/orchestration/service.ts";
 import { ensurePersonalWorkspace, createBusinessWorkspace } from "../lib/workspaces/workspace.service.ts";
@@ -14,6 +12,7 @@ assert.equal(detectSpecializedWorkflow("Plan my Vienna and Hallstatt trip"), nul
 
 // These suites exercise the built-in demo workflows, which are off by default.
 process.env.NEXUS_DEMO_WORKFLOWS = "true";
+globalThis.fetch = async () => { throw new Error("Network disabled for demo workflow tests."); };
 
 async function runEndToEndWorkflowsVerification() {
   console.log("\n=============================================================");
@@ -89,10 +88,11 @@ async function runEndToEndWorkflowsVerification() {
   assert.ok(deckArtifact.content.includes("Regional Customer Complaints Synthesis"), "Deck must include title");
   assert.ok(deckArtifact.content.includes("44.7%"), "Deck must feature computed SLA breach metric");
 
-  // Verify physical files on disk for user downloads
-  const publicDir = path.join(process.cwd(), "data", "artifacts");
-  assert.ok(fs.existsSync(path.join(publicDir, "regional_complaints_executive_report.md")), "File must exist on disk for download");
-  assert.ok(fs.existsSync(path.join(publicDir, "management_presentation_deck.html")), "File must exist on disk for download");
+  // The result carries each downloadable file without publishing a shared filename.
+  for (const artifact of [reportArtifact, deckArtifact]) {
+    assert.ok(artifact.content.length > 0);
+    assert.equal(artifact.url, undefined);
+  }
 
   // Verify DB persistence of AgentRun
   const runsA = await nexusDb.agentRun.findMany({ where: { commandId: resA.commandId } });
@@ -102,7 +102,7 @@ async function runEndToEndWorkflowsVerification() {
   assert.ok(reportArtifact.content.startsWith("> **DEMO OUTPUT"), "Demo report must be labelled as sample data");
   assert.ok(deckArtifact.content.includes("DEMO OUTPUT: sample data"), "Demo deck must be labelled as sample data");
 
-  console.log("  ✓ Workflow A passed: Computed metrics validated, Markdown report & HTML deck generated, files persisted on disk and in DB.\n");
+  console.log("  ✓ Workflow A passed: Computed metrics validated, Markdown report & HTML deck generated, downloadable deliverables returned and recorded in the database.\n");
 
   // =========================================================================
   // WORKFLOW B: Personal Planning & Travel Research (Vienna & Hallstatt)
@@ -131,8 +131,7 @@ async function runEndToEndWorkflowsVerification() {
   assert.ok(travelArtifact.content.includes("ÖBB Railjet"), "Must include Austrian Federal Railways transit");
   assert.ok(travelArtifact.content.includes("Ferry"), "Must include Hallstatt lake ferry");
 
-  // Verify physical file on disk
-  assert.ok(fs.existsSync(path.join(publicDir, "vienna_hallstatt_travel_itinerary.md")), "Travel file must exist on disk");
+  assert.equal(travelArtifact.url, undefined);
 
   // Verify DB persistence of AgentRun
   const runsB = await nexusDb.agentRun.findMany({ where: { commandId: resB.commandId } });
@@ -168,8 +167,7 @@ async function runEndToEndWorkflowsVerification() {
   assert.ok(mktgArtifact.content.includes("X / Twitter Launch Thread"), "Must include Twitter thread draft");
   assert.ok(mktgArtifact.content.includes("Pre-Launch Deliverable Checklist"), "Must include launch checklist");
 
-  // Verify physical file on disk
-  assert.ok(fs.existsSync(path.join(publicDir, "complete_product_launch_campaign.md")), "Marketing file must exist on disk");
+  assert.equal(mktgArtifact.url, undefined);
 
   // Verify DB persistence of AgentRun
   const runsC = await nexusDb.agentRun.findMany({ where: { commandId: resC.commandId } });

@@ -1,10 +1,6 @@
 import { PrismaClient } from "@prisma/client";
 import { executeNexusCommand } from "../lib/nexus/orchestration/service.ts";
-import { connectionService } from "../lib/ai/connection.service.ts";
-import { toolExecutor } from "../lib/ai/tools/executor.ts";
-import { toolRegistry } from "../lib/ai/tools/registry.ts";
 import { runAgent } from "../lib/nexus/execution/agent-runner.ts";
-import { connectorService } from "../lib/nexus/connectors/service.ts";
 import { decryptSecret } from "../lib/ai/crypto.ts";
 
 const prisma = new PrismaClient();

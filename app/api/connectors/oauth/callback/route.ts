@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { oauthService } from "@/lib/nexus/connectors/core/oauth-service";
+import { errorMessage } from "@/lib/error-message";
 
 export const runtime = "nodejs";
 
@@ -26,9 +27,9 @@ export async function GET(request: Request) {
     if (errorDescription) targetUrl.searchParams.set("error_description", errorDescription);
 
     return NextResponse.redirect(targetUrl);
-  } catch (err: any) {
+  } catch (err) {
     return NextResponse.redirect(
-      new URL(`/app?oauth_error=${encodeURIComponent(err.message || "Invalid state")}`, request.url)
+      new URL(`/app?oauth_error=${encodeURIComponent(errorMessage(err, "Invalid state"))}`, request.url)
     );
   }
 }

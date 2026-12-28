@@ -7,11 +7,14 @@ import assert from "node:assert/strict";
 import { migrateDatabase } from "./lib/migrate-db.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
 const PROJECT = process.cwd();
-const TMP = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "nexus-brain-folder-test-")));
+// macOS resolves its temp folder under /private, which the watcher must reject.
+const scratch = process.platform === "darwin" ? os.homedir() : os.tmpdir();
+const TMP = fs.realpathSync.native(fs.mkdtempSync(path.join(scratch, ".nexus-brain-folder-test-")));
 const DB_URL = `file:${path.join(TMP, "test.db").replace(/\\/g, "/")}`;
 migrateDatabase(DB_URL);
 process.env.DATABASE_URL = DB_URL;
@@ -76,7 +79,7 @@ function snapshot(dir) {
 try {
   await check("the default folder is <user folder>\\NEXUS Brain, not Documents or Desktop", () => {
     assert.equal(rules.defaultBrainFolder(), BRAIN);
-    assert.equal(rules.defaultBrainFolder({ env: { USERPROFILE: "C:\\Users\\karthik.pandiyan" } }), "C:\\Users\\karthik.pandiyan\\NEXUS Brain");
+    assert.equal(rules.defaultBrainFolder({ platform: "win32", env: { USERPROFILE: "C:\\Users\\karthik.pandiyan" } }), "C:\\Users\\karthik.pandiyan\\NEXUS Brain");
   });
 
   await check("OneDrive, Windows and program folders are refused with a plain reason", () => {
@@ -94,6 +97,8 @@ try {
     assert.match(refused("C:\\Users\\k\\OneDrive\\Brain"), /inside OneDrive/);
     assert.match(refused("C:\\Users\\k\\Work Drive\\Notes"), /inside OneDrive/, "the folder Windows says OneDrive uses");
     assert.match(refused("C:\\Windows\\System32\\Brain"), /Windows or program folder/);
+    assert.match(refused("C:/Users/k/../../WINDOWS/System32/Brain"), /Windows or program folder/);
+    assert.match(rules.checkFolderPath("/private/tmp/Brain", { platform: "darwin" }).reason, /system folders/);
     assert.match(refused("C:\\Program Files\\Brain"), /Windows or program folder/);
     assert.match(refused("C:\\ProgramData\\Brain"), /Windows or program folder/);
     assert.match(refused("C:\\Users\\k\\AppData\\Local\\Brain"), /Windows or program folder/);
@@ -129,6 +134,8 @@ try {
     for (const name of ["report.pdf", "Price List.xlsx", "notes.md", "README.txt"]) assert.equal(rules.skipReason(name), null, name);
     assert.equal(rules.formatFor("a.HTM"), "html");
     assert.equal(rules.formatFor("photo.png"), null);
+    assert.equal(rules.formatFor("photo.constructor"), null);
+    assert.equal(rules.formatFor("photo.__proto__"), null);
   });
 
   await check("only the desktop app may watch or open a folder (an env flag, never the Host header)", () => {
@@ -235,6 +242,26 @@ try {
   await check("NEXUS never changed, moved or deleted any of the user's files (only the test touched one's time)", () => {
     assert.deepEqual(Object.keys(snapshot(BRAIN)).sort(), Object.keys(before).sort());
     for (const [rel, sig] of Object.entries(snapshot(BRAIN))) assert.equal(sig.split(":")[0], before[rel].split(":")[0], rel);
+  });
+
+  await check("an unreadable subfolder never purges existing documents, and the next full scan recovers", async () => {
+    const original = fsp.readdir;
+    const before = docByTitle("price");
+    assert.ok(before);
+    try {
+      fsp.readdir = async (dir, opts) => {
+        if (dir === path.join(BRAIN, "sub")) throw Object.assign(new Error("Access denied"), { code: "EACCES" });
+        return original(dir, opts);
+      };
+      assert.equal((await folder.syncFolder(workspaceId)).removed, 0);
+      assert.equal(docByTitle("price").id, before.id);
+      assert.match((await folder.getFolderStatus(workspaceId)).lastError, /could not be scanned/);
+    } finally {
+      fsp.readdir = original;
+    }
+    assert.equal((await folder.syncFolder(workspaceId)).added, 0);
+    assert.equal((await folder.getFolderStatus(workspaceId)).lastError, null);
+    assert.equal(docByTitle("price").id, before.id);
   });
 
   await check("a changed file replaces its old version in the Second Brain", async () => {

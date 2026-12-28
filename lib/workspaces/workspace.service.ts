@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { cache } from "react";
 import { db } from "../auth/db";
 import type { Prisma, Workspace, WorkspaceMemberRole, WorkspaceSettings } from "@prisma/client";
 import { generateSlug } from "./slug";
@@ -258,6 +259,8 @@ export async function getUserWorkspaces(userId: string): Promise<WorkspaceViewMo
     return a.name.localeCompare(b.name);
   });
 }
+
+export const getUserWorkspacesForRender = cache(getUserWorkspaces);
 
 /**
  * Retrieves a single workspace by ID with membership verification.

@@ -1,45 +1,32 @@
-import { NextRequest, NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/auth/server";
+import type { NextRequest } from "next/server";
+import { apiUser, failure, json } from "@/lib/auth/http";
 import { nexusDb } from "@/lib/auth/db";
 import { requireWorkspaceAccess } from "@/lib/workspaces/authorization";
 
 export const runtime = "nodejs";
 
-/**
- * GET /api/nexus/conversations?workspaceId=...
- * Lists conversations for the current workspace.
- */
 export async function GET(req: NextRequest) {
   try {
-    const user = await getCurrentUser();
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
+    const user = await apiUser();
     const workspaceId = req.nextUrl.searchParams.get("workspaceId");
-    if (!workspaceId) {
-      return NextResponse.json({ error: "workspaceId parameter required" }, { status: 400 });
-    }
-
+    if (!workspaceId) return json({ error: "workspaceId parameter required" }, 400);
     await requireWorkspaceAccess(user.id, workspaceId);
 
     const conversations = await nexusDb.conversation.findMany({
-      where: {
-        workspaceId,
-      },
+      where: { workspaceId, createdById: user.id },
       orderBy: { updatedAt: "desc" },
       take: 20,
       include: {
         messages: {
-          orderBy: { createdAt: "asc" },
+          where: { role: { not: "SYSTEM_INTERNAL" } },
+          orderBy: { createdAt: "desc" },
           take: 20,
         },
       },
     });
-
-    return NextResponse.json({ conversations });
-  } catch (error: any) {
-    const status = error.statusCode || error.status || 500;
-    return NextResponse.json({ error: error.message || "Failed to load conversations" }, { status });
+    for (const conversation of conversations) conversation.messages.reverse();
+    return json({ conversations });
+  } catch (error) {
+    return failure(error);
   }
 }

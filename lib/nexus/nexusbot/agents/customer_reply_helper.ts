@@ -48,6 +48,7 @@ RULES
 - Never invent prices, dates, stock, order numbers or promises.
 - End with one clear next step for the owner.`,
       allowedToolKeys: ["get_current_datetime", "search_local_memory"],
+      blockOnVerificationFailure: true,
       verificationCriteria: [
         (text) =>
           !/\b(i('ve| have)|i'll|nexus has)\s+(already\s+)?(sent|emailed|replied to)\b/i.test(text) ||

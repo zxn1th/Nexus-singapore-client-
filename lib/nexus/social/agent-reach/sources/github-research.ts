@@ -18,7 +18,12 @@ export async function searchGitHubRepos(query: string, maxResults = 5): Promise<
     });
 
     if (res.ok) {
-      const data = (await res.json()) as any;
+      const data: {
+        items?: {
+          html_url?: string; full_name?: string; description?: string; owner?: { login?: string };
+          created_at?: string; stargazers_count?: number; forks_count?: number;
+        }[];
+      } = await res.json();
       const items = data.items || [];
 
       for (const item of items) {

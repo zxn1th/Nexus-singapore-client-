@@ -95,7 +95,7 @@ export const socialResearchChannelStatusTool: NexusTool<z.infer<typeof ChannelSt
   inputSchema: ChannelStatusInputSchema,
   riskLevel: "LOW",
   requiredPermissions: ["READ_LOCAL"],
-  execute: async (_context: NexusToolContext) => {
+  execute: async () => {
     const channels = await agentReachService.getChannelStatus();
     return {
       success: true,

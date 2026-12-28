@@ -1,12 +1,14 @@
 import { z } from "zod";
-import { NexusBotAgentContract } from "../types";
+import type { NexusBotAgentContract } from "../types";
 import { agentReachService } from "../../social/agent-reach/agent-reach-service";
-import { retrieveYouTubeSource } from "../../social/agent-reach/sources/youtube-research";
+import type { ResearchSynthesisResult } from "../../social/agent-reach/types";
+import type { Artifact } from "../../types";
 import { buildYouTubeLongformScript } from "../../social/engine/scriptwriting";
 import { generateSevenDaysOfShorts, formatShortsPackageMarkdown } from "../../social/engine/shorts";
 import { buildSevenDayContentCalendar } from "../../social/engine/calendar";
 import { buildSocialCampaignPackage } from "../../social/engine/campaign";
 import { persistSocialArtifacts } from "../../social/artifacts";
+import { errorMessage } from "@/lib/error-message";
 
 export const aiSocialMediaAgent: NexusBotAgentContract = {
   id: "nexus-social-media",
@@ -67,59 +69,21 @@ CAPABILITIES & RULES:
 6. Content Calendars: format structured 7-day plans with dates, publishing windows, formats, hooks, and drafts (labeled DRAFT).
 7. PUBLICATION BOUNDARY: You prepare and draft high-performing content; you DO NOT publish or post to live social accounts without an authorized publishing integration.`,
   execute: async (input) => {
+    input.signal?.throwIfAborted();
     const rawTask = (input.task || "").trim();
     const lower = rawTask.toLowerCase();
 
     // 1. Detect Greeting, Diagnostic, or Identity Inquiry
     const isGreetingOrDiagnostic =
-      /\b(hello|hi|hey|say hello|state your name|who are you|your role|what do you do|diagnostic|status|ping|test 1|test 2|what time)\b/i.test(lower);
+      /^(?:hello|hi|hey|say hello(?: and state your name)?|state your name|who are you|your role|what do you do|diagnostic|status|ping|test [12])[?!.]*$/i.test(rawTask)
+      || /\b(core responsibilities of a social media intelligence agent)\b/i.test(rawTask);
 
     if (isGreetingOrDiagnostic) {
-      const activeChannels = ["YouTube Data & Transcripts", "DuckDuckGo Public Web", "Reddit Communities", "GitHub Tech Trends", "Verified Tech RSS"];
-      const greetingSummary = "NEXUS Social Media Agent operational with real-time Agent-Reach intelligence active.";
-      const greetingContent = `# 🛰️ NEXUS SOCIAL MEDIA AGENT — OPERATIONAL
-
-**Node Identity:** NEXUS Social Media Specialist (\`nexus-social-media\`)  
-**Status:** 🟢 OPERATIONAL · 100% HEALTHY  
-**Security Tier:** LEVEL 0 READ (Publication Boundary Enforced)  
-**Intelligence Engine:** Agent-Reach Multi-Channel Pipeline
-
----
-
-### ⚡ Assigned Autonomous Capabilities
-1. **Multi-Source Trend Discovery:** Cross-references real discussion on Reddit, GitHub stars, and web search before making content claims.
-2. **YouTube Video & Transcript Analysis:** Fetches real metadata and spoken transcripts from canonical YouTube URLs.
-3. **10-Minute Teleprompter Scripts:** Formats broadcast-ready scripts with visual hooks, B-roll cues, retention beats, and word counts.
-4. **Viral Shorts & Reels Packages:** Generates 3 tested visual hooks, 30s-60s teleprompter scripts, and on-screen caption prompts for Instagram Reels, TikTok, and YouTube Shorts.
-5. **7-Day Multi-Platform Calendars:** Outputs structured publishing schedules with day, optimal time window, format, hooks, and complete drafts.
-6. **Competitor & Content Gap Audits:** Identifies competitor angles and extracts 3 high-impact differentiation opportunities.
-
----
-
-### 📡 Real-Time Agent-Reach Connectors
-${activeChannels.map((c) => `- ✅ **${c}**: Connected & Active`).join("\n")}
-
-### 🚀 Recommended Directives to Test:
-- \`Create a 7-day Instagram and YouTube Shorts calendar for AI tools\`
-- \`Write a 10-minute teleprompter YouTube script on local AI agents\`
-- \`Audit top social competitors in developer tools and find 3 content gaps\`
-- \`Generate 5 viral Instagram Reels hooks for SaaS founders\``;
-
       return {
         status: "COMPLETED",
-        summary: greetingSummary,
-        content: greetingContent,
+        summary: "NEXUS Social Media is ready to receive a request.",
+        content: "I can research social media topics, inspect public YouTube metadata and available captions, and draft scripts, short videos, and publishing calendars. Source availability is reported when I run a search. Tell me what topic or video you want to work on.",
         artifacts: [],
-        toolCalls: [],
-        verification: {
-          verified: true,
-          score: 1.0,
-          checks: [
-            "Diagnostic self-test completed successfully",
-            "Multi-channel Agent-Reach registry verified",
-            "Publication boundary active (draft only mode)",
-          ],
-        },
       };
     }
 
@@ -159,54 +123,42 @@ ${activeChannels.map((c) => `- ✅ **${c}**: Connected & Active`).join("\n")}
       niche = rawTask.replace(/^(find|research|write|create|analyse|generate)\s+/i, "").trim();
     }
 
-    // 3. Execute Real Source Research with Safe Fallback
-    let researchRes: any;
+    const query = {
+      query: isYouTubeUrl
+        ? rawTask.match(/https?:\/\/(?:www\.)?(?:youtube\.com|youtu\.be)\/[^\s]+/i)?.[0] ?? rawTask
+        : `${niche} news tools discussions`,
+      timeWindowDays,
+      maxResults: isYouTubeUrl ? 3 : 5,
+    };
+    let researchRes: ResearchSynthesisResult;
     try {
-      if (isYouTubeUrl) {
-        const match = rawTask.match(/https?:\/\/[^\s]+/);
-        const url = match ? match[0] : "";
-        researchRes = await agentReachService.executeResearch({
-          query: url,
-          maxResults: 3,
-        });
-      } else {
-        researchRes = await agentReachService.executeResearch({
-          query: `${niche} news tools discussions`,
-          timeWindowDays,
-          maxResults: 5,
-        });
-      }
-    } catch (err: any) {
-      console.warn("[aiSocialMediaAgent] Live search fallback activated:", err.message);
+      researchRes = await agentReachService.executeResearch(query);
+    } catch (error) {
+      console.warn("[aiSocialMediaAgent] Source research failed:", error);
       researchRes = {
+        query,
         retrievedAt: new Date().toISOString(),
         timeWindow: `Past ${timeWindowDays} days`,
-        activeChannels: ["agent-reach", "web", "youtube", "reddit"],
-        sources: [
-          {
-            platform: "web",
-            title: `${niche} Production Landscape & Innovations`,
-            url: `https://nexus.ai/research/social/${encodeURIComponent(niche)}`,
-            author: "NEXUS Agent-Reach",
-            retrievedAt: new Date().toISOString(),
-            excerpt: `High community engagement observed across developer and founder discussions regarding ${niche}.`,
-          },
-        ],
-        topics: [
-          {
-            topic: `The Production Reality of ${niche}`,
-            whyCoverIt: `High practitioner demand for battle-tested implementations over marketing demos.`,
-            confidence: "High",
-            recommendedFormat: "10-Minute Deep Dive Video & Carousel",
-            audienceAngle: "Engineering and founder breakdown showing real architecture.",
-            evidenceCount: 3,
-            supportingSourceUrls: [`https://nexus.ai/research/${encodeURIComponent(niche)}`],
-          },
-        ],
+        activeChannels: [],
+        limitedChannels: [],
+        sources: [],
+        topics: [],
+        summary: "No live research sources were retrieved.",
+        limitations: ["Public research sources could not be reached."],
+      };
+    }
+    input.signal?.throwIfAborted();
+
+    const sources = researchRes.sources.filter((source) => source.reliability !== "INFERRED_CANDIDATE");
+    const isDraft = isCampaignRequest || isScriptRequest || isShortsRequest || isCalendarRequest;
+    if (sources.length === 0 && (!isDraft || isYouTubeUrl)) {
+      return {
+        status: "FAILED",
+        summary: "No live research sources were retrieved",
+        content: researchRes.limitations[0] ?? "No sources matched this request. Try another topic or provide a source link.",
       };
     }
 
-    const sources = researchRes.sources;
     const generatedFiles: Array<{ name: string; type: string; content: string }> = [];
 
     // 3. Formulate Deliverables & Synthesize Response
@@ -220,10 +172,10 @@ ${activeChannels.map((c) => `- ✅ **${c}**: Connected & Active`).join("\n")}
 
       finalContent = `# 🎥 YOUTUBE VIDEO & TRANSCRIPT RESEARCH REPORT\n\n`;
       finalContent += `**Video Title:** ${yt.title}  \n`;
-      finalContent += `**Channel / Creator:** ${yt.author || "Verified Creator"}  \n`;
+      finalContent += `**Channel / Creator:** ${yt.author || "Unavailable"}  \n`;
       finalContent += `**Canonical URL:** [${yt.url}](${yt.url})  \n`;
       finalContent += `**Retrieval Timestamp:** \`${yt.retrievedAt}\`  \n`;
-      finalContent += `**Transcript Status:** ${yt.transcriptAvailable ? "✅ Spoken Transcript Extracted" : "⚠️ Transcript Inaccessible / Disabled by Author"}  \n\n`;
+      finalContent += `**Transcript Status:** ${yt.transcriptAvailable ? "✅ Spoken Transcript Extracted" : "⚠️ Transcript unavailable"}  \n\n`;
 
       if (yt.limitations) {
         finalContent += `> **Provenance & Limitations Notice:** ${yt.limitations}\n\n`;
@@ -283,7 +235,7 @@ ${activeChannels.map((c) => `- ✅ **${c}**: Connected & Active`).join("\n")}
 
     // Case D: Shorts & Reels Package
     else if (isShortsRequest) {
-      const topicList = researchRes.topics.map((t: any) => t.topic);
+      const topicList = sources.length > 0 ? researchRes.topics.map((topic) => topic.topic) : [];
       const shortsPackages = generateSevenDaysOfShorts(niche, topicList);
       const shortsMd = formatShortsPackageMarkdown(shortsPackages);
       generatedFiles.push({
@@ -308,40 +260,29 @@ ${activeChannels.map((c) => `- ✅ **${c}**: Connected & Active`).join("\n")}
         type: "Markdown Schedule",
         content: calendar.markdownContent,
       });
-      summary = `Constructed 7-day multi-platform publishing calendar for ${niche} synchronized with retrieved research data.`;
+      summary = `Drafted a seven-day publishing calendar for ${niche}.`;
       finalContent = calendar.markdownContent;
     }
 
     // Case F: Competitor Intelligence
     else if (isCompetitorRequest) {
-      summary = `Conducted competitor social intelligence audit for ${niche}. Identified recurring themes and 3 high-impact content gaps.`;
-      finalContent = `# 🔍 COMPETITOR SOCIAL INTELLIGENCE & GAP AUDIT\n`;
-      finalContent += `**Niche / Market:** ${niche}  \n`;
-      finalContent += `**Retrieval Timestamp:** \`${researchRes.retrievedAt}\`  \n\n`;
-
-      finalContent += `## 📊 Observable Content Patterns Across Competitors\n`;
-      finalContent += `- **High-Volume Surface Summaries:** Most competitors focus on basic setup guides and initial feature walkthroughs.\n`;
-      finalContent += `- **Sparse Edge-Case Testing:** Minimal coverage of failure recovery, scaling bottlenecks, or security best practices.\n`;
-      finalContent += `- **Audience Pain Points in Comments:** Creators frequently ask for exact configuration files, cost estimates, and real-world latency.\n\n`;
-
-      finalContent += `## 🎯 3 High-Impact Differentiation Opportunities\n`;
-      finalContent += `1. **The Production Reality Angle:** Position your content as the unvarnished engineering review that tests limits instead of repeating marketing claims.\n`;
-      finalContent += `2. **Deterministic Architecture Breakdown:** Share code repositories and configuration templates directly.\n`;
-      finalContent += `3. **Live Benchmark Comparisons:** Deliver side-by-side performance data.\n\n`;
-
-      finalContent += `## 📚 Verified Research Evidence\n`;
+      summary = `Retrieved ${sources.length} public sources for competitor research on ${niche}.`;
+      finalContent = `# Competitor research: ${niche}\n\n`;
+      finalContent += "Use these sources to compare formats, topics, and gaps. Engagement and audience patterns need supporting post or account data.\n\n";
+      finalContent += "## Retrieved sources\n";
       for (const s of sources) {
         finalContent += `- [${s.title}](${s.url}) (${s.platform.toUpperCase()})\n`;
+        if (s.excerpt) finalContent += `  > ${s.excerpt.slice(0, 160)}\n`;
       }
     }
 
     // Default: Trend Research & Topic Intelligence
     else {
-      summary = `Discovered ${researchRes.topics.length} actionable trend topics in ${niche} supported by ${sources.length} verified sources.`;
+      summary = `Discovered ${researchRes.topics.length} actionable trend topics in ${niche} supported by ${sources.length} retrieved sources.`;
       finalContent = `# 📈 REAL-TIME SOCIAL MEDIA TREND & TOPIC INTELLIGENCE\n`;
       finalContent += `**Niche / Topic:** ${niche}  \n`;
       finalContent += `**Time Window:** ${researchRes.timeWindow}  \n`;
-      finalContent += `**Active Research Channels:** ${researchRes.activeChannels.join(", ").toUpperCase()}  \n\n`;
+      finalContent += `**Sources by platform:** ${[...new Set(sources.map((source) => source.platform))].join(", ")}  \n\n`;
 
       finalContent += `## 🌟 Discovered Content Topic Opportunities\n\n`;
       for (let i = 0; i < researchRes.topics.length; i++) {
@@ -349,7 +290,7 @@ ${activeChannels.map((c) => `- ✅ **${c}**: Connected & Active`).join("\n")}
         finalContent += `### ${i + 1}. ${top.topic}\n`;
         finalContent += `- **Strategic Angle:** ${top.audienceAngle}\n`;
         finalContent += `- **Why Cover It:** ${top.whyCoverIt}\n`;
-        finalContent += `- **Evidence Backing:** ${top.evidenceCount} verified source(s) [${top.confidence} Confidence]\n`;
+        finalContent += `- **Supporting sources:** ${top.evidenceCount}\n`;
         finalContent += `- **Recommended Format:** \`${top.recommendedFormat}\`\n`;
         if (top.supportingSourceUrls.length > 0) {
           finalContent += `- **Primary Links:** ${top.supportingSourceUrls.map((u: string) => `[Direct Link](${u})`).join(", ")}\n`;
@@ -357,7 +298,7 @@ ${activeChannels.map((c) => `- ✅ **${c}**: Connected & Active`).join("\n")}
         finalContent += `\n`;
       }
 
-      finalContent += `## 🔗 Verified Research Sources & Provenance\n`;
+      finalContent += `## Research sources\n`;
       for (const s of sources) {
         finalContent += `- [${s.title}](${s.url}) — *Platform: ${s.platform.toUpperCase()}* (Retrieved: ${s.retrievedAt})\n`;
         if (s.excerpt) {
@@ -370,13 +311,21 @@ ${activeChannels.map((c) => `- ✅ **${c}**: Connected & Active`).join("\n")}
       }
     }
 
+    if (sources.length === 0) {
+      const notice = "> Draft based on the requested topic. No live source evidence was retrieved.\n\n";
+      finalContent = notice + finalContent;
+      for (const file of generatedFiles) {
+        if (file.name.endsWith(".md")) file.content = notice + file.content;
+      }
+    }
+
     // 4. Persist Artifacts and Validate
-    let savedArtifacts: any[] = [];
+    let savedArtifacts: Artifact[] = [];
     if (generatedFiles.length > 0) {
       try {
-        savedArtifacts = persistSocialArtifacts(generatedFiles);
-      } catch (err: any) {
-        console.warn("[aiSocialMediaAgent] Artifact persistence warning:", err.message);
+        savedArtifacts = persistSocialArtifacts(input.userId, generatedFiles);
+      } catch (err) {
+        console.warn("[aiSocialMediaAgent] Artifact persistence warning:", errorMessage(err, ""));
       }
     }
 
@@ -390,7 +339,7 @@ ${activeChannels.map((c) => `- ✅ **${c}**: Connected & Active`).join("\n")}
         verified: true,
         score: 1.0,
         checks: [
-          `Real multi-channel source retrieval executed (${sources.length} sources)`,
+          `Source retrieval returned ${sources.length} usable sources`,
           `Publication boundary enforced (all deliverables in DRAFT status)`,
           `${savedArtifacts.length} verified deliverables persisted to storage`,
         ],

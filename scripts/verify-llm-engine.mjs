@@ -53,14 +53,14 @@ async function main() {
   try {
     const normal = validateAndNormalizeBaseUrl("https://api.openai.com/v1/");
     assert(normal === "https://api.openai.com/v1", "Normalized trailing slashes on cloud endpoint");
-  } catch (err) {
+  } catch {
     assert(false, "Failed to normalize valid URL");
   }
 
   try {
     const local = validateAndNormalizeBaseUrl("http://127.0.0.1:11434", { allowLocalhost: true });
     assert(local === "http://127.0.0.1:11434", "Permits localhost when explicitly configured for local Ollama");
-  } catch (err) {
+  } catch {
     assert(false, "Blocked legitimate local Ollama endpoint");
   }
 
@@ -78,8 +78,13 @@ async function main() {
   // 4. Multi-Tenant Connection DB Tests
   console.log("\n--- 4. WORKSPACE CONNECTION ISOLATION ---");
   // Clean up any test records
-  const ws1 = await prisma.workspace.findFirst();
-  if (ws1) {
+  const owner = await prisma.user.create({ data: { firebaseUid: "llm-test", email: "llm@nexus.test" } });
+  const workspace = (slug) => prisma.workspace.create({
+    data: { name: slug, slug, ownerId: owner.id, type: "BUSINESS" },
+  });
+  const ws1 = await workspace("llm-test");
+  const ws2 = await workspace("llm-other");
+  {
     // Save connection with encrypted key
     const saved = await connectionService.saveConnection(ws1.id, undefined, {
       name: "Test Secure OpenRouter",
@@ -98,11 +103,14 @@ async function main() {
     assert(Boolean(found), "Found saved connection in workspace list");
     assert(found.isDefault === true, "Connection marked default");
 
-    // Clean up
+    const other = await connectionService.listConnections(ws2.id);
+    assert(other.every((connection) => connection.id !== saved.id), "Workspace does not list another workspace's keys");
+    await connectionService.deleteConnection(saved.id, ws2.id).then(
+      () => assert(false, "Should reject deleting another workspace's connection"),
+      (error) => assert(/not found or unauthorized/i.test(error.message), "Rejected deletion from another workspace"),
+    );
     await connectionService.deleteConnection(saved.id, ws1.id);
     assert(true, "Successfully deleted test connection");
-  } else {
-    console.log("[SKIP] No workspace found for connection test");
   }
 
   console.log("\n==================================================");

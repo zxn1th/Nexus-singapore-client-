@@ -1,3 +1,4 @@
+import { chatCompletion, toolArguments } from "./chat-wire";
 import type {
   UniversalLLMAdapter,
   AdapterConfig,
@@ -9,6 +10,8 @@ import type {
   NexusToolCall,
 } from "../types";
 import { validateAndNormalizeBaseUrl } from "../security";
+import { errorMessage } from "@/lib/error-message";
+import { errorString } from "@/lib/error-details";
 
 export class OpenAICompatibleAdapter implements UniversalLLMAdapter {
   type = "OPENAI_COMPATIBLE" as const;
@@ -114,15 +117,15 @@ export class OpenAICompatibleAdapter implements UniversalLLMAdapter {
         model: testModel,
         error: `Endpoint returned HTTP ${chatRes.status}: ${errText.slice(0, 200)}`,
       };
-    } catch (err: any) {
+    } catch (err) {
       const latencyMs = Date.now() - start;
-      const isAbort = err.name === "AbortError";
+      const isAbort = errorString(err, "name") === "AbortError";
       return {
         success: false,
         latencyMs,
         status: isAbort ? "UNREACHABLE" : "ERROR",
         model: config.defaultModel || "custom-model",
-        error: isAbort ? "Connection timed out." : err.message || "Failed to reach endpoint.",
+        error: isAbort ? "Connection timed out." : errorMessage(err, "Failed to reach endpoint."),
       };
     } finally {
       clearTimeout(timer);
@@ -218,7 +221,7 @@ export class OpenAICompatibleAdapter implements UniversalLLMAdapter {
         method: "POST",
         headers,
         body: JSON.stringify(payload),
-        signal: controller.signal,
+        signal: options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal,
       });
 
       if (!response.ok) {
@@ -226,23 +229,17 @@ export class OpenAICompatibleAdapter implements UniversalLLMAdapter {
         throw new Error(`OpenAI-compatible API HTTP ${response.status}: ${errorText.slice(0, 300)}`);
       }
 
-      const data = (await response.json()) as any;
+      const data = chatCompletion.parse(await response.json());
       const choice = data.choices?.[0];
       const message = choice?.message;
 
       const toolCalls: NexusToolCall[] = [];
       if (message?.tool_calls && Array.isArray(message.tool_calls)) {
         for (const tc of message.tool_calls) {
-          let parsedArgs = {};
-          try {
-            parsedArgs = typeof tc.function?.arguments === "string" ? JSON.parse(tc.function.arguments) : tc.function?.arguments || {};
-          } catch {
-            parsedArgs = {};
-          }
           toolCalls.push({
             id: tc.id || `tc_${Date.now()}`,
             name: tc.function?.name || "unknown",
-            arguments: parsedArgs,
+            arguments: toolArguments(tc.function?.arguments),
           });
         }
       }
@@ -264,7 +261,7 @@ export class OpenAICompatibleAdapter implements UniversalLLMAdapter {
     }
   }
 
-  private formatMessages(messages: ModelMessage[]): any[] {
+  private formatMessages(messages: ModelMessage[]) {
     return messages.map((m) => {
       if (m.role === "tool") {
         return {

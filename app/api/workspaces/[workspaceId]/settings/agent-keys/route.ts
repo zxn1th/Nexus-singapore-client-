@@ -1,10 +1,10 @@
-import { NextResponse } from "next/server";
-import { apiUser, failure, json } from "@/lib/auth/http";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { z } from "zod";
+import { apiUser, assertOrigin, failure, json, readJson } from "@/lib/auth/http";
 import { requireWorkspaceRole } from "@/lib/workspaces/authorization";
-import { prisma } from "@/lib/prisma";
-import { encryptSecret, decryptSecret } from "@/lib/ai/crypto";
-import fs from "fs/promises";
-import path from "path";
+import { encryptSecret, decryptSecretStrict } from "@/lib/ai/crypto";
 
 export const runtime = "nodejs";
 
@@ -30,175 +30,98 @@ const AGENT_KEY_DEFINITIONS = [
   { key: "HUGGINGFACE_API_TOKEN", label: "Hugging Face Access Token", category: "Engineering", helper: "Model downloads and inference endpoints" },
 ];
 
-function getKeysFilePath(workspaceId: string) {
+const keyNames = new Set(AGENT_KEY_DEFINITIONS.map(({ key }) => key));
+const input = z.object({
+  keys: z.record(z.string().refine(key => keyNames.has(key), "Unknown API key."), z.string().trim().max(8192)),
+}).strict();
+
+type WorkspaceRoute = { params: Promise<{ workspaceId: string }> };
+
+function keysFile(workspaceId: string) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(workspaceId)) throw new Error("Invalid workspace identifier.");
   return path.join(process.cwd(), "data", "workspaces", workspaceId, "agent-keys.json");
 }
 
-export async function GET(
-  _request: Request,
-  props: { params: Promise<{ workspaceId: string }> }
-) {
+async function readStored(file: string): Promise<Record<string, string>> {
+  let text: string;
+  try {
+    text = await fs.readFile(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
+  }
+  // Never silently discard unreadable entries on the next save.
+  const result = z.record(z.string(), z.string()).safeParse(JSON.parse(text));
+  if (!result.success) throw new Error("The workspace API key store could not be read.");
+  const entries = Object.entries(result.data).map(([key, value]) => {
+    const secret = value.startsWith("enc:v1:") ? decryptSecretStrict(value) : value;
+    if (secret === null) throw new Error("The workspace API key store could not be opened.");
+    return [key, secret];
+  });
+  return Object.fromEntries(entries);
+}
+
+// One writer per workspace in the single-server SQLite deployment. Atomic replacement
+// also lets a simultaneous status request see either complete version of the file.
+const pendingWrites = new Map<string, Promise<void>>();
+
+async function saveKeys(file: string, changes: Record<string, string>) {
+  const previous = pendingWrites.get(file) ?? Promise.resolve();
+  const next = previous.catch(() => {}).then(async () => {
+    const merged = { ...await readStored(file), ...changes };
+    const encrypted = Object.fromEntries(Object.entries(merged).map(([key, value]) => [key, encryptSecret(value)]));
+    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    const temporary = file + "." + randomUUID() + ".tmp";
+    try {
+      await fs.writeFile(temporary, JSON.stringify(encrypted), { mode: 0o600, flag: "wx", flush: true });
+      await fs.rename(temporary, file);
+    } finally {
+      await fs.rm(temporary, { force: true });
+    }
+  });
+  pendingWrites.set(file, next);
+  try {
+    await next;
+  } finally {
+    if (pendingWrites.get(file) === next) pendingWrites.delete(file);
+  }
+}
+
+export async function GET(_request: Request, props: WorkspaceRoute) {
   try {
     const user = await apiUser();
     const { workspaceId } = await props.params;
-    // Strict access: Only workspace owners and admins can view key configuration status
     await requireWorkspaceRole(user.id, workspaceId, ["OWNER", "ADMIN"]);
-
-    let storedKeys: Record<string, string> = {};
-    try {
-      const filePath = getKeysFilePath(workspaceId);
-      const content = await fs.readFile(filePath, "utf-8");
-      storedKeys = JSON.parse(content);
-    } catch {
-      storedKeys = {};
-    }
-
-    const keyStatuses = AGENT_KEY_DEFINITIONS.map((def) => {
-      const envVal = process.env[def.key] || "";
-      const rawStoredVal = storedKeys[def.key] || "";
-      let decryptedStoredVal = "";
-      if (rawStoredVal) {
-        decryptedStoredVal = rawStoredVal.startsWith("enc:v1:")
-          ? decryptSecret(rawStoredVal)
-          : rawStoredVal;
-      }
-      const effectiveVal = decryptedStoredVal || envVal;
-      const isConfigured = Boolean(effectiveVal);
-      const masked = effectiveVal
-        ? `${effectiveVal.slice(0, 4)}••••••••${effectiveVal.slice(-3)}`
-        : "";
-
-      return {
-        key: def.key,
-        label: def.label,
-        category: def.category,
-        helper: def.helper,
-        isConfigured,
-        maskedValue: masked,
-      };
+    const stored = await readStored(keysFile(workspaceId));
+    // Installation-wide environment values belong to the operator, not to any one workspace.
+    return json({
+      keys: AGENT_KEY_DEFINITIONS.map(def => {
+        const value = stored[def.key];
+        return {
+          ...def,
+          isConfigured: Boolean(value),
+          maskedValue: value ? "••••" + (value.length > 10 ? value.slice(-3) : "") : "",
+        };
+      }),
     });
-
-    return json({ keys: keyStatuses });
   } catch (error) {
     return failure(error);
   }
 }
 
-export async function POST(
-  request: Request,
-  props: { params: Promise<{ workspaceId: string }> }
-) {
+export async function POST(request: Request, props: WorkspaceRoute) {
   try {
+    assertOrigin(request);
     const user = await apiUser();
     const { workspaceId } = await props.params;
-    await requireWorkspaceRole(user.id, workspaceId, ["OWNER", "ADMIN"]);
-
-    const body = (await request.json()) as { keys?: Record<string, string> };
-    const incomingKeys = body.keys || {};
-
-    // 1. Read existing stored keys
-    const filePath = getKeysFilePath(workspaceId);
-    let storedKeys: Record<string, string> = {};
-    try {
-      const content = await fs.readFile(filePath, "utf-8");
-      storedKeys = JSON.parse(content);
-    } catch {
-      storedKeys = {};
-    }
-
-    // 2. Encrypt and store new non-empty values (do NOT mutate process.env globally)
-    for (const [key, val] of Object.entries(incomingKeys)) {
-      if (typeof val === "string") {
-        const trimmed = val.trim();
-        if (trimmed && !trimmed.includes("••••")) {
-          storedKeys[key] = encryptSecret(trimmed);
-        }
-      }
-    }
-
-    // 3. Save to encrypted file
-    const dir = path.dirname(filePath);
-    await fs.mkdir(dir, { recursive: true });
-    await fs.writeFile(filePath, JSON.stringify(storedKeys, null, 2), "utf-8");
-
-    // 4. Also propagate relevant keys to Agent Deployment configurations
-    try {
-      const deployments = await prisma.agentDeployment.findMany({
-        where: { workspaceId },
-        include: { agentDefinition: true },
-      });
-
-      for (const dep of deployments) {
-        let depConfig: Record<string, any> = {};
-        try {
-          if (dep.configuration) depConfig = JSON.parse(dep.configuration);
-        } catch {}
-
-        let updated = false;
-
-        // Social Media Agent
-        if (dep.agentDefinition.key.includes("social")) {
-          if (storedKeys["INSTAGRAM_ACCESS_TOKEN"]) {
-            depConfig.instagram_token = storedKeys["INSTAGRAM_ACCESS_TOKEN"];
-            updated = true;
-          }
-          if (storedKeys["YOUTUBE_API_KEY"]) {
-            depConfig.youtube_api_key = storedKeys["YOUTUBE_API_KEY"];
-            updated = true;
-          }
-          if (storedKeys["TWITTER_BEARER_TOKEN"]) {
-            depConfig.twitter_bearer = storedKeys["TWITTER_BEARER_TOKEN"];
-            updated = true;
-          }
-          if (storedKeys["REDDIT_CLIENT_ID"]) {
-            depConfig.reddit_client_id = storedKeys["REDDIT_CLIENT_ID"];
-            updated = true;
-          }
-        }
-
-        // Code Agent
-        if (dep.agentDefinition.key === "code" || dep.agentDefinition.key.includes("migration")) {
-          if (storedKeys["GITHUB_PERSONAL_ACCESS_TOKEN"]) {
-            depConfig.github_pat = storedKeys["GITHUB_PERSONAL_ACCESS_TOKEN"];
-            updated = true;
-          }
-        }
-
-        // Research Agents
-        if (dep.agentDefinition.key.includes("research")) {
-          if (storedKeys["SERPER_API_KEY"]) {
-            depConfig.serper_api_key = storedKeys["SERPER_API_KEY"];
-            updated = true;
-          }
-          if (storedKeys["TAVILY_API_KEY"]) {
-            depConfig.tavily_api_key = storedKeys["TAVILY_API_KEY"];
-            updated = true;
-          }
-        }
-
-        // Finance Agents
-        if (dep.agentDefinition.key.includes("finance") || dep.agentDefinition.key.includes("vc")) {
-          if (storedKeys["FMP_API_KEY"]) {
-            depConfig.fmp_api_key = storedKeys["FMP_API_KEY"];
-            updated = true;
-          }
-        }
-
-        if (updated) {
-          await prisma.agentDeployment.update({
-            where: { id: dep.id },
-            data: { configuration: JSON.stringify(depConfig) },
-          });
-        }
-      }
-    } catch (err: any) {
-      console.warn("[agent-keys] Deployment sync warning:", err.message);
-    }
-
-    return json({
-      success: true,
-      message: "Agent API keys committed and distributed to active workforce.",
-    });
+    const { workspace } = await requireWorkspaceRole(user.id, workspaceId, ["OWNER", "ADMIN"]);
+    if (workspace.status !== "ACTIVE") return json({ error: "Restore this workspace before saving keys." }, 409);
+    const { keys } = input.parse(await readJson(request));
+    const changes = Object.fromEntries(Object.entries(keys).filter(([, value]) => value && !value.includes("••••")));
+    if (!Object.keys(changes).length) return json({ error: "Enter an API key to save." }, 400);
+    // Keep secrets out of deployment configuration, which is used by the model and client.
+    await saveKeys(keysFile(workspaceId), changes);
+    return json({ success: true, message: "Workspace API keys saved." });
   } catch (error) {
     return failure(error);
   }

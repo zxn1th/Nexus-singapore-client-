@@ -14,16 +14,45 @@ import { ConnectorToolDefinition } from "../../core/types";
 export interface AlexandriaCall {
   provider: string;
   capability: string;
-  options: Record<string, any>;
+  options: Record<string, unknown>;
+}
+
+interface SearchListing { url?: string; title?: string; description?: string }
+export interface FirecrawlSearchResponse {
+  data?: { web?: SearchListing[] } | SearchListing[];
+  creditsUsed?: number;
+}
+
+interface SkyscannerPlace {
+  place_id?: string;
+  iata_code?: string;
+  city_id?: string;
+  entity_id?: string;
+  phrase?: string;
+  name?: string;
+}
+interface FareCalendar {
+  currency?: string;
+  observed_at_ms?: number;
+  source_url?: string;
+}
+interface MonthlyFares extends FareCalendar {
+  trip_type?: string;
+  direct_only?: boolean;
+  cheapest?: unknown;
+  months?: { year: number; month: number; amount?: number; price_category?: string }[];
+}
+interface DailyFares extends FareCalendar {
+  days?: { date: string; amount: number; group?: string }[];
 }
 
 export interface FirecrawlTransport {
   /** Runs Alexandria capabilities in one request; returns each capability's data in order. */
-  runCapabilities(calls: AlexandriaCall[]): Promise<any[]>;
+  runCapabilities<T>(calls: AlexandriaCall[]): Promise<T[]>;
   /** POST /v2/search; returns the parsed response body. */
-  search(body: Record<string, any>): Promise<any>;
+  search(body: Record<string, unknown>): Promise<FirecrawlSearchResponse>;
   /** POST /v2/scrape with a JSON extraction format. */
-  extract(url: string, prompt: string, schema: Record<string, any>, extra?: Record<string, any>): Promise<{ json: any; sourceUrl: string }>;
+  extract<T>(url: string, prompt: string, schema: Record<string, unknown>, extra?: Record<string, unknown>): Promise<{ json: T; sourceUrl: string }>;
 }
 
 export const ACTIVITY_DOMAINS = [
@@ -101,8 +130,8 @@ export function isTravelDiscoveryTool(toolKey: string): boolean {
 export async function executeTravelDiscoveryTool(
   toolKey: string,
   transport: FirecrawlTransport,
-  input: Record<string, any>
-): Promise<Record<string, any>> {
+  input: Record<string, unknown>
+): Promise<Record<string, unknown>> {
   switch (toolKey) {
     case "flights.cheapest_dates":
       return cheapestDates(transport, input);
@@ -123,11 +152,11 @@ interface ResolvedPlace {
   name: string;
 }
 
-function pickPlace(places: any[], query: string): ResolvedPlace | null {
+function pickPlace(places: SkyscannerPlace[] | undefined, query: string): ResolvedPlace | null {
   if (!Array.isArray(places) || places.length === 0) return null;
   const code = query.trim().toUpperCase();
-  const exact = places.find((p: any) => String(p.place_id || "").toUpperCase() === code || String(p.iata_code || "").toUpperCase() === code);
-  const city = places.find((p: any) => p.city_id && p.place_id === p.city_id);
+  const exact = places.find((p) => String(p.place_id || "").toUpperCase() === code || String(p.iata_code || "").toUpperCase() === code);
+  const city = places.find((p) => p.city_id && p.place_id === p.city_id);
   const chosen = exact || city || places[0];
   if (!chosen?.place_id) return null;
   return { placeId: String(chosen.place_id), entityId: chosen.entity_id ? String(chosen.entity_id) : null, name: chosen.phrase || chosen.name || query };
@@ -152,7 +181,7 @@ async function resolvePlaces(
   if (!d) pending.push({ which: "d", query: destination });
 
   if (pending.length > 0) {
-    const results = await transport.runCapabilities(
+    const results = await transport.runCapabilities<{ places?: SkyscannerPlace[] }>(
       pending.map((p) => ({
         provider: "skyscanner-net",
         capability: "flights/suggest_places",
@@ -175,7 +204,7 @@ function daysBetween(fromIso: string, toIso: string): number {
   return Math.round((Date.parse(toIso) - Date.parse(fromIso)) / 86400000);
 }
 
-async function cheapestDates(transport: FirecrawlTransport, input: Record<string, any>): Promise<Record<string, any>> {
+async function cheapestDates(transport: FirecrawlTransport, input: Record<string, unknown>): Promise<Record<string, unknown>> {
   const mode = input.mode === "months" ? "months" : "days";
   const currency = String(input.currency || "SGD").toUpperCase();
   const market = String(input.market || "SG").toUpperCase();
@@ -183,7 +212,7 @@ async function cheapestDates(transport: FirecrawlTransport, input: Record<string
 
   if (mode === "months") {
     if (!places.origin.entityId || !places.destination.entityId) throw new Error("Could not resolve both places for a monthly price lookup.");
-    const [data] = await transport.runCapabilities([
+    const [data] = await transport.runCapabilities<MonthlyFares>([
       {
         provider: "skyscanner-net",
         capability: "flights/monthly_prices",
@@ -198,7 +227,7 @@ async function cheapestDates(transport: FirecrawlTransport, input: Record<string
         },
       },
     ]);
-    const months: any[] = Array.isArray(data?.months) ? data.months : [];
+    const months = Array.isArray(data?.months) ? data.months : [];
     return {
       route: `${places.origin.name} -> ${places.destination.name}`,
       mode,
@@ -206,7 +235,7 @@ async function cheapestDates(transport: FirecrawlTransport, input: Record<string
       directOnly: data?.direct_only,
       currency: data?.currency || currency,
       cheapestMonth: data?.cheapest || null,
-      months: months.map((m: any) => ({ year: m.year, month: m.month, fromPrice: m.amount, band: m.price_category })),
+      months: months.map((m) => ({ year: m.year, month: m.month, fromPrice: m.amount, band: m.price_category })),
       priceBasis: "Skyscanner cached indicative fares, not live quotes. Confirm with flights.search_prices on a concrete date.",
       emptyNote: months.length === 0 ? "No cached fares for this route. Try directOnly false, or flights.search_prices on concrete dates." : undefined,
       observedAt: data?.observed_at_ms ? new Date(data.observed_at_ms).toISOString() : new Date().toISOString(),
@@ -222,23 +251,23 @@ async function cheapestDates(transport: FirecrawlTransport, input: Record<string
     }
   }
   const today = new Date().toISOString().slice(0, 10);
-  const fromDate = input.fromDate && input.fromDate > today ? String(input.fromDate) : today;
+  const fromDate = typeof input.fromDate === "string" && input.fromDate > today ? input.fromDate : today;
   const defaultTo = new Date(Date.parse(fromDate) + CALENDAR_DAYS_DEFAULT * 86400000).toISOString().slice(0, 10);
   const toDate = input.toDate ? String(input.toDate) : defaultTo;
   if (toDate < fromDate) throw new Error("toDate must be on or after fromDate.");
   const maxDays = Math.min(Math.max(daysBetween(today, toDate) + 1, 1), CALENDAR_DAYS_MAX);
 
-  const [data] = await transport.runCapabilities([
+  const [data] = await transport.runCapabilities<DailyFares>([
     {
       provider: "skyscanner-net",
       capability: "flights/price_calendar",
       options: { origin: places.origin.placeId, destination: places.destination.placeId, max_days: maxDays, currency, market, locale: "en-GB" },
     },
   ]);
-  const days: any[] = (Array.isArray(data?.days) ? data.days : []).filter(
-    (d: any) => typeof d.amount === "number" && d.date >= fromDate && d.date <= toDate
+  const days = (Array.isArray(data?.days) ? data.days : []).filter(
+    (d) => typeof d.amount === "number" && d.date >= fromDate && d.date <= toDate
   );
-  const cheapest = days.slice().sort((a: any, b: any) => a.amount - b.amount).slice(0, CHEAPEST_DAYS_SHOWN);
+  const cheapest = days.slice().sort((a, b) => a.amount - b.amount).slice(0, CHEAPEST_DAYS_SHOWN);
 
   return {
     route: `${places.origin.name} -> ${places.destination.name}`,
@@ -246,7 +275,7 @@ async function cheapestDates(transport: FirecrawlTransport, input: Record<string
     window: { fromDate, toDate },
     currency: data?.currency || currency,
     fareType: "one adult, one way per departure day",
-    cheapestDays: cheapest.map((d: any) => ({ date: d.date, fromPrice: d.amount, band: d.group })),
+    cheapestDays: cheapest.map((d) => ({ date: d.date, fromPrice: d.amount, band: d.group })),
     daysWithPrices: days.length,
     priceBasis: "Skyscanner cached indicative fares, not live quotes. Confirm with flights.search_prices on the chosen date.",
     emptyNote: days.length === 0 ? "No cached fares in this window. Widen the window or use flights.search_prices on concrete dates." : undefined,
@@ -288,7 +317,7 @@ function isAllowedActivityUrl(url: string): boolean {
   return Boolean(host) && /^https:\/\//i.test(url) && ACTIVITY_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
 }
 
-async function searchActivities(transport: FirecrawlTransport, input: Record<string, any>): Promise<Record<string, any>> {
+async function searchActivities(transport: FirecrawlTransport, input: Record<string, unknown>): Promise<Record<string, unknown>> {
   const destination = String(input.destination).trim();
   const interests = input.interests ? String(input.interests).trim() : "";
   const limit = Math.min(Math.max(Number(input.limit) || 10, 1), ACTIVITY_SEARCH_LIMIT_MAX);
@@ -302,10 +331,11 @@ async function searchActivities(transport: FirecrawlTransport, input: Record<str
     country: String(input.market || "SG").toUpperCase(),
   });
 
-  const web: any[] = Array.isArray(payload?.data?.web) ? payload.data.web : Array.isArray(payload?.data) ? payload.data : [];
+  const list = payload?.data;
+  const web = Array.isArray(list) ? list : Array.isArray(list?.web) ? list.web : [];
   const activities = web
-    .filter((r: any) => r?.url && isAllowedActivityUrl(String(r.url)))
-    .map((r: any) => {
+    .filter((r) => r?.url && isAllowedActivityUrl(String(r.url)))
+    .map((r) => {
       const text = `${r.title || ""} ${r.description || ""}`;
       return {
         title: r.title,
@@ -335,7 +365,7 @@ async function searchActivities(transport: FirecrawlTransport, input: Record<str
   };
 }
 
-async function activityDetails(transport: FirecrawlTransport, input: Record<string, any>): Promise<Record<string, any>> {
+async function activityDetails(transport: FirecrawlTransport, input: Record<string, unknown>): Promise<Record<string, unknown>> {
   const url = String(input.url || "").trim();
   if (!isAllowedActivityUrl(url)) {
     throw new Error(`activities.get_details only reads https pages on ${ACTIVITY_DOMAINS.join(", ")}.`);
@@ -363,7 +393,7 @@ async function activityDetails(transport: FirecrawlTransport, input: Record<stri
     "Extract the activity shown on this page: its name, the lowest price shown ('from' price) as text, the currency, what the price covers (per person or per group), duration, average rating out of 5, number of reviews, up to 6 highlights, what is included and not included, the meeting or pickup point, the cancellation policy, guide languages, and any note on availability. Leave a field empty when the page does not show it; never guess.";
 
   const normalisedUrl = new URL(url).href;
-  const { json, sourceUrl } = await transport.extract(normalisedUrl, prompt, schema, { proxy: "auto" });
+  const { json, sourceUrl } = await transport.extract<Record<string, unknown>>(normalisedUrl, prompt, schema, { proxy: "auto" });
   if (!json || (!json.name && !json.priceFrom)) {
     throw new Error("The activity page could not be read (it may block automated reading). Give the user the link as is.");
   }

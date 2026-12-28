@@ -1,5 +1,6 @@
 "use client";
 
+import { errorMessage } from "@/lib/error-message";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
   Terminal as TerminalIcon,
@@ -11,10 +12,8 @@ import {
   Trash2,
   Copy,
   Check,
-  ChevronRight,
-  Sparkles,
 } from "lucide-react";
-import type { SandboxProcessState } from "@/lib/nexus/execution-lab/types";
+import type { SandboxProcessState, WorkspaceFileInfo } from "@/lib/nexus/execution-lab/types";
 
 interface ExecutionTerminalTabProps {
   workspaceId: string;
@@ -46,12 +45,14 @@ export default function ExecutionTerminalTab({
     scrollToBottom();
   }, [history, isRunning]);
 
-  // Handle external initialCommand change
+  // Pick up a file selected elsewhere in the execution window.
+  const [lastInitialCommand, setLastInitialCommand] = useState(initialCommand);
+  if (initialCommand !== lastInitialCommand) {
+    setLastInitialCommand(initialCommand);
+    if (initialCommand) setCommand(initialCommand);
+  }
   useEffect(() => {
-    if (initialCommand && initialCommand !== command) {
-      setCommand(initialCommand);
-      inputRef.current?.focus();
-    }
+    if (initialCommand) inputRef.current?.focus();
   }, [initialCommand]);
 
   // Poll active process state
@@ -116,8 +117,8 @@ export default function ExecutionTerminalTab({
         }),
       });
 
-      const data: any = await res.json();
-      if (!res.ok) {
+      const data: { process?: SandboxProcessState; error?: string } = await res.json();
+      if (!res.ok || !data.process) {
         setError(data.error || "Failed to start command execution.");
         setIsRunning(false);
         return;
@@ -134,8 +135,8 @@ export default function ExecutionTerminalTab({
       } else {
         setIsRunning(false);
       }
-    } catch (err: any) {
-      setError(err.message || "Network error launching command.");
+    } catch (err) {
+      setError(errorMessage(err, "Network error launching command."));
       setIsRunning(false);
     }
   };
@@ -156,7 +157,8 @@ export default function ExecutionTerminalTab({
           processId: activeProcess.processId,
         }),
       });
-      const data: any = await res.json();
+      const data: { process?: SandboxProcessState; error?: string } = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to stop the command.");
       if (data.process) {
         setActiveProcess(data.process);
       }
@@ -180,10 +182,10 @@ export default function ExecutionTerminalTab({
 
   useEffect(() => {
     fetch(`/api/workspaces/${workspaceId}/execution-lab/files?runId=${runId}`)
-      .then((res) => res.json())
-      .then((d: any) => {
+      .then(async res => res.ok ? await res.json() as { files?: WorkspaceFileInfo[] } : {})
+      .then(d => {
         if (d.files && Array.isArray(d.files)) {
-          setWorkspaceFiles(d.files.map((f: any) => f.name));
+          setWorkspaceFiles(d.files.map((f) => f.name));
         }
       })
       .catch(() => {});

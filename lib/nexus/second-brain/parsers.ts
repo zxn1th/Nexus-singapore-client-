@@ -37,7 +37,6 @@ function extractZipEntries(buffer: Buffer): Map<string, Buffer> {
 
     const compressionMethod = buffer.readUInt16LE(offset + 8);
     const compressedSize = buffer.readUInt32LE(offset + 18);
-    const uncompressedSize = buffer.readUInt32LE(offset + 22);
     const fileNameLength = buffer.readUInt16LE(offset + 26);
     const extraFieldLength = buffer.readUInt16LE(offset + 28);
 
@@ -89,7 +88,6 @@ function cleanXmlText(xml: string): string {
  */
 export function parsePdf(buffer: Buffer, documentTitle: string): ParsedDocumentResult {
   const content = buffer.toString("latin1");
-  const pages: string[] = [];
   
   // Method A: Check for page streams with /FlateDecode
   const streamRegex = /stream[\r\n]+([\s\S]*?)[\r\n]+endstream/g;

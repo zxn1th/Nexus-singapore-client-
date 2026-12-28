@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { ArrowLeft, Check, ClipboardList, FileCheck, Mail } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import Brand from "./Brand";
 import s from "./auth.module.css";
 
@@ -15,24 +15,7 @@ export default function AuthShell({ children }: { children: ReactNode }) {
           <h2>
             One place for the work that needs <em>your review.</em>
           </h2>
-          <div className={s.sample} aria-hidden="true">
-            <p>Example workspace</p>
-            <div>
-              <ClipboardList size={18} />
-              <span>Prepare the weekly brief</span>
-              <Check size={17} />
-            </div>
-            <div>
-              <FileCheck size={18} />
-              <span>Review supporting files</span>
-              <Check size={17} />
-            </div>
-            <div>
-              <Mail size={18} />
-              <span>Approve a follow-up</span>
-              <strong>Pending</strong>
-            </div>
-          </div>
+          <div className={s.stack} aria-hidden="true" />
         </div>
         <Link className={s.back} href="/" prefetch={false}>
           <ArrowLeft size={16} /> Back to overview

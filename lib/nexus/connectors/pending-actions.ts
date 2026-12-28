@@ -1,6 +1,7 @@
 import type { PendingAction } from "@prisma/client";
 import { prisma } from "../../prisma";
 import { LOCAL_APPROVAL_CONNECTION, type ConnectorToolDefinition, type ConnectorToolResult } from "./core/types";
+import { errorMessage } from "@/lib/error-message";
 
 /**
  * Persisted approval queue for connector actions that must not run without the
@@ -13,6 +14,11 @@ const MAX_SUMMARY_LENGTH = 600;
 const MAX_RESULT_LENGTH = 5000;
 
 export type PendingActionStatus = "PENDING" | "APPROVED" | "REJECTED" | "EXECUTED" | "FAILED" | "EXPIRED";
+
+function isPendingActionStatus(status: string): status is PendingActionStatus {
+  return status === "PENDING" || status === "APPROVED" || status === "REJECTED" ||
+    status === "EXECUTED" || status === "FAILED" || status === "EXPIRED";
+}
 
 export interface PendingActionView {
   id: string;
@@ -38,7 +44,7 @@ export class PendingActionError extends Error {
   }
 }
 
-function describe(tool: ConnectorToolDefinition, input: Record<string, any>, adapterSummary?: unknown): string {
+function describe(tool: ConnectorToolDefinition, input: Record<string, unknown>, adapterSummary?: unknown): string {
   if (typeof adapterSummary === "string" && adapterSummary.trim()) return adapterSummary.slice(0, MAX_SUMMARY_LENGTH);
   const fields = Object.entries(input)
     .filter(([, v]) => v !== undefined && v !== null && typeof v !== "object")
@@ -76,8 +82,8 @@ async function recordDecision(row: PendingAction, decision: "APPROVED" | "REJECT
   }
 }
 
-function toView(row: any): PendingActionView {
-  const parse = (text: string | null) => {
+function toView(row: PendingAction): PendingActionView {
+  const parse = (text: string | null): unknown => {
     if (!text) return null;
     try {
       return JSON.parse(text);
@@ -85,6 +91,7 @@ function toView(row: any): PendingActionView {
       return text;
     }
   };
+  const input = parse(row.inputJson);
   return {
     id: row.id,
     connectionId: row.connectionId,
@@ -92,8 +99,8 @@ function toView(row: any): PendingActionView {
     toolKey: row.toolKey,
     toolName: row.toolName,
     summary: row.summary,
-    input: parse(row.inputJson) || {},
-    status: row.status,
+    input: input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : {},
+    status: isPendingActionStatus(row.status) ? row.status : "FAILED",
     result: parse(row.resultJson),
     errorMessage: row.errorMessage,
     createdAt: row.createdAt.toISOString(),
@@ -110,7 +117,7 @@ export const pendingActions = {
     connectionId: string;
     connectorKey: string;
     tool: ConnectorToolDefinition;
-    input: Record<string, any>;
+    input: Record<string, unknown>;
     commandId?: string;
     agentDeploymentId?: string;
     adapterSummary?: unknown;
@@ -204,11 +211,11 @@ export const pendingActions = {
         approvedActionId: row.id,
       });
       }
-    } catch (err: any) {
+    } catch (err) {
       result = {
         success: false,
         status: "FAILED",
-        error: { code: "EXECUTION_ERROR", message: err?.message || "Execution failed." },
+        error: { code: "EXECUTION_ERROR", message: errorMessage(err, "Execution failed.") },
         fetchedAt: new Date().toISOString(),
         isLive: true,
       };

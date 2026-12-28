@@ -22,7 +22,7 @@ export async function POST(
       baseUrl?: string;
     }>(request);
 
-    let target: any;
+    let target: Parameters<typeof connectionService.listModelsForConnection>[1];
     if (body.connectionId) {
       target = body.connectionId;
     } else if (body.providerType) {

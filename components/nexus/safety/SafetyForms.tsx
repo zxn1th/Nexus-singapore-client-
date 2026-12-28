@@ -538,17 +538,17 @@ export function CertForm({ initial, busy, onSubmit, onCancel }: FormProps<CertDa
   );
 }
 
-export function SafetyForm({ kind, ...props }: FormProps<any> & { kind: SafetyKind }) {
+export function SafetyForm({ kind, ...props }: FormProps<unknown> & { kind: SafetyKind }) {
   switch (kind) {
     case "RA":
-      return <RaForm {...props} />;
+      return <RaForm {...props} initial={props.initial as RaData | undefined} />;
     case "TALK":
-      return <TalkForm {...props} />;
+      return <TalkForm {...props} initial={props.initial as TalkData | undefined} />;
     case "PERMIT":
-      return <PermitForm {...props} />;
+      return <PermitForm {...props} initial={props.initial as PermitData | undefined} />;
     case "INCIDENT":
-      return <IncidentForm {...props} />;
+      return <IncidentForm {...props} initial={props.initial as IncidentData | undefined} />;
     case "CERT":
-      return <CertForm {...props} />;
+      return <CertForm {...props} initial={props.initial as CertData | undefined} />;
   }
 }

@@ -61,6 +61,13 @@ jobs:
           npm run test:connector-security
           npm run test:stripe-events
           npm run test:runtime-repair
+          npm run test:workspace-boundaries
+          npm run test:desktop-storage
+          npm run test:desktop-lifecycle
+          npm run test:agent-runtime
+          npm run test:command-stream
+          npm run test:page-import
+          npm run test:brain-storage
       - if: matrix.profile == 'legacy'
         run: |
           npm run test:trust

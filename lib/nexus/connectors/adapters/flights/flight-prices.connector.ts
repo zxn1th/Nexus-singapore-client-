@@ -15,6 +15,86 @@ import {
   isTravelDiscoveryTool,
   travelDiscoveryTools,
 } from "./travel-discovery";
+import { errorMessage } from "@/lib/error-message";
+import { errorNumber, errorString } from "@/lib/error-details";
+
+interface AlexandriaResponse<T> {
+  data?: { alexandria?: { error?: { message?: string; code?: string }; data: T }[] };
+}
+interface ExtractResponse<T> {
+  json?: T;
+  data?: { json?: T; metadata?: { sourceURL?: string } };
+}
+interface GoogleFlightSegment {
+  airline?: string;
+  airline_name?: string;
+  flight_number?: string;
+  origin?: string;
+  destination?: string;
+  departure_local?: string;
+  arrival_local?: string;
+  aircraft?: string;
+  duration_minutes?: number;
+}
+interface GoogleFlightResult {
+  segments?: GoogleFlightSegment[];
+  price?: { amount?: number; currency?: string };
+  duration_minutes?: number;
+  stops?: number;
+  bags_included?: { carry_on?: boolean };
+  cabin_matches_request?: boolean;
+}
+interface GoogleFlightSearch {
+  flights?: GoogleFlightResult[];
+  price_scope?: string;
+  available_results?: number;
+  notices?: unknown[];
+  search_url?: string;
+  baggage_policies?: unknown[];
+  observed_at_ms?: number;
+}
+interface HotelResult {
+  is_sold_out?: boolean;
+  name?: string;
+  display_location?: string;
+  address?: string;
+  star_rating?: number;
+  review_score?: number;
+  review_score_word?: string;
+  review_count?: number;
+  price?: { amount?: number; currency?: string };
+  excluded_charges?: { amount?: number };
+  free_cancellation?: boolean;
+  no_prepayment?: boolean;
+  is_sponsored?: boolean;
+  url?: string;
+}
+interface HotelSearch {
+  results?: HotelResult[];
+  resolved_name?: string;
+  resolved_location?: unknown;
+  checkin?: string;
+  checkout?: string;
+  nights?: number;
+  adults?: number;
+  rooms?: number;
+  sort_label?: string;
+  total_results?: number;
+  source_url?: string;
+  observed_at_ms?: number;
+}
+interface RouteOverview {
+  origin?: string;
+  destination?: string;
+  distance?: string;
+  recommended?: string;
+  options?: unknown[];
+}
+interface DatedTransport {
+  route?: string;
+  summary?: string;
+  options?: (Record<string, unknown> & { price?: string })[];
+}
 
 /**
  * Flight prices connector: live Google Flights fares for any market, fetched through
@@ -38,19 +118,19 @@ export class FlightPricesConnector implements NexusConnector {
   private static DEFAULT_MARKET = "SG";
   private static DEFAULT_CURRENCY = "SGD";
 
-  private getKey(credentials: Record<string, any>): string {
+  private getKey(credentials: Record<string, unknown>): string {
     const key = credentials.apiKey || credentials.token || credentials.firecrawlApiKey;
     if (!key) throw new Error("Firecrawl API key (fc-...) is required.");
     return String(key).trim();
   }
 
-  private async postFirecrawl(
-    credentials: Record<string, any>,
+  private async postFirecrawl<T>(
+    credentials: Record<string, unknown>,
     path: string,
-    body: Record<string, any>,
+    body: Record<string, unknown>,
     timeoutMs: number,
     errorCode: string
-  ): Promise<any> {
+  ): Promise<T> {
     const res = await connectorFetch(`${FlightPricesConnector.BASE_URL}${path}`, {
       method: "POST",
       headers: {
@@ -65,25 +145,25 @@ export class FlightPricesConnector implements NexusConnector {
       const text = await res.text().catch(() => "");
       throw new ConnectorHttpError(res.status, errorCode, `Travel data request failed (HTTP ${res.status}): ${text.slice(0, 300)}`);
     }
-    return (await res.json()) as any;
+    return res.json();
   }
 
   /** Runs 1 to 10 Alexandria capabilities in one request; returns each capability's data in order. */
-  private async runCapabilities(
-    credentials: Record<string, any>,
+  private async runCapabilities<T>(
+    credentials: Record<string, unknown>,
     calls: AlexandriaCall[],
     timeoutMs = 60000
-  ): Promise<any[]> {
-    const payload = await this.postFirecrawl(
+  ): Promise<T[]> {
+    const payload = await this.postFirecrawl<AlexandriaResponse<T>>(
       credentials,
       "/v2/scrape",
       { alexandria: calls.length === 1 ? calls[0] : calls },
       timeoutMs,
       "FLIGHT_PROVIDER_FAILED"
     );
-    const entries: any[] = Array.isArray(payload?.data?.alexandria) ? payload.data.alexandria : [];
+    const entries = Array.isArray(payload?.data?.alexandria) ? payload.data.alexandria : [];
     if (entries.length < calls.length) throw new Error("Travel data provider returned no result.");
-    return entries.slice(0, calls.length).map((entry: any) => {
+    return entries.slice(0, calls.length).map((entry) => {
       if (entry?.error) {
         throw new Error(`Travel data provider error: ${entry.error.message || entry.error.code || JSON.stringify(entry.error).slice(0, 200)}`);
       }
@@ -91,29 +171,29 @@ export class FlightPricesConnector implements NexusConnector {
     });
   }
 
-  private async runCapability(
-    credentials: Record<string, any>,
+  private async runCapability<T>(
+    credentials: Record<string, unknown>,
     provider: string,
     capability: string,
-    options: Record<string, any>,
+    options: Record<string, unknown>,
     timeoutMs = 60000
-  ): Promise<any> {
-    const [data] = await this.runCapabilities(credentials, [{ provider, capability, options }], timeoutMs);
+  ): Promise<T> {
+    const [data] = await this.runCapabilities<T>(credentials, [{ provider, capability, options }], timeoutMs);
     return data;
   }
 
   /**
    * Structured extraction from a public page through Firecrawl /v2/scrape (formats: json).
    */
-  private async extractFromPage(
-    credentials: Record<string, any>,
+  private async extractFromPage<T>(
+    credentials: Record<string, unknown>,
     url: string,
     prompt: string,
-    schema: Record<string, any>,
-    extra: Record<string, any> = {},
+    schema: Record<string, unknown>,
+    extra: Record<string, unknown> = {},
     timeoutMs = 90000
-  ): Promise<{ json: any; sourceUrl: string }> {
-    const payload = await this.postFirecrawl(
+  ): Promise<{ json: T; sourceUrl: string }> {
+    const payload = await this.postFirecrawl<ExtractResponse<T>>(
       credentials,
       "/v2/scrape",
       { url, formats: [{ type: "json", prompt, schema }], onlyMainContent: true, ...extra },
@@ -125,7 +205,7 @@ export class FlightPricesConnector implements NexusConnector {
     return { json, sourceUrl: payload?.data?.metadata?.sourceURL || url };
   }
 
-  private transportFor(credentials: Record<string, any>): FirecrawlTransport {
+  private transportFor(credentials: Record<string, unknown>): FirecrawlTransport {
     return {
       runCapabilities: (calls) => this.runCapabilities(credentials, calls),
       search: (body) => this.postFirecrawl(credentials, "/v2/search", body, 60000, "ACTIVITY_SEARCH_FAILED"),
@@ -142,7 +222,7 @@ export class FlightPricesConnector implements NexusConnector {
       .replace(/^-+|-+$/g, "");
   }
 
-  async testConnection(credentials: Record<string, any>): Promise<ConnectorConnectionTestResult> {
+  async testConnection(credentials: Record<string, unknown>): Promise<ConnectorConnectionTestResult> {
     const startTime = Date.now();
     try {
       // Cheap credential check: a tiny web search costs ~1 credit and validates the key.
@@ -172,12 +252,12 @@ export class FlightPricesConnector implements NexusConnector {
         latencyMs: Date.now() - startTime,
         message: "Verified Firecrawl access. Google Flights search costs about 5 Firecrawl credits per query.",
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "ERROR",
         latencyMs: Date.now() - startTime,
-        error: err.message,
+        error: errorMessage(err, ""),
       };
     }
   }
@@ -263,7 +343,7 @@ export class FlightPricesConnector implements NexusConnector {
   async executeTool(
     toolKey: string,
     context: ConnectorExecutionContext,
-    input: Record<string, any>
+    input: Record<string, unknown>
   ): Promise<ConnectorToolResult> {
     try {
       if (isTravelDiscoveryTool(toolKey)) {
@@ -273,7 +353,7 @@ export class FlightPricesConnector implements NexusConnector {
 
       switch (toolKey) {
         case "flights.search_prices": {
-          const options: Record<string, any> = {
+          const options: Record<string, unknown> = {
             origin: String(input.origin).toUpperCase(),
             destination: String(input.destination).toUpperCase(),
             departure_date: input.departureDate,
@@ -282,24 +362,24 @@ export class FlightPricesConnector implements NexusConnector {
             cabin_class: input.cabinClass || "economy",
             currency: String(input.currency || FlightPricesConnector.DEFAULT_CURRENCY).toUpperCase(),
             market: String(input.market || FlightPricesConnector.DEFAULT_MARKET).toUpperCase(),
-            limit: Math.min(input.limit || 10, 20),
+            limit: Math.min(Number(input.limit) || 10, 20),
           };
           if (input.returnDate) options.return_date = input.returnDate;
           if (typeof input.maxStops === "number") options.max_stops = input.maxStops;
 
-          const data = await this.runCapability(context.credentials, "flights-google-com", "flights/search_flights", options);
+          const data = await this.runCapability<GoogleFlightSearch>(context.credentials, "flights-google-com", "flights/search_flights", options);
 
-          const flights: any[] = Array.isArray(data?.flights) ? data.flights : [];
+          const flights = Array.isArray(data?.flights) ? data.flights : [];
           const offers = flights
-            .map((f: any) => ({
-              airline: Array.from(new Set((f.segments || []).map((s: any) => s.airline_name).filter(Boolean))).join(" + "),
+            .map((f) => ({
+              airline: Array.from(new Set((f.segments || []).map((s) => s.airline_name).filter(Boolean))).join(" + "),
               price: f.price?.amount,
               currency: f.price?.currency,
               durationMinutes: f.duration_minutes,
               stops: f.stops,
               departsLocal: f.segments?.[0]?.departure_local,
               arrivesLocal: f.segments?.[f.segments.length - 1]?.arrival_local,
-              segments: (f.segments || []).map((s: any) => ({
+              segments: (f.segments || []).map((s) => ({
                 airline: s.airline_name,
                 flightNumber: `${s.airline}${s.flight_number}`,
                 from: s.origin,
@@ -312,7 +392,7 @@ export class FlightPricesConnector implements NexusConnector {
               carryOnIncluded: f.bags_included?.carry_on,
               cabinMatchesRequest: f.cabin_matches_request,
             }))
-            .sort((a: any, b: any) => (a.price ?? Infinity) - (b.price ?? Infinity));
+            .sort((a, b) => (a.price ?? Infinity) - (b.price ?? Infinity));
 
           return {
             success: true,
@@ -341,7 +421,7 @@ export class FlightPricesConnector implements NexusConnector {
         }
 
         case "hotels.search_prices": {
-          const options: Record<string, any> = {
+          const options: Record<string, unknown> = {
             query: String(input.destination),
             country_code: String(input.countryCode).toLowerCase(),
             checkin: input.checkIn,
@@ -350,17 +430,17 @@ export class FlightPricesConnector implements NexusConnector {
             rooms: input.rooms || 1,
             currency: String(input.currency || FlightPricesConnector.DEFAULT_CURRENCY).toUpperCase(),
             sort: input.sort || "review_score_and_price",
-            rows: Math.min(input.limit || 10, 25),
+            rows: Math.min(Number(input.limit) || 10, 25),
           };
           if (Array.isArray(input.childrenAges) && input.childrenAges.length > 0) options.children_ages = input.childrenAges;
 
-          const data = await this.runCapability(context.credentials, "booking-com", "hotels/search", options);
+          const data = await this.runCapability<HotelSearch>(context.credentials, "booking-com", "hotels/search", options);
 
-          const results: any[] = Array.isArray(data?.results) ? data.results : [];
-          const round2 = (v: any) => (typeof v === "number" ? Math.round(v * 100) / 100 : null);
+          const results = Array.isArray(data?.results) ? data.results : [];
+          const round2 = (v: unknown) => (typeof v === "number" ? Math.round(v * 100) / 100 : null);
           const stays = results
-            .filter((r: any) => !r.is_sold_out)
-            .map((r: any) => ({
+            .filter((r) => !r.is_sold_out)
+            .map((r) => ({
               name: r.name,
               area: r.display_location,
               address: r.address,
@@ -394,7 +474,7 @@ export class FlightPricesConnector implements NexusConnector {
               resultsReturned: stays.length,
               searchLink: data?.source_url,
               bookingNote: "Booking is not automated. Open bookingLink on Booking.com to reserve; the user pays there.",
-              partnerLinks: travelLinks({ destination: String(input.destination), kind: "stays", checkIn: input.checkIn, checkOut: input.checkOut, adults: input.adults, rooms: input.rooms }),
+              partnerLinks: travelLinks({ destination: String(input.destination), kind: "stays", checkIn: typeof input.checkIn === "string" ? input.checkIn : undefined, checkOut: typeof input.checkOut === "string" ? input.checkOut : undefined, adults: typeof input.adults === "number" ? input.adults : undefined, rooms: typeof input.rooms === "number" ? input.rooms : undefined }),
               observedAt: data?.observed_at_ms ? new Date(data.observed_at_ms).toISOString() : new Date().toISOString(),
               stays,
               isUntrustedExternalData: true,
@@ -405,8 +485,8 @@ export class FlightPricesConnector implements NexusConnector {
         }
 
         case "transport.route_options": {
-          const origin = FlightPricesConnector.slugify(input.origin).replace(/-/g, "-");
-          const destination = FlightPricesConnector.slugify(input.destination);
+          const origin = FlightPricesConnector.slugify(String(input.origin));
+          const destination = FlightPricesConnector.slugify(String(input.destination));
           const url = `https://www.rome2rio.com/s/${encodeURIComponent(String(input.origin).trim().replace(/\s+/g, "-"))}/${encodeURIComponent(String(input.destination).trim().replace(/\s+/g, "-"))}`;
           const schema = {
             type: "object",
@@ -434,8 +514,8 @@ export class FlightPricesConnector implements NexusConnector {
           const prompt =
             "Extract every way to travel between the origin and destination shown: mode (train, bus, fly, drive, ferry, rideshare, combinations), operator names, typical duration, typical price range with currency, frequency, and a one-line description. Also extract the distance and the page's recommended option.";
 
-          const { json, sourceUrl } = await this.extractFromPage(context.credentials, url, prompt, schema);
-          const options: any[] = Array.isArray(json?.options) ? json.options : [];
+          const { json, sourceUrl } = await this.extractFromPage<RouteOverview>(context.credentials, url, prompt, schema);
+          const options = Array.isArray(json?.options) ? json.options : [];
 
           return {
             success: true,
@@ -458,10 +538,10 @@ export class FlightPricesConnector implements NexusConnector {
         }
 
         case "transport.search_tickets_asia": {
-          const origin = FlightPricesConnector.slugify(input.origin);
-          const destination = FlightPricesConnector.slugify(input.destination);
-          const travellers = Math.min(Math.max(input.travellers || 1, 1), 9);
-          const url = `https://12go.asia/en/travel/${origin}/${destination}?date=${encodeURIComponent(input.date)}&people=${travellers}`;
+          const origin = FlightPricesConnector.slugify(String(input.origin));
+          const destination = FlightPricesConnector.slugify(String(input.destination));
+          const travellers = Math.min(Math.max(Number(input.travellers) || 1, 1), 9);
+          const url = `https://12go.asia/en/travel/${origin}/${destination}?date=${encodeURIComponent(String(input.date))}&people=${travellers}`;
           const schema = {
             type: "object",
             properties: {
@@ -490,15 +570,15 @@ export class FlightPricesConnector implements NexusConnector {
           const prompt =
             "Extract every transport option listed for the route and date: operator name, vehicle type (bus, sleeper bus, limousine van, train, ferry, private car), departure time, arrival time, duration, price with currency, departure point, arrival point, and whether it can be booked online. Also extract the page's overall summary of route options and typical price range.";
 
-          const { json, sourceUrl } = await this.extractFromPage(context.credentials, url, prompt, schema);
-          const parsePrice = (p: any) => {
+          const { json, sourceUrl } = await this.extractFromPage<DatedTransport>(context.credentials, url, prompt, schema);
+          const parsePrice = (p: unknown) => {
             const m = String(p ?? "").replace(/,/g, "").match(/([0-9]+(?:\.[0-9]+)?)/);
             return m ? parseFloat(m[1]) : Number.POSITIVE_INFINITY;
           };
-          const options: any[] = (Array.isArray(json?.options) ? json.options : [])
+          const options = (Array.isArray(json?.options) ? json.options : [])
             .slice()
-            .sort((a: any, b: any) => parsePrice(a.price) - parsePrice(b.price))
-            .slice(0, Math.min(input.limit || 15, 30));
+            .sort((a, b) => parsePrice(a.price) - parsePrice(b.price))
+            .slice(0, Math.min(Number(input.limit) || 15, 30));
 
           return {
             success: true,
@@ -531,14 +611,14 @@ export class FlightPricesConnector implements NexusConnector {
             isLive: true,
           };
       }
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "FAILED",
         error: {
-          code: err.code || "CONNECTOR_ERROR",
-          message: err.message || "Flight prices error.",
-          retryAfterMs: err.retryAfterMs,
+          code: errorString(err, "code") || "CONNECTOR_ERROR",
+          message: errorMessage(err, "Flight prices error."),
+          retryAfterMs: errorNumber(err, "retryAfterMs"),
         },
         fetchedAt: new Date().toISOString(),
         isLive: true,

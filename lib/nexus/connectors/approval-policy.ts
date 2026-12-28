@@ -12,15 +12,15 @@ const APPROVAL_RISK_LEVELS = new Set(["HIGH", "CRITICAL"]);
 const INTERNAL_KEY_PREFIX = "__nexus";
 
 /** Removes NEXUS-internal keys so a model can never pass __nexus_approved (or similar) itself. */
-export function stripInternalKeys(input: Record<string, any> | undefined | null): Record<string, any> {
-  const clean: Record<string, any> = {};
+export function stripInternalKeys(input: Record<string, unknown> | undefined | null): Record<string, unknown> {
+  const clean: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(input || {})) {
     if (!key.startsWith(INTERNAL_KEY_PREFIX)) clean[key] = value;
   }
   return clean;
 }
 
-export function toolRequiresApproval(tool: ConnectorToolDefinition | undefined, input: Record<string, any>): boolean {
+export function toolRequiresApproval(tool: ConnectorToolDefinition | undefined, input: Record<string, unknown>): boolean {
   if (!tool) return true; // unknown tools fail closed
   if (APPROVAL_ACTION_CLASSES.has(tool.actionClass)) return true;
   if (APPROVAL_RISK_LEVELS.has(tool.riskLevel)) return true;

@@ -10,6 +10,8 @@ import {
 import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
 import fs from "node:fs/promises";
 import { uploadLocalMedia, deleteTempUploads, inspectLocalMedia, INSTAGRAM_REEL_MAX_BYTES } from "../../../media/temp-upload";
+import { errorMessage } from "@/lib/error-message";
+import { errorNumber, errorString } from "@/lib/error-details";
 
 /**
  * Instagram professional (Business or Creator) accounts: profile, posts,
@@ -40,6 +42,112 @@ const accountField = z
   .describe("Instagram username to use (e.g. 'nexus.ai.os'). Required when more than one Instagram account is connected.");
 const httpsUrl = z.string().url().refine((u) => u.startsWith("https://"), "Media must be a public https:// link");
 
+const profileInput = z.object({ account: accountField });
+
+const postsInput = z.object({ account: accountField, limit: z.number().int().min(1).max(25).default(10) });
+
+const commentsInput = z.object({
+  account: accountField,
+  postId: z.string().optional().describe("Instagram media id; omit for the latest posts"),
+  recentPosts: z.number().int().min(1).max(10).default(3),
+});
+
+const replyInput = z.object({
+  account: accountField,
+  commentId: z.string().describe("Comment id from instagram.list_comments"),
+  commentText: z.string().optional().describe("The comment being answered, shown to the user when approving"),
+  message: z.string().min(1).max(MAX_TEXT_LENGTH).describe("Reply text"),
+});
+
+const hideInput = z.object({
+  account: accountField,
+  commentId: z.string(),
+  commentText: z.string().optional().describe("The comment, shown to the user when approving"),
+  hide: z.boolean().default(true),
+});
+
+const conversationsInput = z.object({
+  account: accountField,
+  conversations: z.number().int().min(1).max(10).default(5),
+  messagesPerConversation: z.number().int().min(1).max(10).default(3),
+});
+
+const messageInput = z.object({
+  account: accountField,
+  recipientId: z.string().describe("The person's Instagram-scoped id (the 'from.id' of their message)"),
+  recipientUsername: z.string().optional().describe("Their username, shown to the user when approving"),
+  message: z.string().min(1).max(MAX_TEXT_LENGTH),
+});
+
+const uploadInput = z.object({
+  account: accountField,
+  filePath: z.string().describe("Full path of the file on this computer, e.g. C:\\Users\\me\\Pictures\\launch.jpg"),
+});
+
+const publishInput = z.object({
+  account: accountField,
+  type: z.enum(["IMAGE", "CAROUSEL", "REEL", "STORY"]).describe("What to publish"),
+  caption: z.string().max(MAX_CAPTION_LENGTH).optional().describe("Caption with hashtags (not used for stories)"),
+  imageUrl: httpsUrl.optional().describe("Public JPEG link for IMAGE, or an image STORY"),
+  videoUrl: httpsUrl.optional().describe("Public MP4 link for REEL, or a video STORY"),
+  carouselItems: z
+    .array(z.object({ imageUrl: httpsUrl.optional(), videoUrl: httpsUrl.optional() }))
+    .max(MAX_CAROUSEL_ITEMS)
+    .optional()
+    .describe("2-10 items for CAROUSEL"),
+  shareReelToFeed: z.boolean().default(true),
+  imageFilePath: z.string().optional().describe("Local JPEG on this computer, uploaded when the post is published"),
+  videoFilePath: z.string().optional().describe("Local MP4/MOV on this computer, uploaded when the post is published"),
+  trial: z.boolean().optional().describe("REEL only: publish as a trial reel, shown to non-followers first"),
+  trialGraduation: z
+    .enum(["SS_PERFORMANCE", "MANUAL"])
+    .optional()
+    .describe("Trial reels: SS_PERFORMANCE shares to followers automatically if it performs well; MANUAL waits for you in the Instagram app"),
+});
+
+type PublishInput = z.infer<typeof publishInput>;
+
+const socialId = z.union([z.string(), z.number()]).transform(String);
+const graphEntry = z.looseObject({ id: socialId, username: z.string().optional(), updated_time: z.string().optional() });
+const graphMessage = z.looseObject({ message: z.string().optional() });
+const graphError = graphMessage.extend({ code: z.union([z.string(), z.number()]).optional() });
+const graphResponse = z.looseObject({
+  id: socialId.optional(),
+  user_id: socialId.optional(),
+  username: z.string().optional(),
+  account_type: z.string().optional(),
+  error: graphError.optional(),
+  data: z.array(graphEntry).optional(),
+  messages: z.looseObject({ data: z.array(graphEntry).optional() }).optional(),
+  message_id: socialId.optional(),
+  status_code: z.string().optional(),
+  status: z.string().optional(),
+  uri: z.string().optional(),
+  permalink: z.string().optional(),
+  timestamp: z.string().optional(),
+});
+const oauthExchange = z.object({
+  ok: z.boolean().optional(),
+  accessToken: z.string().optional(),
+  accounts: z.array(z.unknown()).optional(),
+  username: z.string().optional(),
+  userId: socialId.optional(),
+  permissions: z.array(z.unknown()).optional(),
+  expiresIn: z.union([z.string(), z.number()]).nullish(),
+  message: z.string().optional(),
+});
+const refreshToken = z.object({
+  access_token: z.string().optional(),
+  expires_in: z.union([z.string(), z.number()]).optional(),
+});
+const uploadReceipt = z.object({ success: z.boolean().optional(), debug_info: graphMessage.optional(), error: graphMessage.optional() });
+
+function requiredId(id: string | undefined, object: string): string {
+  if (!id) throw new Error(`Instagram did not return the ID for ${object}.`);
+  return id;
+}
+
+
 /**
  * The pasted credential is the token, optionally followed by Instagram account
  * ids ("EAA...|17841480241549850"). System-user tokens from Business Settings
@@ -48,7 +156,7 @@ const httpsUrl = z.string().url().refine((u) => u.startsWith("https://"), "Media
  * one per account, used only for DMs: Meta serves Instagram DMs to those tokens
  * (or to a linked Facebook Page), not to a system user.
  */
-function parseCredential(credentials: Record<string, any>): { token: string; accountIds: string[]; messagingTokens: string[] } {
+function parseCredential(credentials: Record<string, unknown>): { token: string; accountIds: string[]; messagingTokens: string[] } {
   const raw = String(credentials.apiKey || credentials.token || "").trim();
   const [pasted, ...rest] = raw.split(/[|\s,]+/).filter(Boolean);
   // "Connect Instagram" stores the accounts Meta shared next to the token; a pasted token carries them inline.
@@ -65,19 +173,19 @@ function parseCredential(credentials: Record<string, any>): { token: string; acc
   return { token: String(value), accountIds, messagingTokens };
 }
 
-function token(credentials: Record<string, any>): string {
+function token(credentials: Record<string, unknown>): string {
   return parseCredential(credentials).token;
 }
 
-function isUnifiedToken(credentials: Record<string, any>): boolean {
+function isUnifiedToken(credentials: Record<string, unknown>): boolean {
   return token(credentials).startsWith("EAA");
 }
 
 async function igRequest(
-  credentials: Record<string, any>,
+  credentials: Record<string, unknown>,
   path: string,
   options: { method?: "GET" | "POST" | "DELETE"; params?: Record<string, string | number | boolean | undefined>; body?: unknown } = {}
-): Promise<any> {
+): Promise<z.infer<typeof graphResponse>> {
   const url = new URL(`${isUnifiedToken(credentials) ? UNIFIED_GRAPH : GRAPH}/${path.replace(/^\//, "")}`);
   for (const [k, v] of Object.entries(options.params || {})) {
     if (v !== undefined) url.searchParams.set(k, String(v));
@@ -91,11 +199,12 @@ async function igRequest(
     body: options.body ? JSON.stringify(options.body) : undefined,
     timeoutMs: 30000,
   });
-  const data = (await res.json().catch(() => ({}))) as any;
+  const data = graphResponse.safeParse(await res.json().catch(() => null)).data;
   if (!res.ok || data?.error) {
     const message = data?.error?.message || `Instagram returned HTTP ${res.status}`;
     throw new ConnectorHttpError(res.status, data?.error?.code ? `INSTAGRAM_${data.error.code}` : "INSTAGRAM_ERROR", message);
   }
+  if (!data) throw new Error("Instagram returned an invalid response.");
   return data;
 }
 
@@ -108,7 +217,7 @@ interface IgAccount {
 
 const normaliseUsername = (value: string) => value.trim().replace(/^@/, "").toLowerCase();
 
-async function listAccounts(credentials: Record<string, any>): Promise<Array<{ id: string; username: string }>> {
+async function listAccounts(credentials: Record<string, unknown>): Promise<Array<{ id: string; username: string }>> {
   if (isUnifiedToken(credentials)) {
     const { accountIds } = parseCredential(credentials);
     if (accountIds.length > 0) {
@@ -117,17 +226,18 @@ async function listAccounts(credentials: Record<string, any>): Promise<Array<{ i
       for (const id of accountIds) {
         try {
           const account = await igRequest(credentials, id, { params: { fields: "id,username" } });
-          accounts.push({ id: String(account.id), username: String(account.username || account.id) });
-        } catch (err: any) {
+          const accountId = requiredId(account.id, "the connected account");
+          accounts.push({ id: accountId, username: account.username || accountId });
+        } catch (err) {
           // One account the token can no longer read (access removed in Business Settings) must not block the others.
-          failures.push(`${id}: ${err?.message || "could not be loaded"}`);
+          failures.push(`${id}: ${errorMessage(err, "could not be loaded")}`);
         }
       }
       if (accounts.length > 0) return accounts;
       throw new Error(`Instagram could not load the connected account(s). ${failures.join("; ")}`);
     }
     const res = await igRequest(credentials, "me/assigned_instagram_accounts", { params: { fields: "id,username" } });
-    return (res.data || []).map((a: any) => ({ id: String(a.id), username: String(a.username || a.id) }));
+    return (res.data || []).map((a) => ({ id: a.id, username: a.username || a.id }));
   }
   const me = await igRequest(credentials, "me", { params: { fields: "user_id,username" } });
   if (!me?.user_id) throw new Error("Instagram did not return the account id.");
@@ -135,7 +245,7 @@ async function listAccounts(credentials: Record<string, any>): Promise<Array<{ i
 }
 
 /** The Instagram account a call acts on; a unified token can cover several accounts. */
-async function resolveAccount(credentials: Record<string, any>, requested?: unknown): Promise<IgAccount> {
+async function resolveAccount(credentials: Record<string, unknown>, requested?: unknown): Promise<IgAccount> {
   const accounts = await listAccounts(credentials);
   if (accounts.length === 0) {
     throw new Error("No Instagram account is assigned to this token. Add the account in the Meta app and generate the token again.");
@@ -156,14 +266,15 @@ async function resolveAccount(credentials: Record<string, any>, requested?: unkn
 }
 
 /** The Instagram-login token (and its account) behind each DM token of a unified credential. */
-async function messagingAccounts(credentials: Record<string, any>): Promise<Array<{ token: string; id: string; username: string } | { token: string; error: string }>> {
+async function messagingAccounts(credentials: Record<string, unknown>): Promise<Array<{ token: string; id: string; username: string } | { token: string; error: string }>> {
   const result = [];
   for (const igToken of parseCredential(credentials).messagingTokens) {
     try {
       const me = await igRequest({ apiKey: igToken }, "me", { params: { fields: "user_id,username" } });
-      result.push({ token: igToken, id: String(me.user_id), username: String(me.username || me.user_id) });
-    } catch (err: any) {
-      result.push({ token: igToken, error: err?.message || "Instagram did not accept the token." });
+      const id = requiredId(me.user_id, "the messaging account");
+      result.push({ token: igToken, id, username: me.username || id });
+    } catch (err) {
+      result.push({ token: igToken, error: errorMessage(err, "Instagram did not accept the token.") });
     }
   }
   return result;
@@ -173,7 +284,7 @@ async function messagingAccounts(credentials: Record<string, any>): Promise<Arra
  * Credentials and account for DM tools. Instagram-login connections use their own
  * token; unified ones need the matching Instagram-login token for that account.
  */
-async function messagingCredentials(credentials: Record<string, any>, account: IgAccount): Promise<{ creds: Record<string, any>; account: IgAccount }> {
+async function messagingCredentials(credentials: Record<string, unknown>, account: IgAccount): Promise<{ creds: Record<string, unknown>; account: IgAccount }> {
   if (!isUnifiedToken(credentials)) return { creds: credentials, account };
   const tokens = await messagingAccounts(credentials);
   for (const t of tokens) {
@@ -190,7 +301,7 @@ async function messagingCredentials(credentials: Record<string, any>, account: I
   );
 }
 
-async function waitUntilReady(credentials: Record<string, any>, containerId: string): Promise<void> {
+async function waitUntilReady(credentials: Record<string, unknown>, containerId: string): Promise<void> {
   const deadline = Date.now() + VIDEO_POLL_LIMIT_MS;
   while (Date.now() < deadline) {
     const status = await igRequest(credentials, containerId, { params: { fields: "status_code,status" } });
@@ -245,13 +356,16 @@ export class InstagramConnector implements NexusConnector {
       timeoutMs: 20000,
       maxRetries: 0,
     });
-    const data = (await res.json().catch(() => ({}))) as any;
+    const data = oauthExchange.safeParse(await res.json().catch(() => null)).data;
     if (!res.ok || !data?.ok || typeof data.accessToken !== "string" || !data.accessToken) {
       throw new Error(data?.message || "Instagram sign-in could not be completed. Try Connect again.");
     }
-    const accounts: Array<{ id: string; username: string }> = Array.isArray(data.accounts)
-      ? data.accounts.map((a: any) => ({ id: String(a?.id || ""), username: String(a?.username || a?.id || "") })).filter((a: { id: string }) => /^\d{6,25}$/.test(a.id))
-      : [];
+    const accounts = (data.accounts ?? []).flatMap((entry) => {
+      const account = graphEntry.safeParse(entry).data;
+      return account && /^\d{6,25}$/.test(account.id)
+        ? [{ id: account.id, username: account.username || account.id }]
+        : [];
+    });
     const unified = String(data.accessToken).startsWith("EAA");
     const names = accounts.length > 0 ? accounts.map((a) => `@${a.username}`) : [`@${String(data.username || data.userId || "")}`];
     return {
@@ -264,7 +378,7 @@ export class InstagramConnector implements NexusConnector {
     };
   }
 
-  async testConnection(credentials: Record<string, any>): Promise<ConnectorConnectionTestResult> {
+  async testConnection(credentials: Record<string, unknown>): Promise<ConnectorConnectionTestResult> {
     const start = Date.now();
     try {
       if (isUnifiedToken(credentials)) {
@@ -299,12 +413,12 @@ export class InstagramConnector implements NexusConnector {
         latencyMs: Date.now() - start,
         message: `Connected to Instagram @${me.username}.`,
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
-        status: err?.status === 401 || err?.status === 400 ? "EXPIRED" : "ERROR",
+        status: errorNumber(err, "status") === 401 || errorNumber(err, "status") === 400 ? "EXPIRED" : "ERROR",
         latencyMs: Date.now() - start,
-        error: err.message,
+        error: errorMessage(err, ""),
       };
     }
   }
@@ -314,7 +428,7 @@ export class InstagramConnector implements NexusConnector {
    * 24 hours old. NEXUS refreshes about weekly; if Instagram declines because the
    * token is too new, the current token is kept while it still works.
    */
-  async refreshCredentials(credentials: Record<string, any>): Promise<OAuthTokenResult> {
+  async refreshCredentials(credentials: Record<string, unknown>): Promise<OAuthTokenResult> {
     if (isUnifiedToken(credentials)) {
       // System-user tokens from unified login do not expire; just confirm it still works.
       await listAccounts(credentials);
@@ -334,12 +448,12 @@ export class InstagramConnector implements NexusConnector {
     return this.refreshInstagramLoginToken(credentials);
   }
 
-  private async refreshInstagramLoginToken(credentials: Record<string, any>): Promise<OAuthTokenResult> {
+  private async refreshInstagramLoginToken(credentials: Record<string, unknown>): Promise<OAuthTokenResult> {
     try {
       const url = `${GRAPH}/refresh_access_token?grant_type=ig_refresh_token`;
       const res = await connectorFetch(url, { headers: { Authorization: `Bearer ${token(credentials)}` }, timeoutMs: 20000 });
-      const data = (await res.json().catch(() => ({}))) as any;
-      if (res.ok && data.access_token) {
+      const data = refreshToken.safeParse(await res.json().catch(() => null)).data;
+      if (res.ok && data?.access_token) {
         return { accessToken: data.access_token, expiresIn: Math.min(Number(data.expires_in) || REFRESH_EVERY_SECONDS, REFRESH_EVERY_SECONDS) };
       }
     } catch {
@@ -358,7 +472,7 @@ export class InstagramConnector implements NexusConnector {
         actionClass: "READ_EXTERNAL",
         riskLevel: "LOW",
         requiredScopes: ["instagram_business_basic"],
-        inputSchema: z.object({ account: accountField }),
+        inputSchema: profileInput,
       },
       {
         key: "instagram.list_posts",
@@ -367,7 +481,7 @@ export class InstagramConnector implements NexusConnector {
         actionClass: "READ_EXTERNAL",
         riskLevel: "LOW",
         requiredScopes: ["instagram_business_basic"],
-        inputSchema: z.object({ account: accountField, limit: z.number().int().min(1).max(25).default(10) }),
+        inputSchema: postsInput,
       },
       {
         key: "instagram.list_comments",
@@ -377,11 +491,7 @@ export class InstagramConnector implements NexusConnector {
         actionClass: "READ_EXTERNAL",
         riskLevel: "LOW",
         requiredScopes: ["instagram_business_manage_comments"],
-        inputSchema: z.object({
-          account: accountField,
-          postId: z.string().optional().describe("Instagram media id; omit for the latest posts"),
-          recentPosts: z.number().int().min(1).max(10).default(3),
-        }),
+        inputSchema: commentsInput,
       },
       {
         key: "instagram.reply_comment",
@@ -390,12 +500,7 @@ export class InstagramConnector implements NexusConnector {
         actionClass: "SEND_EXTERNAL",
         riskLevel: "HIGH",
         requiredScopes: ["instagram_business_manage_comments"],
-        inputSchema: z.object({
-          account: accountField,
-          commentId: z.string().describe("Comment id from instagram.list_comments"),
-          commentText: z.string().optional().describe("The comment being answered, shown to the user when approving"),
-          message: z.string().min(1).max(MAX_TEXT_LENGTH).describe("Reply text"),
-        }),
+        inputSchema: replyInput,
       },
       {
         key: "instagram.hide_comment",
@@ -404,12 +509,7 @@ export class InstagramConnector implements NexusConnector {
         actionClass: "WRITE_EXTERNAL",
         riskLevel: "HIGH",
         requiredScopes: ["instagram_business_manage_comments"],
-        inputSchema: z.object({
-          account: accountField,
-          commentId: z.string(),
-          commentText: z.string().optional().describe("The comment, shown to the user when approving"),
-          hide: z.boolean().default(true),
-        }),
+        inputSchema: hideInput,
       },
       {
         key: "instagram.list_conversations",
@@ -419,11 +519,7 @@ export class InstagramConnector implements NexusConnector {
         actionClass: "READ_EXTERNAL",
         riskLevel: "LOW",
         requiredScopes: ["instagram_business_manage_messages"],
-        inputSchema: z.object({
-          account: accountField,
-          conversations: z.number().int().min(1).max(10).default(5),
-          messagesPerConversation: z.number().int().min(1).max(10).default(3),
-        }),
+        inputSchema: conversationsInput,
       },
       {
         key: "instagram.send_message",
@@ -433,12 +529,7 @@ export class InstagramConnector implements NexusConnector {
         actionClass: "SEND_EXTERNAL",
         riskLevel: "HIGH",
         requiredScopes: ["instagram_business_manage_messages"],
-        inputSchema: z.object({
-          account: accountField,
-          recipientId: z.string().describe("The person's Instagram-scoped id (the 'from.id' of their message)"),
-          recipientUsername: z.string().optional().describe("Their username, shown to the user when approving"),
-          message: z.string().min(1).max(MAX_TEXT_LENGTH),
-        }),
+        inputSchema: messageInput,
       },
       {
         key: "instagram.upload_media",
@@ -448,10 +539,7 @@ export class InstagramConnector implements NexusConnector {
         actionClass: "WRITE_EXTERNAL",
         riskLevel: "MEDIUM",
         requiredScopes: [],
-        inputSchema: z.object({
-          account: accountField,
-          filePath: z.string().describe("Full path of the file on this computer, e.g. C:\Users\me\Pictures\launch.jpg"),
-        }),
+        inputSchema: uploadInput,
       },
       {
         key: "instagram.publish_post",
@@ -461,31 +549,12 @@ export class InstagramConnector implements NexusConnector {
         actionClass: "SEND_EXTERNAL",
         riskLevel: "HIGH",
         requiredScopes: ["instagram_business_content_publish"],
-        inputSchema: z.object({
-          account: accountField,
-          type: z.enum(["IMAGE", "CAROUSEL", "REEL", "STORY"]).describe("What to publish"),
-          caption: z.string().max(MAX_CAPTION_LENGTH).optional().describe("Caption with hashtags (not used for stories)"),
-          imageUrl: httpsUrl.optional().describe("Public JPEG link for IMAGE, or an image STORY"),
-          videoUrl: httpsUrl.optional().describe("Public MP4 link for REEL, or a video STORY"),
-          carouselItems: z
-            .array(z.object({ imageUrl: httpsUrl.optional(), videoUrl: httpsUrl.optional() }))
-            .max(MAX_CAROUSEL_ITEMS)
-            .optional()
-            .describe("2-10 items for CAROUSEL"),
-          shareReelToFeed: z.boolean().default(true),
-          imageFilePath: z.string().optional().describe("Local JPEG on this computer, uploaded when the post is published"),
-          videoFilePath: z.string().optional().describe("Local MP4/MOV on this computer, uploaded when the post is published"),
-          trial: z.boolean().optional().describe("REEL only: publish as a trial reel, shown to non-followers first"),
-          trialGraduation: z
-            .enum(["SS_PERFORMANCE", "MANUAL"])
-            .optional()
-            .describe("Trial reels: SS_PERFORMANCE shares to followers automatically if it performs well; MANUAL waits for you in the Instagram app"),
-        }),
+        inputSchema: publishInput,
       },
     ];
   }
 
-  async executeTool(toolKey: string, context: ConnectorExecutionContext, input: Record<string, any>): Promise<ConnectorToolResult> {
+  async executeTool(toolKey: string, context: ConnectorExecutionContext, input: Record<string, unknown>): Promise<ConnectorToolResult> {
     const credentials = context.credentials;
     try {
       // Brand rule (Owner, 1 Dec 2026): Shiok Gadgets SG videos post to TikTok only, never Instagram.
@@ -493,7 +562,7 @@ export class InstagramConnector implements NexusConnector {
       // upload_media is checked too: its public link would otherwise hide the file's Shiok path.
       if (toolKey === "instagram.publish_post" || toolKey === "instagram.upload_media") {
         const { channelBlockReason } = await import("../../../reels/brand-guard");
-        const blocked = await channelBlockReason("instagram", [
+        const checkedPaths = [
           input.filePath,
           input.videoFilePath,
           input.imageFilePath,
@@ -502,13 +571,15 @@ export class InstagramConnector implements NexusConnector {
           ...(Array.isArray(input.carouselItems)
             ? (input.carouselItems as Array<Record<string, string | undefined> | null>).flatMap((i) => [i?.imageUrl, i?.videoUrl, i?.imageFilePath, i?.videoFilePath])
             : []),
-        ]);
+        ].filter((value): value is string => typeof value === "string");
+        const blocked = await channelBlockReason("instagram", checkedPaths);
         if (blocked) {
           return { success: false, status: "FAILED", error: { code: "BRAND_NOT_ALLOWED", message: blocked }, fetchedAt: new Date().toISOString(), isLive: true };
         }
       }
       // Every tool except the local upload acts on one Instagram account.
-      const account = toolKey === "instagram.upload_media" ? null : await resolveAccount(credentials, input.account);
+      const accountInput = profileInput.parse(input);
+      const account = toolKey === "instagram.upload_media" ? null : await resolveAccount(credentials, accountInput.account);
       switch (toolKey) {
         case "instagram.get_profile": {
           const fields = isUnifiedToken(credentials)
@@ -519,19 +590,21 @@ export class InstagramConnector implements NexusConnector {
         }
 
         case "instagram.list_posts": {
+          const args = postsInput.parse(input);
           const media = await igRequest(credentials, `${account!.base}/media`, {
             params: {
               fields: "id,caption,media_type,media_product_type,permalink,timestamp,like_count,comments_count",
-              limit: input.limit || 10,
+              limit: args.limit || 10,
             },
           });
           return ok({ posts: media.data || [], isUntrustedExternalData: true });
         }
 
         case "instagram.list_comments": {
-          const postIds: string[] = input.postId
-            ? [String(input.postId)]
-            : ((await igRequest(credentials, `${account!.base}/media`, { params: { fields: "id", limit: input.recentPosts || 3 } })).data || []).map((m: any) => m.id);
+          const args = commentsInput.parse(input);
+          const postIds: string[] = args.postId
+            ? [String(args.postId)]
+            : ((await igRequest(credentials, `${account!.base}/media`, { params: { fields: "id", limit: args.recentPosts || 3 } })).data || []).map((m) => m.id);
           const posts = [];
           for (const postId of postIds) {
             const comments = await igRequest(credentials, `${postId}/comments`, {
@@ -543,24 +616,27 @@ export class InstagramConnector implements NexusConnector {
         }
 
         case "instagram.reply_comment": {
-          const reply = await igRequest(credentials, `${input.commentId}/replies`, { method: "POST", params: { message: input.message } });
-          return ok({ replyId: reply.id, commentId: input.commentId, status: "REPLIED" });
+          const args = replyInput.parse(input);
+          const reply = await igRequest(credentials, `${args.commentId}/replies`, { method: "POST", params: { message: args.message } });
+          return ok({ replyId: reply.id, commentId: args.commentId, status: "REPLIED" });
         }
 
         case "instagram.hide_comment": {
-          await igRequest(credentials, String(input.commentId), { method: "POST", params: { hide: input.hide !== false } });
-          return ok({ commentId: input.commentId, hidden: input.hide !== false });
+          const args = hideInput.parse(input);
+          await igRequest(credentials, String(args.commentId), { method: "POST", params: { hide: args.hide !== false } });
+          return ok({ commentId: args.commentId, hidden: args.hide !== false });
         }
 
         case "instagram.list_conversations": {
+          const args = conversationsInput.parse(input);
           const dm = await messagingCredentials(credentials, account!);
           const list = await igRequest(dm.creds, `${dm.account.base}/conversations`, {
-            params: { platform: "instagram", fields: "id,updated_time", limit: input.conversations || 5 },
+            params: { platform: "instagram", fields: "id,updated_time", limit: args.conversations || 5 },
           });
           const conversations = [];
           for (const convo of list.data || []) {
             const withMessages = await igRequest(dm.creds, convo.id, { params: { fields: "messages" } });
-            const ids = (withMessages.messages?.data || []).slice(0, input.messagesPerConversation || 3);
+            const ids = (withMessages.messages?.data || []).slice(0, args.messagesPerConversation || 3);
             const messages = [];
             for (const m of ids) {
               messages.push(await igRequest(dm.creds, m.id, { params: { fields: "id,created_time,from,to,message" } }));
@@ -571,16 +647,18 @@ export class InstagramConnector implements NexusConnector {
         }
 
         case "instagram.send_message": {
+          const args = messageInput.parse(input);
           const dm = await messagingCredentials(credentials, account!);
           const sent = await igRequest(dm.creds, `${dm.account.id}/messages`, {
             method: "POST",
-            body: { recipient: { id: input.recipientId }, message: { text: input.message } },
+            body: { recipient: { id: args.recipientId }, message: { text: args.message } },
           });
-          return ok({ messageId: sent.message_id, recipientId: input.recipientId, status: "SENT" });
+          return ok({ messageId: sent.message_id, recipientId: args.recipientId, status: "SENT" });
         }
 
         case "instagram.upload_media": {
-          const upload = await uploadLocalMedia(input.filePath);
+          const args = uploadInput.parse(input);
+          const upload = await uploadLocalMedia(args.filePath);
           return ok({
             ...upload,
             use: upload.contentType.startsWith("image/") ? "Pass publicUrl as imageUrl" : "Pass publicUrl as videoUrl",
@@ -588,16 +666,17 @@ export class InstagramConnector implements NexusConnector {
         }
 
         case "instagram.publish_post": {
+          const args = publishInput.parse(input);
           // Local files are uploaded only now, at publish time, so the approved input stays the exact file.
-          const media = { ...input };
+          const media = { ...args };
           // Unified-login tokens can send a reel straight to Meta (resumable upload): no public hosting, up to 300 MB.
-          if (input.type === "REEL" && input.videoFilePath && !input.videoUrl && isUnifiedToken(credentials)) {
-            return ok(await this.publishLocalReel(credentials, input, account!.id));
+          if (args.type === "REEL" && args.videoFilePath && !args.videoUrl && isUnifiedToken(credentials)) {
+            return ok(await this.publishLocalReel(credentials, { ...args, videoFilePath: args.videoFilePath }, account!.id));
           }
-          if (input.imageFilePath && !input.imageUrl) media.imageUrl = (await uploadLocalMedia(input.imageFilePath)).publicUrl;
-          if (input.videoFilePath && !input.videoUrl) media.videoUrl = (await uploadLocalMedia(input.videoFilePath)).publicUrl;
+          if (args.imageFilePath && !args.imageUrl) media.imageUrl = (await uploadLocalMedia(args.imageFilePath)).publicUrl;
+          if (args.videoFilePath && !args.videoUrl) media.videoUrl = (await uploadLocalMedia(args.videoFilePath)).publicUrl;
           const published = await this.publish(credentials, media, account!.id);
-          const mediaUrls = [media.imageUrl, media.videoUrl, ...(input.carouselItems || []).flatMap((i: any) => [i.imageUrl, i.videoUrl])];
+          const mediaUrls = [media.imageUrl, media.videoUrl, ...(args.carouselItems || []).flatMap((i) => [i.imageUrl, i.videoUrl])];
           await deleteTempUploads(mediaUrls);
           return ok(published);
         }
@@ -611,11 +690,11 @@ export class InstagramConnector implements NexusConnector {
             isLive: true,
           };
       }
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "FAILED",
-        error: { code: err.code || "INSTAGRAM_ERROR", message: err.message || "Instagram request failed.", retryAfterMs: err.retryAfterMs },
+        error: { code: errorString(err, "code") || "INSTAGRAM_ERROR", message: errorMessage(err, "Instagram request failed."), retryAfterMs: errorNumber(err, "retryAfterMs") },
         fetchedAt: new Date().toISOString(),
         isLive: true,
       };
@@ -623,7 +702,7 @@ export class InstagramConnector implements NexusConnector {
   }
 
   /** Reel from a local file via Meta's resumable upload (graph.facebook.com tokens only). */
-  private async publishLocalReel(credentials: Record<string, any>, input: Record<string, any>, userId: string) {
+  private async publishLocalReel(credentials: Record<string, unknown>, input: PublishInput & { videoFilePath: string }, userId: string) {
     const file = await inspectLocalMedia(input.videoFilePath, undefined, INSTAGRAM_REEL_MAX_BYTES);
     if (!file.contentType.startsWith("video/")) throw new Error("A reel needs an MP4 or MOV video.");
     const container = await igRequest(credentials, `${userId}/media`, {
@@ -645,19 +724,23 @@ export class InstagramConnector implements NexusConnector {
       maxRetries: 0,
       maxSizeBytes: 1024 * 1024,
     });
-    const uploaded = (await upload.json().catch(() => ({}))) as any;
+    const uploaded = uploadReceipt.safeParse(await upload.json().catch(() => null)).data;
     if (!upload.ok || uploaded?.success === false) {
       throw new Error(`Uploading the video to Instagram failed: ${uploaded?.debug_info?.message || uploaded?.error?.message || `HTTP ${upload.status}`}`);
     }
     await waitUntilReady(credentials, container.id);
     const published = await igRequest(credentials, `${userId}/media_publish`, { method: "POST", params: { creation_id: container.id } });
-    const post = await igRequest(credentials, published.id, { params: { fields: "id,permalink,timestamp,media_product_type" } }).catch(() => ({ id: published.id }));
-    return { status: "PUBLISHED", account: input.account || null, trial: Boolean(input.trial), mediaId: post.id, permalink: post.permalink || null, publishedAt: post.timestamp || null, type: "REEL" };
+    const post = published.id
+      ? await igRequest(credentials, published.id, { params: { fields: "id,permalink,timestamp,media_product_type" } }).catch(() => null)
+      : null;
+    return { status: "PUBLISHED", account: input.account || null, trial: Boolean(input.trial), mediaId: post?.id ?? published.id, permalink: post?.permalink || null, publishedAt: post?.timestamp || null, type: "REEL" };
   }
 
-  private async publish(credentials: Record<string, any>, input: Record<string, any>, userId: string) {
-    const create = (params: Record<string, string | boolean | undefined>) =>
-      igRequest(credentials, `${userId}/media`, { method: "POST", params });
+  private async publish(credentials: Record<string, unknown>, input: PublishInput, userId: string) {
+    const create = async (params: Record<string, string | boolean | undefined>) => {
+      const container = await igRequest(credentials, `${userId}/media`, { method: "POST", params });
+      return { id: requiredId(container.id, "the media container") };
+    };
     let containerId: string;
     let needsProcessing = false;
 
@@ -705,7 +788,9 @@ export class InstagramConnector implements NexusConnector {
 
     if (needsProcessing) await waitUntilReady(credentials, containerId);
     const published = await igRequest(credentials, `${userId}/media_publish`, { method: "POST", params: { creation_id: containerId } });
-    const post = await igRequest(credentials, published.id, { params: { fields: "id,permalink,timestamp,media_product_type" } }).catch(() => ({ id: published.id }));
-    return { status: "PUBLISHED", account: input.account || null, trial: Boolean(input.trial), mediaId: post.id, permalink: post.permalink || null, publishedAt: post.timestamp || null, type: input.type };
+    const post = published.id
+      ? await igRequest(credentials, published.id, { params: { fields: "id,permalink,timestamp,media_product_type" } }).catch(() => null)
+      : null;
+    return { status: "PUBLISHED", account: input.account || null, trial: Boolean(input.trial), mediaId: post?.id ?? published.id, permalink: post?.permalink || null, publishedAt: post?.timestamp || null, type: input.type };
   }
 }

@@ -10,6 +10,8 @@ export type ExecutionLabStatus =
   | "CLEANING_UP";
 
 export interface SandboxProcessState {
+  workspaceId: string;
+  runId: string;
   processId: string;
   command: string;
   status: "RUNNING" | "COMPLETED" | "SUCCEEDED" | "FAILED" | "TIMED_OUT" | "CANCELLED";

@@ -15,6 +15,7 @@ import {
   citymapperUrl,
   googleMapsDirectionsUrl,
 } from "../handoff/handoff-links";
+import { errorMessage } from "@/lib/error-message";
 
 const TFL_JOURNEY_URL = "https://api.tfl.gov.uk/Journey/JourneyResults";
 const PHOTON_URL = "https://photon.komoot.io/api/";
@@ -74,37 +75,54 @@ async function resolvePoint(text: string): Promise<ResolvedPoint> {
     const url = `${PHOTON_URL}?q=${encodeURIComponent(text)}&limit=1&lat=${LONDON.lat}&lon=${LONDON.lon}`;
     const res = await connectorFetch(url, { headers: { "User-Agent": USER_AGENT }, timeoutMs: 10000, maxRetries: 1 });
     if (res.ok) {
-      const feature = ((await res.json()) as any)?.features?.[0];
+      const data: { features?: { geometry?: { coordinates?: number[] }; properties?: { name?: string; city?: string } }[] } = await res.json();
+      const feature = data?.features?.[0];
       const [lon, lat] = feature?.geometry?.coordinates || [];
       const inGb =
         typeof lat === "number" && typeof lon === "number" &&
         lat >= GB_BOUNDS.minLat && lat <= GB_BOUNDS.maxLat && lon >= GB_BOUNDS.minLon && lon <= GB_BOUNDS.maxLon;
       if (inGb) {
         // OpenStreetMap names are user-edited: clean and cap them before they reach the agent.
-        const name = optionalText([feature.properties?.name, feature.properties?.city].filter(Boolean).join(", "));
+        const name = optionalText([feature?.properties?.name, feature?.properties?.city].filter(Boolean).join(", "));
         return { label: name ? name.slice(0, MAX_LABEL_LENGTH) : text, param: `${lat.toFixed(5)},${lon.toFixed(5)}` };
       }
     }
-  } catch (err: any) {
-    console.warn(`[NEXUS Transit] Place lookup failed for "${text}": ${err?.message || err}`);
+  } catch (err) {
+    console.warn(`[NEXUS Transit] Place lookup failed for "${text}": ${errorMessage(err, "") || err}`);
   }
   // Fall back to TfL's own matching.
   return { label: text, param: text };
 }
 
-function bestOption(disambiguation: any): string | undefined {
-  const options: any[] = disambiguation?.disambiguationOptions || [];
+interface JourneyDisambiguation {
+  matchStatus?: string;
+  disambiguationOptions?: { matchQuality?: number; parameterValue?: string }[];
+}
+interface JourneyResult {
+  startDateTime?: string;
+  arrivalDateTime?: string;
+  duration?: number;
+  fare?: { totalCost?: number };
+  legs?: { mode?: { name?: string }; instruction?: { summary?: string }; duration?: number; departureTime?: string }[];
+}
+interface JourneyResponse {
+  journeys?: JourneyResult[];
+  fromLocationDisambiguation?: JourneyDisambiguation;
+  toLocationDisambiguation?: JourneyDisambiguation;
+}
+function bestOption(disambiguation: JourneyDisambiguation): string | undefined {
+  const options = disambiguation?.disambiguationOptions || [];
   const best = [...options].sort((a, b) => (b.matchQuality || 0) - (a.matchQuality || 0))[0];
   return best?.parameterValue;
 }
 
-function summariseJourneys(data: any) {
-  return (data?.journeys || []).slice(0, MAX_JOURNEYS).map((j: any) => ({
+function summariseJourneys(data: JourneyResponse | null) {
+  return (data?.journeys || []).slice(0, MAX_JOURNEYS).map((j) => ({
     departs: j.startDateTime,
     arrives: j.arrivalDateTime,
     durationMinutes: j.duration,
     fareGBP: typeof j.fare?.totalCost === "number" ? j.fare.totalCost / 100 : null,
-    legs: (j.legs || []).map((leg: any) => ({
+    legs: (j.legs || []).map((leg) => ({
       mode: leg.mode?.name,
       summary: leg.instruction?.summary,
       durationMinutes: leg.duration,
@@ -119,7 +137,7 @@ async function fetchTflJourneys(from: ResolvedPoint, to: ResolvedPoint, datePara
   for (let attempt = 0; attempt < 2; attempt++) {
     const url = `${TFL_JOURNEY_URL}/${encodeURIComponent(fromParam)}/to/${encodeURIComponent(toParam)}?nationalSearch=true${dateParams}`;
     const res = await connectorFetch(url, { timeoutMs: 25000 });
-    const body = (await res.json().catch(() => null)) as any;
+    const body = (await res.json().catch(() => null)) as JourneyResponse | null;
     if (res.status === 300 && attempt === 0) {
       if (body?.fromLocationDisambiguation?.matchStatus === "list") fromParam = bestOption(body.fromLocationDisambiguation) || fromParam;
       if (body?.toLocationDisambiguation?.matchStatus === "list") toParam = bestOption(body.toLocationDisambiguation) || toParam;
@@ -152,8 +170,8 @@ export class TransitConnector implements NexusConnector {
       return res.ok
         ? { success: true, status: "CONNECTED", accountIdentifier: "Transport for London (open data)", latencyMs: Date.now() - start, message: "Live London journey planner reachable." }
         : { success: false, status: "ERROR", latencyMs: Date.now() - start, error: `Transport for London returned HTTP ${res.status}` };
-    } catch (err: any) {
-      return { success: false, status: "ERROR", latencyMs: Date.now() - start, error: err.message };
+    } catch (err) {
+      return { success: false, status: "ERROR", latencyMs: Date.now() - start, error: errorMessage(err, "") };
     }
   }
 
@@ -181,7 +199,7 @@ export class TransitConnector implements NexusConnector {
   async executeTool(
     toolKey: string,
     _context: ConnectorExecutionContext,
-    input: Record<string, any>
+    input: Record<string, unknown>
   ): Promise<ConnectorToolResult> {
     const fetchedAt = new Date().toISOString();
     if (toolKey !== "transit.directions") {
@@ -196,16 +214,16 @@ export class TransitConnector implements NexusConnector {
 
     let from: string, to: string, dateParams: string;
     const city = optionalText(input?.city);
-    const mode: TravelMode = ["transit", "driving", "walking"].includes(input?.mode) ? input.mode : "transit";
+    const mode: TravelMode = input?.mode === "driving" || input?.mode === "walking" ? input.mode : "transit";
     try {
       from = cleanText(input?.from, "from");
       to = cleanText(input?.to, "to");
       dateParams = tflDateParams(optionalText(input?.departAt));
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "FAILED",
-        error: { code: "INVALID_INPUT", message: err.message, recoverable: true },
+        error: { code: "INVALID_INPUT", message: errorMessage(err, ""), recoverable: true },
         fetchedAt,
         isLive: false,
       };
@@ -230,8 +248,8 @@ export class TransitConnector implements NexusConnector {
         liveRoutes = { source: "Transport for London journey planner", from: fromPoint.label, to: toPoint.label, journeys };
         liveRoutesNote =
           "Live journeys from Transport for London. Fares are adult pay-as-you-go in GBP; fareGBP null means TfL does not price that route (e.g. Heathrow Express or some National Rail), so say the fare is shown by the operator. Times can change.";
-      } catch (err: any) {
-        liveRoutesNote = `${err?.message || "Transport for London did not answer"}. Use the Google Maps or Citymapper link instead.`;
+      } catch (err) {
+        liveRoutesNote = `${errorMessage(err, "Transport for London did not answer")}. Use the Google Maps or Citymapper link instead.`;
       }
     }
 

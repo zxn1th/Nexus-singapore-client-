@@ -1,5 +1,8 @@
 "use client";
 
+import { startPageRequest } from "@/components/nexus/start-page-request";
+
+import { errorMessage } from "@/lib/error-message";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, MessageSquareText, Square, Trash2, Upload } from "lucide-react";
 import { NexusButton, useNexusToast } from "@/components/nexus/ui";
@@ -96,24 +99,25 @@ export default function ChatSummaryCard({ workspaceId }: { workspaceId: string }
   const fileRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(
-    async (w?: string) => {
+    async (w?: string, signal?: AbortSignal) => {
       try {
-        const data = await api<{ settings: ChatReaderSettingsView; view: WeeklyView | null }>(`${base}${w ? `?week=${encodeURIComponent(w)}` : ""}`);
+        const data = await api<{ settings: ChatReaderSettingsView; view: WeeklyView | null }>(`${base}${w ? `?week=${encodeURIComponent(w)}` : ""}`, { signal });
+        if (signal?.aborted) return;
         setSettings(data.settings);
         setView(data.view);
         setRetention(String(data.settings.retentionDays));
         if (data.view) setWeek(data.view.weekStart);
         const active = data.view?.imports.find((i) => i.status === "PROCESSING");
         if (active) setRunning(active);
-      } catch (err: any) {
-        addToast({ type: "error", title: "Weekly chat summary", description: err.message });
+      } catch (err) {
+        if (!signal?.aborted) addToast({ type: "error", title: "Weekly chat summary", description: errorMessage(err) });
       }
     },
     [base, addToast]
   );
 
   useEffect(() => {
-    void load();
+    return startPageRequest(signal => void load(undefined, signal));
   }, [load]);
 
   // While a file is being read, check its progress every two seconds.
@@ -140,8 +144,8 @@ export default function ChatSummaryCard({ workspaceId }: { workspaceId: string }
       await fn();
       if (done) addToast({ type: "success", title: done });
       return true;
-    } catch (err: any) {
-      addToast({ type: "error", title: "Not done", description: err.message });
+    } catch (err) {
+      addToast({ type: "error", title: "Not done", description: errorMessage(err) });
       return false;
     } finally {
       setBusy(false);
@@ -248,7 +252,7 @@ export default function ChatSummaryCard({ workspaceId }: { workspaceId: string }
 
       {!preview && !progress && (
         <div style={{ display: "grid", gap: "8px", marginBottom: "14px" }}>
-          <p style={hint}>Week = Monday to Sunday, Singapore time. In WhatsApp, open the group, Export chat, choose "Include media", and save the file. Then choose it here, one group at a time.</p>
+          <p style={hint}>Week = Monday to Sunday, Singapore time. In WhatsApp, open the group, Export chat, choose &quot;Include media&quot;, and save the file. Then choose it here, one group at a time.</p>
           <input ref={fileRef} type="file" accept=".zip,.txt" aria-label="WhatsApp export file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} style={{ fontSize: "13px", color: "#e2e8f0" }} />
           <label style={small} htmlFor="chat-group">Which group is this file from?</label>
           <input id="chat-group" style={input} list="chat-groups" maxLength={80} value={group} placeholder="Group name as it shows in WhatsApp" onChange={(e) => { setGroup(e.target.value); setConfirmGroup(false); }} />

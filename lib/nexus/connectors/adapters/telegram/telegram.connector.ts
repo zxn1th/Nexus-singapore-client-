@@ -7,6 +7,26 @@ import {
   ConnectorConnectionTestResult,
 } from "../../core/types";
 import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { errorMessage } from "@/lib/error-message";
+import { errorNumber, errorString } from "@/lib/error-details";
+
+type TelegramResponse<T> = { ok: true; result: T } | { ok: false; description?: string };
+
+interface TelegramBot {
+  id: number;
+  username: string;
+  first_name: string;
+}
+
+interface TelegramUpdate {
+  update_id: number;
+  message?: {
+    chat?: { id: number; title?: string; username?: string };
+    from?: { first_name?: string };
+    text?: string;
+    date?: number;
+  };
+}
 
 export class TelegramConnector implements NexusConnector {
   readonly key = "telegram";
@@ -22,14 +42,14 @@ export class TelegramConnector implements NexusConnector {
 
   private static BASE_URL = "https://api.telegram.org";
 
-  private getBotToken(credentials: Record<string, any>): string {
+  private getBotToken(credentials: Record<string, unknown>): string {
     const token = credentials.apiKey || credentials.token || credentials.botToken;
-    if (!token) throw new Error("Telegram bot token (e.g. 123456:ABC-DEF...) is required.");
+    if (typeof token !== "string" || !token) throw new Error("Telegram bot token (e.g. 123456:ABC-DEF...) is required.");
     return token;
   }
 
   async testConnection(
-    credentials: Record<string, any>
+    credentials: Record<string, unknown>
   ): Promise<ConnectorConnectionTestResult> {
     const startTime = Date.now();
     try {
@@ -45,7 +65,7 @@ export class TelegramConnector implements NexusConnector {
         };
       }
 
-      const data = (await res.json()) as any;
+      const data = (await res.json()) as TelegramResponse<TelegramBot>;
       if (!data.ok) {
         return {
           success: false,
@@ -63,12 +83,12 @@ export class TelegramConnector implements NexusConnector {
         latencyMs: Date.now() - startTime,
         message: `Verified Telegram Bot @${bot.username} (ID: ${bot.id}).`,
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "ERROR",
         latencyMs: Date.now() - startTime,
-        error: err.message,
+        error: errorMessage(err, ""),
       };
     }
   }
@@ -125,7 +145,7 @@ export class TelegramConnector implements NexusConnector {
   async executeTool(
     toolKey: string,
     context: ConnectorExecutionContext,
-    input: Record<string, any>
+    input: Record<string, unknown>
   ): Promise<ConnectorToolResult> {
     try {
       const token = this.getBotToken(context.credentials);
@@ -136,7 +156,8 @@ export class TelegramConnector implements NexusConnector {
           const res = await connectorFetch(`${urlBase}/getMe`);
           if (!res.ok) throw new ConnectorHttpError(res.status, "GET_ME_FAILED", "Failed to get bot info.");
 
-          const data = (await res.json()) as any;
+          const data = (await res.json()) as TelegramResponse<TelegramBot>;
+          if (!data.ok) throw new Error(data.description || "Telegram did not return bot information.");
           return {
             success: true,
             status: "SUCCESS",
@@ -147,12 +168,13 @@ export class TelegramConnector implements NexusConnector {
         }
 
         case "telegram.get_updates": {
-          const limit = Math.min(input.limit || 10, 50);
+          const limit = Math.min(Number(input.limit) || 10, 50);
           const res = await connectorFetch(`${urlBase}/getUpdates?limit=${limit}`);
           if (!res.ok) throw new ConnectorHttpError(res.status, "UPDATES_FAILED", "Failed to get updates.");
 
-          const data = (await res.json()) as any;
-          const messages = (data.result || []).map((u: any) => ({
+          const data = (await res.json()) as TelegramResponse<TelegramUpdate[]>;
+          if (!data.ok) throw new Error(data.description || "Telegram did not return updates.");
+          const messages = (data.result || []).map((u) => ({
             updateId: u.update_id,
             chatId: u.message?.chat?.id,
             chatTitle: u.message?.chat?.title || u.message?.chat?.username,
@@ -202,7 +224,8 @@ export class TelegramConnector implements NexusConnector {
 
           if (!res.ok) throw new ConnectorHttpError(res.status, "SEND_FAILED", "Failed to send message.");
 
-          const data = (await res.json()) as any;
+          const data = (await res.json()) as TelegramResponse<{ message_id: number }>;
+          if (!data.ok) throw new Error(data.description || "Telegram did not confirm delivery.");
           return {
             success: true,
             status: "SUCCESS",
@@ -221,7 +244,8 @@ export class TelegramConnector implements NexusConnector {
 
           if (!res.ok) throw new ConnectorHttpError(res.status, "GET_CHAT_FAILED", "Failed to get chat info.");
 
-          const data = (await res.json()) as any;
+          const data = (await res.json()) as TelegramResponse<Record<string, unknown>>;
+          if (!data.ok) throw new Error(data.description || "Telegram did not return chat information.");
           return {
             success: true,
             status: "SUCCESS",
@@ -240,14 +264,14 @@ export class TelegramConnector implements NexusConnector {
             isLive: true,
           };
       }
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "FAILED",
         error: {
-          code: err.code || "CONNECTOR_ERROR",
-          message: err.message || "Telegram error.",
-          retryAfterMs: err.retryAfterMs,
+          code: errorString(err, "code") || "CONNECTOR_ERROR",
+          message: errorMessage(err, "Telegram error."),
+          retryAfterMs: errorNumber(err, "retryAfterMs"),
         },
         fetchedAt: new Date().toISOString(),
         isLive: true,

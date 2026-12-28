@@ -28,8 +28,8 @@ function sourceModule(file) {
   }
 
   if (cache.has(absolute)) return cache.get(absolute).exports;
-  const module = { exports: {} };
-  cache.set(absolute, module);
+  const loadedModule = { exports: {} };
+  cache.set(absolute, loadedModule);
 
   const raw = readFileSync(absolute, "utf8");
   const compiled = ts.transpileModule(raw, {
@@ -58,8 +58,8 @@ function sourceModule(file) {
     { filename: absolute }
   );
 
-  execute(scopedRequire, module, module.exports, path.dirname(absolute), absolute);
-  return module.exports;
+  execute(scopedRequire, loadedModule, loadedModule.exports, path.dirname(absolute), absolute);
+  return loadedModule.exports;
 }
 
 process.env.AI_PROVIDER = "deterministic";

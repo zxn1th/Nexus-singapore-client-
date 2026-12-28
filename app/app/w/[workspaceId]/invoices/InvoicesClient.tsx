@@ -1,5 +1,8 @@
 "use client";
 
+import { startPageRequest } from "@/components/nexus/start-page-request";
+
+import { errorMessage } from "@/lib/error-message";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { AlertCircle, Download, FileText, Plus, QrCode, Receipt, Sparkles, Trash2 } from "lucide-react";
@@ -199,21 +202,22 @@ export default function InvoicesClient({ workspace }: { workspace: WorkspaceView
   const [adding, setAdding] = useState(false);
   const [filter, setFilter] = useState<"UNPAID" | "ALL">("UNPAID");
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     try {
-      const data = await api<{ settings: Settings | null; invoices: Invoice[] }>(base);
+      const data = await api<{ settings: Settings | null; invoices: Invoice[] }>(base, { signal });
+      if (signal?.aborted) return;
       setSettings(data.settings);
       setInvoices(data.invoices);
       setLoadError(null);
-    } catch (err: any) {
-      setLoadError(err.message);
+    } catch (err) {
+      if (!signal?.aborted) setLoadError(errorMessage(err));
     } finally {
-      setLoaded(true);
+      if (!signal?.aborted) setLoaded(true);
     }
   }, [base]);
 
   useEffect(() => {
-    void load();
+    return startPageRequest(signal => void load(signal));
   }, [load]);
 
   const run = async (work: () => Promise<unknown>, done: string) => {
@@ -223,8 +227,8 @@ export default function InvoicesClient({ workspace }: { workspace: WorkspaceView
       await load();
       addToast({ type: "success", title: done });
       return true;
-    } catch (err: any) {
-      addToast({ type: "error", title: "Not saved", description: err.message });
+    } catch (err) {
+      addToast({ type: "error", title: "Not saved", description: errorMessage(err) });
       return false;
     } finally {
       setBusy(false);
@@ -234,8 +238,8 @@ export default function InvoicesClient({ workspace }: { workspace: WorkspaceView
   const get = async (url: string) => {
     try {
       await download(url);
-    } catch (err: any) {
-      addToast({ type: "error", title: "Not downloaded", description: err.message });
+    } catch (err) {
+      addToast({ type: "error", title: "Not downloaded", description: errorMessage(err) });
     }
   };
 
@@ -246,8 +250,8 @@ export default function InvoicesClient({ workspace }: { workspace: WorkspaceView
 
   return (
     <div className="workspace-subpage-layout">
-      <WorkspaceSubpageHeader workspace={workspace} activeTab="connections" />
-      <main className="subpage-content" style={{ padding: "28px 36px", maxWidth: "1000px", margin: "0 auto" }}>
+      <WorkspaceSubpageHeader workspace={workspace} activeTab="invoices" />
+      <main className="subpage-content" style={{ maxWidth: "1000px" }}>
         <h1 style={{ fontSize: "24px", fontWeight: 600, color: "#f8fafc", margin: "0 0 6px", display: "flex", alignItems: "center", gap: "10px" }}>
           <Receipt size={22} color="#a78bfa" /> Invoices with PayNow QR
         </h1>
@@ -276,7 +280,7 @@ export default function InvoicesClient({ workspace }: { workspace: WorkspaceView
 
         {settings && !editingSettings && (
           <>
-            <div style={{ display: "grid", gap: "18px", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", marginBottom: "18px" }}>
+            <div style={{ display: "grid", gap: "18px", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", marginBottom: "18px" }}>
               <section style={card} aria-label="Still owed">
                 <div style={{ fontSize: "12px", color: "#94a3b8" }}>Still owed to you</div>
                 <div style={{ fontSize: "26px", color: "#f8fafc", fontWeight: 600, margin: "4px 0" }}>{money(Math.round(owed * 100) / 100)}</div>

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, Pause, Pencil, X } from "lucide-react";
 import { useNexus } from "@/lib/nexus/store";
 import { money } from "@/lib/nexus/format";
-import { Control, IconControl, useFocusLayer } from "./Primitives";
+import { IconControl, useFocusLayer } from "./Primitives";
 import { NexusInput, NexusButton } from "./ui";
 
 export default function SpatialApproval(){

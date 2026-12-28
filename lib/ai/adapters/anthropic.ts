@@ -9,6 +9,14 @@ import type {
   NexusToolCall,
 } from "../types";
 import { validateAndNormalizeBaseUrl } from "../security";
+import { errorMessage } from "@/lib/error-message";
+import { errorString } from "@/lib/error-details";
+
+type AnthropicBlock =
+  | { type: "text"; text: string }
+  | { type: "tool_result"; tool_use_id: string; content: string }
+  | { type: "tool_use"; id: string; name: string; input: NexusToolCall["arguments"] }
+  | { type: "image"; source: { type: "base64"; media_type: string; data: string } };
 
 export class AnthropicAdapter implements UniversalLLMAdapter {
   type = "ANTHROPIC" as const;
@@ -95,15 +103,15 @@ export class AnthropicAdapter implements UniversalLLMAdapter {
         message: "Anthropic API connection verified successfully.",
         toolCallingVerified: true,
       };
-    } catch (err: any) {
+    } catch (err) {
       const latencyMs = Date.now() - start;
-      const isAbort = err.name === "AbortError";
+      const isAbort = errorString(err, "name") === "AbortError";
       return {
         success: false,
         latencyMs,
         status: isAbort ? "UNREACHABLE" : "ERROR",
         model: config.defaultModel || "claude-opus-5-5",
-        error: isAbort ? "Connection timed out reaching Anthropic." : err.message || "Failed to reach Anthropic.",
+        error: isAbort ? "Connection timed out reaching Anthropic." : errorMessage(err, "Failed to reach Anthropic."),
       };
     } finally {
       clearTimeout(timer);
@@ -149,7 +157,7 @@ export class AnthropicAdapter implements UniversalLLMAdapter {
 
     // Extract system messages to top-level system parameter
     let systemPrompt: string | undefined;
-    const anthropicMessages: Array<{ role: "user" | "assistant"; content: any }> = [];
+    const anthropicMessages: Array<{ role: "user" | "assistant"; content: string | AnthropicBlock[] }> = [];
 
     for (const msg of messages) {
       if (msg.role === "system") {
@@ -173,7 +181,7 @@ export class AnthropicAdapter implements UniversalLLMAdapter {
       }
 
       if (msg.role === "assistant" && msg.toolCalls && msg.toolCalls.length > 0) {
-        const blocks: any[] = [];
+        const blocks: AnthropicBlock[] = [];
         if (msg.content) {
           blocks.push({ type: "text", text: msg.content });
         }
@@ -196,7 +204,7 @@ export class AnthropicAdapter implements UniversalLLMAdapter {
         anthropicMessages.push({
           role: "user",
           content: [
-            ...msg.images.map((img) => ({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.data } })),
+            ...msg.images.map((img): AnthropicBlock => ({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.data } })),
             { type: "text", text: msg.content },
           ],
         });
@@ -240,7 +248,7 @@ export class AnthropicAdapter implements UniversalLLMAdapter {
           ...(config.customHeaders || {}),
         },
         body: JSON.stringify(payload),
-        signal: controller.signal,
+        signal: options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal,
       });
 
       if (!response.ok) {

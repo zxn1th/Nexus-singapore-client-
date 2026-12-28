@@ -10,7 +10,7 @@ export async function GET() {
     await apiUserWithSubscription();
 
     // Ensure database definitions are seeded
-    await connectorRegistry.seedDefinitions();
+    await connectorRegistry.ensureDefinitions();
 
     const definitions = await prisma.connectorDefinition.findMany({
       orderBy: [{ status: "asc" }, { name: "asc" }],

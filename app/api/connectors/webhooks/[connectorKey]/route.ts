@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { connectorRegistry } from "@/lib/nexus/connectors/registry";
+import { errorMessage } from "@/lib/error-message";
 
 export const runtime = "nodejs";
 
@@ -17,7 +18,7 @@ export async function POST(
 
   try {
     const rawBody = await request.text();
-    let payload: any = {};
+    let payload: unknown;
     try {
       payload = JSON.parse(rawBody);
     } catch {
@@ -27,19 +28,18 @@ export async function POST(
     // Extract headers for signature verification
     const githubDelivery = request.headers.get("x-github-delivery");
     const githubEvent = request.headers.get("x-github-event");
-    const slackEventId = payload?.event_id;
-
-    const externalEventId =
-      githubDelivery ||
-      slackEventId ||
-      payload?.id ||
-      `evt_${Date.now()}_${Math.random().toString(36).substring(7)}`;
-
-    const eventType =
-      githubEvent ||
-      payload?.type ||
-      payload?.event?.type ||
-      "generic.notification";
+    const fields = typeof payload === "object" && payload !== null
+      ? payload as Record<string, unknown>
+      : {};
+    const eventFields = typeof fields.event === "object" && fields.event !== null
+      ? fields.event as Record<string, unknown>
+      : {};
+    const externalEventId = [githubDelivery, fields.event_id, fields.id]
+      .find((value): value is string => typeof value === "string" && value.length > 0)
+      ?? `evt_${Date.now()}_${Math.random().toString(36).substring(7)}`;
+    const eventType = [githubEvent, fields.type, eventFields.type]
+      .find((value): value is string => typeof value === "string" && value.length > 0)
+      ?? "generic.notification";
 
     // Deduplication check
     const existing = await prisma.connectorEvent.findFirst({
@@ -63,18 +63,18 @@ export async function POST(
         payloadNormalized: JSON.stringify({
           eventType,
           source: connectorKey,
-          summary: typeof payload === "object" ? Object.keys(payload) : "text",
+          summary: typeof payload === "object" && payload !== null ? Object.keys(fields) : "text",
         }),
       },
     });
 
     // Slack URL verification challenge support
-    if (payload.type === "url_verification" && payload.challenge) {
-      return NextResponse.json({ challenge: payload.challenge });
+    if (fields.type === "url_verification" && typeof fields.challenge === "string" && fields.challenge) {
+      return NextResponse.json({ challenge: fields.challenge });
     }
 
     return NextResponse.json({ success: true, eventId: event.id, status: "PROCESSED" }, { status: 200 });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Webhook processing error" }, { status: 500 });
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err, "Webhook processing error") }, { status: 500 });
   }
 }

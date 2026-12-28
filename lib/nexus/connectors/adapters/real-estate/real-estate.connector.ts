@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { errorMessage } from "@/lib/error-message";
 import { NexusConnector, ConnectorToolDefinition, ConnectorExecutionContext, ConnectorToolResult, ConnectorConnectionTestResult, LOCAL_APPROVAL_CONNECTION } from "../../core/types";
 import { prisma } from "../../../../prisma";
 import { bookVisit, draftNextMessage } from "../../../real-estate/chat";
@@ -20,6 +21,19 @@ const NOTE = "Drafts and records only. NEXUS does not send messages or contact b
 const leadRef = z.string().min(1).max(120).describe("The lead's id, or the buyer's name");
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe("Date as YYYY-MM-DD (Singapore)");
 const time = z.string().regex(/^\d{2}:\d{2}$/).describe("Time as HH:MM, 24-hour, Singapore time");
+
+const leadListInput = z.object({
+  band: z.enum(["HOT", "WARM", "COLD"]).optional(),
+  search: z.string().max(80).optional(),
+  limit: z.number().int().min(1).max(50).optional(),
+});
+const visitToolInput = z.object({
+  lead: leadRef,
+  property: z.string().min(1).max(200).describe("The property to visit, in the user's words"),
+  day,
+  time,
+  agentName: z.string().min(1).max(80).describe("Who takes the visit: a workspace member or an agent named in Settings"),
+});
 
 function brief(l: LeadView) {
   return {
@@ -84,7 +98,7 @@ export class RealEstateConnector implements NexusConnector {
         key: "realestate.leads",
         name: "List Leads",
         description: "List leads with score, band, status and what the buyer has answered. Filter by band or by words in the name or area.",
-        inputSchema: z.object({ band: z.enum(["HOT", "WARM", "COLD"]).optional(), search: z.string().max(80).optional(), limit: z.number().int().min(1).max(50).optional() }),
+        inputSchema: leadListInput,
       },
       { ...base, key: "realestate.lead", name: "Open a Lead", description: "One lead in full: answers, score breakdown, the agent's own listings that fit, recent chat, visits and follow-ups.", inputSchema: z.object({ lead: leadRef }) },
       { ...base, key: "realestate.listings", name: "My Listings", description: "The agent's own listings with the prices the agent typed. The only prices that may ever be quoted.", inputSchema: z.object({}) },
@@ -114,13 +128,13 @@ export class RealEstateConnector implements NexusConnector {
         key: "realestate.book_visit",
         name: "Ask to Book a Site Visit",
         description: "Ask to book a site visit for a HOT or WARM lead. It is saved only after the owner or an admin presses Approve in NEXUS. Kept in NEXUS only; nothing is added to any calendar. Only use a date, time, property and agent the user gave.",
-        inputSchema: z.object({ lead: leadRef, property: z.string().min(1).max(200).describe("The property to visit, in the user's words"), day, time, agentName: z.string().min(1).max(80).describe("Who takes the visit: a workspace member or an agent named in Settings") }),
+        inputSchema: visitToolInput,
       },
     ];
   }
 
   /** Runs an action the owner or an admin approved (queued by realestate.add_lead or realestate.book_visit). */
-  async executeApproved(toolKey: string, context: ConnectorExecutionContext, input: Record<string, any>): Promise<ConnectorToolResult> {
+  async executeApproved(toolKey: string, context: ConnectorExecutionContext, input: Record<string, unknown>): Promise<ConnectorToolResult> {
     const fetchedAt = new Date().toISOString();
     const where = `Open Real Estate Automator in NEXUS (/app/w/${context.workspaceId}/real-estate).`;
     const fail = (message: string): ConnectorToolResult => ({ success: false, status: "FAILED", error: { code: "REAL_ESTATE_SAVE_FAILED", message, recoverable: true }, fetchedAt, isLive: false });
@@ -138,20 +152,22 @@ export class RealEstateConnector implements NexusConnector {
         return { success: true, status: "SUCCESS", data: { id: res.visit.id, message: `Visit booked for ${sgWhen(new Date(res.visit.startsAt))}. Its messages are waiting for approval. Nothing was added to any calendar. ${where}` }, fetchedAt, isLive: true };
       }
       return fail(`${toolKey} cannot be approved here.`);
-    } catch (err: any) {
-      return fail(err?.name === "ZodError" ? err.errors?.[0]?.message || "Check the details and try again." : err?.message || "That could not be saved.");
+    } catch (err) {
+      return fail(err instanceof z.ZodError ? err.issues[0]?.message || "Check the details and try again." : errorMessage(err, "That could not be saved."));
     }
   }
 
-  async executeTool(toolKey: string, context: ConnectorExecutionContext, input: Record<string, any>): Promise<ConnectorToolResult> {
+  async executeTool(toolKey: string, context: ConnectorExecutionContext, input: Record<string, unknown>): Promise<ConnectorToolResult> {
     const fetchedAt = new Date().toISOString();
     const ws = context.workspaceId;
     const user = context.userId;
     const ok = (data: Record<string, unknown>): ConnectorToolResult => ({ success: true, status: "SUCCESS", data: { ...data, note: NOTE }, fetchedAt, isLive: true });
     const fail = (code: string, message: string): ConnectorToolResult => ({ success: false, status: "FAILED", error: { code, message, recoverable: true }, fetchedAt, isLive: false });
-    const one = async (ref: string): Promise<LeadView | ConnectorToolResult> => {
+    const one = async (value: unknown): Promise<LeadView | ConnectorToolResult> => {
+      const ref = leadRef.parse(value).trim();
+      if (!ref) return fail("INVALID_INPUT", "Enter a lead ID or a name.");
       const leads = await listLeads(user, ws);
-      const text = String(ref || "").trim().toLowerCase();
+      const text = ref.toLowerCase();
       const found = leads.filter((l) => l.id === ref || l.name.toLowerCase() === text);
       const loose = found.length ? found : leads.filter((l) => l.name.toLowerCase().includes(text));
       if (loose.length === 0) return fail("NOT_FOUND", `NEXUS found no lead matching "${ref}".`);
@@ -181,9 +197,10 @@ export class RealEstateConnector implements NexusConnector {
           });
         }
         case "realestate.leads": {
-          const search = String(input.search || "").trim().toLowerCase();
-          const leads = (await listLeads(user, ws)).filter((l) => (!input.band || l.band === input.band) && (!search || `${l.name} ${l.location || ""}`.toLowerCase().includes(search)));
-          return ok({ total: leads.length, leads: leads.slice(0, input.limit || 20).map(brief) });
+          const { band, search: query, limit = 20 } = leadListInput.parse(input);
+          const search = query?.trim().toLowerCase();
+          const leads = (await listLeads(user, ws)).filter((l) => (!band || l.band === band) && (!search || `${l.name} ${l.location || ""}`.toLowerCase().includes(search)));
+          return ok({ total: leads.length, leads: leads.slice(0, limit).map(brief) });
         }
         case "realestate.lead": {
           const lead = await one(input.lead);
@@ -217,23 +234,24 @@ export class RealEstateConnector implements NexusConnector {
           return ok({ approvalId: action.id, status: "Waiting for approval", message: "NOT added yet. The owner or an admin must press Approve in NEXUS (the Approve card in this chat, or the Approvals page). Tell the user this." });
         }
         case "realestate.book_visit": {
-          const lead = await one(input.lead);
+          const booking = visitToolInput.parse(input);
+          const lead = await one(booking.lead);
           if (isFail(lead)) return lead;
           if (lead.band !== "HOT" && lead.band !== "WARM") return fail("NOT_READY", `Visits are for HOT and WARM leads. ${lead.name} is ${lead.band || "not scored yet"}.`);
           const agents = await listAgents(ws);
-          const agent = agents.find((a) => a.name.toLowerCase() === String(input.agentName || "").trim().toLowerCase());
-          if (!agent) return fail("UNKNOWN_AGENT", `"${input.agentName}" is not on the agent list. The agents are: ${agents.map((a) => a.name).join(", ") || "none yet"}.`);
-          const startsAt = sgInstant(input.day, input.time);
+          const agent = agents.find((a) => a.name.toLowerCase() === booking.agentName.trim().toLowerCase());
+          if (!agent) return fail("UNKNOWN_AGENT", `"${booking.agentName}" is not on the agent list. The agents are: ${agents.map((a) => a.name).join(", ") || "none yet"}.`);
+          const startsAt = sgInstant(booking.day, booking.time);
           if (sgDay(startsAt) < sgDay(new Date())) return fail("PAST", "That date has passed. Ask the user for a new date.");
-          const data = VisitInput.parse({ leadId: lead.id, propertyText: input.property, day: input.day, time: input.time, agentUserId: agent.userId, agentName: agent.name });
-          const action = await queueApproval(context, "realestate.book_visit_save", "Book a site visit", `Book a site visit: ${lead.name}, ${input.property}, ${sgWhen(startsAt)}, with ${agent.name}. Kept in NEXUS only.`, data);
+          const data = VisitInput.parse({ leadId: lead.id, propertyText: booking.property, day: booking.day, time: booking.time, agentUserId: agent.userId, agentName: agent.name });
+          const action = await queueApproval(context, "realestate.book_visit_save", "Book a site visit", `Book a site visit: ${lead.name}, ${booking.property}, ${sgWhen(startsAt)}, with ${agent.name}. Kept in NEXUS only.`, data);
           return ok({ approvalId: action.id, status: "Waiting for approval", message: "NOT booked yet. The owner or an admin must press Approve in NEXUS (the Approve card in this chat, or the Approvals page). Tell the user this." });
         }
         default:
           return fail("UNKNOWN_TOOL", `${toolKey} is not a Real Estate Automator tool.`);
       }
-    } catch (err: any) {
-      return fail("REAL_ESTATE_FAILED", err?.name === "ZodError" ? err.errors?.[0]?.message || "Check the details and try again." : err?.message || "Real Estate Automator could not do that.");
+    } catch (err) {
+      return fail("REAL_ESTATE_FAILED", err instanceof z.ZodError ? err.issues[0]?.message || "Check the details and try again." : errorMessage(err, "Real Estate Automator could not do that."));
     }
   }
 }

@@ -1,5 +1,5 @@
 "use client";
-import { forwardRef } from "react";
+import { forwardRef, useId } from "react";
 import type { InputHTMLAttributes, ReactNode } from "react";
 
 /* ----------------------------------------------------
@@ -13,7 +13,8 @@ export interface NexusCheckboxProps extends Omit<InputHTMLAttributes<HTMLInputEl
 
 export const NexusCheckbox = forwardRef<HTMLInputElement, NexusCheckboxProps>(
   ({ label, checked = false, indeterminate = false, error = false, disabled = false, className = "", onChange, id, ...props }, ref) => {
-    const inputId = id || (typeof label === "string" ? `nexus-chk-${label.toLowerCase().replace(/\s+/g, "-")}` : undefined);
+    const uniqueId = useId();
+    const inputId = id ?? uniqueId;
 
     return (
       <label
@@ -67,7 +68,8 @@ export interface NexusRadioProps extends Omit<InputHTMLAttributes<HTMLInputEleme
 
 export const NexusRadio = forwardRef<HTMLInputElement, NexusRadioProps>(
   ({ label, checked = false, disabled = false, className = "", id, ...props }, ref) => {
-    const inputId = id || (typeof label === "string" ? `nexus-radio-${label.toLowerCase().replace(/\s+/g, "-")}` : undefined);
+    const uniqueId = useId();
+    const inputId = id ?? uniqueId;
 
     return (
       <label
@@ -118,7 +120,8 @@ export function NexusRadioGroup({
   disabled = false,
   className = "",
 }: NexusRadioGroupProps) {
-  const groupName = name || `nexus-rg-${Math.random().toString(36).substring(2, 7)}`;
+  const generatedName = useId();
+  const groupName = name || generatedName;
 
   return (
     <div role="radiogroup" className={`nexus-radio-group ${className}`} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>

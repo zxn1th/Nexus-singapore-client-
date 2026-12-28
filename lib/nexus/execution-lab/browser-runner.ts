@@ -262,7 +262,7 @@ export class ExecutionLabBrowserRunner {
     const fileName = `screenshot_${Date.now()}.png`;
     const targetFile = path.resolve(artifactsDir, fileName);
 
-    const timeoutMs = options.timeoutMs || 20000;
+    const timeoutMs = options.timeoutMs || 45000;
     const tempProfileDir = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-browser-"));
 
     try {
@@ -277,6 +277,9 @@ export class ExecutionLabBrowserRunner {
             "--no-default-browser-check",
             "--disable-background-networking",
             "--disable-sync",
+            "--disable-dev-shm-usage",
+            "--password-store=basic",
+            "--use-mock-keychain",
             "--disable-extensions",
             `--user-data-dir=${tempProfileDir}`,
             "--window-size=1280,800",
@@ -290,10 +293,10 @@ export class ExecutionLabBrowserRunner {
           },
           (error, _stdout, stderr) => {
             if (error) {
-              if ((error as any).code === "ETIMEDOUT") {
+              if (error.killed || error.code === "ETIMEDOUT") {
                 return reject(new Error(`Screenshot capture timed out after ${timeoutMs}ms.`));
               }
-              return reject(new Error(`Screenshot capture execution failed: ${error.message}`));
+              return reject(new Error(`Screenshot capture failed (${error.signal || error.code || "browser error"}).`));
             }
             if (!fs.existsSync(targetFile)) {
               const errDetail = stderr?.toString().trim() || "";

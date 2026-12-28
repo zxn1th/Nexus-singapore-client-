@@ -5,9 +5,29 @@ import {
   ConnectorExecutionContext,
   ConnectorToolResult,
   ConnectorConnectionTestResult,
-  OAuthTokenResult,
 } from "../../core/types";
 import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { errorMessage } from "@/lib/error-message";
+import { errorNumber, errorString } from "@/lib/error-details";
+
+type SlackResponse<T> = T & { ok: boolean; error?: string };
+
+interface SlackChannel {
+  id: string;
+  name: string;
+  is_private?: boolean;
+  num_members?: number;
+  topic?: { value: string };
+  purpose?: { value: string };
+}
+
+interface SlackMessage {
+  ts: string;
+  user?: string;
+  text?: string;
+  thread_ts?: string;
+  reply_count?: number;
+}
 
 export class SlackConnector implements NexusConnector {
   readonly key = "slack";
@@ -23,14 +43,14 @@ export class SlackConnector implements NexusConnector {
 
   private static BASE_URL = "https://slack.com/api";
 
-  private getAuthHeader(credentials: Record<string, any>): string {
+  private getAuthHeader(credentials: Record<string, unknown>): string {
     const token = credentials.botToken || credentials.apiKey || credentials.accessToken || credentials.token;
-    if (!token) throw new Error("No Slack bot token (xoxb-...) or API token provided.");
+    if (typeof token !== "string" || !token) throw new Error("No Slack bot token (xoxb-...) or API token provided.");
     return `Bearer ${token}`;
   }
 
   async testConnection(
-    credentials: Record<string, any>
+    credentials: Record<string, unknown>
   ): Promise<ConnectorConnectionTestResult> {
     const startTime = Date.now();
     try {
@@ -52,7 +72,7 @@ export class SlackConnector implements NexusConnector {
         };
       }
 
-      const data = (await res.json()) as any;
+      const data = (await res.json()) as SlackResponse<{ team: string; user: string }>;
       if (!data.ok) {
         return {
           success: false,
@@ -69,12 +89,12 @@ export class SlackConnector implements NexusConnector {
         latencyMs: Date.now() - startTime,
         message: `Connected to Slack team '${data.team}' as user/bot '${data.user}'.`,
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "ERROR",
         latencyMs: Date.now() - startTime,
-        error: err.message,
+        error: errorMessage(err, ""),
       };
     }
   }
@@ -137,7 +157,7 @@ export class SlackConnector implements NexusConnector {
   async executeTool(
     toolKey: string,
     context: ConnectorExecutionContext,
-    input: Record<string, any>
+    input: Record<string, unknown>
   ): Promise<ConnectorToolResult> {
     try {
       const authHeader = this.getAuthHeader(context.credentials);
@@ -148,18 +168,18 @@ export class SlackConnector implements NexusConnector {
 
       switch (toolKey) {
         case "slack.list_channels": {
-          const limit = Math.min(input.limit || 25, 50);
+          const limit = Math.min(Number(input.limit) || 25, 50);
           const url = `${SlackConnector.BASE_URL}/conversations.list?types=${encodeURIComponent(
-            input.types || "public_channel"
+            typeof input.types === "string" && input.types ? input.types : "public_channel"
           )}&limit=${limit}`;
 
           const res = await connectorFetch(url, { headers });
           if (!res.ok) throw new ConnectorHttpError(res.status, "SLACK_API_FAILED", "Failed to list channels.");
 
-          const data = (await res.json()) as any;
+          const data = (await res.json()) as SlackResponse<{ channels?: SlackChannel[] }>;
           if (!data.ok) throw new Error(data.error || "Slack conversations.list failed.");
 
-          const channels = (data.channels || []).map((c: any) => ({
+          const channels = (data.channels || []).map((c) => ({
             id: c.id,
             name: c.name,
             isPrivate: c.is_private,
@@ -179,18 +199,16 @@ export class SlackConnector implements NexusConnector {
         }
 
         case "slack.search_messages": {
-          const limit = Math.min(input.limit || 15, 30);
-          const url = `${SlackConnector.BASE_URL}/conversations.history?channel=${encodeURIComponent(
-            input.channelId
-          )}&limit=${limit}`;
+          const limit = Math.min(Number(input.limit) || 15, 30);
+          const url = `${SlackConnector.BASE_URL}/conversations.history?channel=${encodeURIComponent(String(input.channelId ?? ""))}&limit=${limit}`;
 
           const res = await connectorFetch(url, { headers });
           if (!res.ok) throw new ConnectorHttpError(res.status, "SLACK_API_FAILED", "Failed to get channel history.");
 
-          const data = (await res.json()) as any;
+          const data = (await res.json()) as SlackResponse<{ messages?: SlackMessage[] }>;
           if (!data.ok) throw new Error(data.error || "Slack conversations.history failed.");
 
-          const messages = (data.messages || []).map((m: any) => ({
+          const messages = (data.messages || []).map((m) => ({
             ts: m.ts,
             user: m.user,
             text: (m.text || "").slice(0, 5000),
@@ -209,18 +227,16 @@ export class SlackConnector implements NexusConnector {
         }
 
         case "slack.get_thread": {
-          const limit = Math.min(input.limit || 20, 30);
-          const url = `${SlackConnector.BASE_URL}/conversations.replies?channel=${encodeURIComponent(
-            input.channelId
-          )}&ts=${encodeURIComponent(input.threadTs)}&limit=${limit}`;
+          const limit = Math.min(Number(input.limit) || 20, 30);
+          const url = `${SlackConnector.BASE_URL}/conversations.replies?channel=${encodeURIComponent(String(input.channelId ?? ""))}&ts=${encodeURIComponent(String(input.threadTs ?? ""))}&limit=${limit}`;
 
           const res = await connectorFetch(url, { headers });
           if (!res.ok) throw new ConnectorHttpError(res.status, "SLACK_API_FAILED", "Failed to get replies.");
 
-          const data = (await res.json()) as any;
+          const data = (await res.json()) as SlackResponse<{ messages?: SlackMessage[] }>;
           if (!data.ok) throw new Error(data.error || "Slack conversations.replies failed.");
 
-          const replies = (data.messages || []).map((m: any) => ({
+          const replies = (data.messages || []).map((m) => ({
             ts: m.ts,
             user: m.user,
             text: (m.text || "").slice(0, 5000),
@@ -256,11 +272,11 @@ export class SlackConnector implements NexusConnector {
             };
           }
 
-          const body: any = {
+          const body = {
             channel: input.channelId,
             text: input.text,
+            thread_ts: input.threadTs || undefined,
           };
-          if (input.threadTs) body.thread_ts = input.threadTs;
 
           const res = await connectorFetch(`${SlackConnector.BASE_URL}/chat.postMessage`, {
             method: "POST",
@@ -270,7 +286,7 @@ export class SlackConnector implements NexusConnector {
 
           if (!res.ok) throw new ConnectorHttpError(res.status, "POST_FAILED", "Failed to post Slack message.");
 
-          const data = (await res.json()) as any;
+          const data = (await res.json()) as SlackResponse<{ channel: string; ts: string }>;
           if (!data.ok) throw new Error(data.error || "Slack chat.postMessage failed.");
 
           return {
@@ -295,14 +311,14 @@ export class SlackConnector implements NexusConnector {
             isLive: true,
           };
       }
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "FAILED",
         error: {
-          code: err.code || "CONNECTOR_ERROR",
-          message: err.message || "Slack error.",
-          retryAfterMs: err.retryAfterMs,
+          code: errorString(err, "code") || "CONNECTOR_ERROR",
+          message: errorMessage(err, "Slack error."),
+          retryAfterMs: errorNumber(err, "retryAfterMs"),
         },
         fetchedAt: new Date().toISOString(),
         isLive: true,

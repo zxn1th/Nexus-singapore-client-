@@ -37,6 +37,7 @@ import {
   type SafetyKind,
   type SafetyRecordView,
 } from "../../../safety/types";
+import { errorMessage } from "@/lib/error-message";
 
 /**
  * Site Safety pack: risk assessments, toolbox talks, permits to work, incident drafts, and
@@ -158,7 +159,7 @@ export class SiteSafetyConnector implements NexusConnector {
   }
 
   /** Runs an incident action the user approved (queued by safety.incident_draft or safety.update). */
-  async executeApproved(toolKey: string, context: ConnectorExecutionContext, input: Record<string, any>): Promise<ConnectorToolResult> {
+  async executeApproved(toolKey: string, context: ConnectorExecutionContext, input: Record<string, unknown>): Promise<ConnectorToolResult> {
     const fetchedAt = new Date().toISOString();
     const where = `Open Site Safety in NEXUS (/app/w/${context.workspaceId}/safety) to edit it or download it as Word.`;
     try {
@@ -171,12 +172,12 @@ export class SiteSafetyConnector implements NexusConnector {
         return { success: true, status: "SUCCESS", data: { id: record.id, title: record.title, message: `Incident report updated. ${where}` }, fetchedAt, isLive: true };
       }
       return { success: false, status: "FAILED", error: { code: "UNKNOWN_TOOL", message: `${toolKey} cannot be approved here.`, recoverable: false }, fetchedAt, isLive: false };
-    } catch (err: any) {
-      return { success: false, status: "FAILED", error: { code: "SAFETY_SAVE_FAILED", message: err?.message || "The incident report could not be saved.", recoverable: true }, fetchedAt, isLive: false };
+    } catch (err) {
+      return { success: false, status: "FAILED", error: { code: "SAFETY_SAVE_FAILED", message: errorMessage(err, "The incident report could not be saved."), recoverable: true }, fetchedAt, isLive: false };
     }
   }
 
-  async executeTool(toolKey: string, context: ConnectorExecutionContext, input: Record<string, any>): Promise<ConnectorToolResult> {
+  async executeTool(toolKey: string, context: ConnectorExecutionContext, input: Record<string, unknown>): Promise<ConnectorToolResult> {
     const fetchedAt = new Date().toISOString();
     const now = new Date();
     const ws = context.workspaceId;
@@ -272,9 +273,9 @@ export class SiteSafetyConnector implements NexusConnector {
         default:
           return fail("UNKNOWN_TOOL", `Tool ${toolKey} is not supported by ${this.name}.`);
       }
-    } catch (err: any) {
-      if (err instanceof SafetyInputError) return fail("INVALID_INPUT", err.message);
-      return fail("SAFETY_TOOL_FAILED", err?.message || "The safety record could not be saved.");
+    } catch (err) {
+      if (err instanceof SafetyInputError) return fail("INVALID_INPUT", errorMessage(err, ""));
+      return fail("SAFETY_TOOL_FAILED", errorMessage(err, "The safety record could not be saved."));
     }
   }
 }

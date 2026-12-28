@@ -154,7 +154,7 @@ export async function dashboard(
 }
 export async function command(a: Actor, input: unknown): Promise<ActionResult> {
   const { workspaceId, userId } = a;
-  const data = z.record(z.unknown()).parse(input);
+  const data = z.record(z.string(), z.unknown()).parse(input);
   const action = z.string().parse(data.action);
   // Check original availability outside SQLite. A fresh revision and role check follows inside the transaction.
   if (action === "verify" || action === "export") {

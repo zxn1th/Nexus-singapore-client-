@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { X } from "lucide-react";
 
@@ -14,7 +14,7 @@ export function IconControl({ children, label, ...props }: ButtonHTMLAttributes<
 }
 export function useFocusLayer(open: boolean, onClose: () => void) {
   const ref = useRef<HTMLDivElement>(null);
-  const closeRef = useRef(onClose); closeRef.current = onClose;
+  const close = useEffectEvent(onClose);
   useEffect(() => {
     if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
@@ -22,7 +22,7 @@ export function useFocusLayer(open: boolean, onClose: () => void) {
     const focusables = () => Array.from(el?.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),textarea:not([disabled]),[tabindex="0"],a[href]') ?? []).filter(item => item.offsetParent !== null);
     const timer = setTimeout(() => focusables()[0]?.focus(), 50);
     const key = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeRef.current(); }
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
       if (event.key === "Tab") {
         const items = focusables(); if (!items.length) return;
         const first = items[0], last = items[items.length - 1];

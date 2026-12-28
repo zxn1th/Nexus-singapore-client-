@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { NexusTool, NexusToolContext } from "../types";
+import type { SupportedFileFormat } from "@/lib/nexus/second-brain/types";
 import { secondBrainStore } from "@/lib/nexus/second-brain/store";
 import { secondBrainRetrieval, formatCitation } from "@/lib/nexus/second-brain/retrieval";
 import { brainFolderDocumentIds } from "@/lib/nexus/brain-folder/sync";
@@ -18,7 +19,7 @@ export const secondBrainSearchTool: NexusTool = {
     limit: z.number().optional().default(5).describe("Maximum number of excerpts to return"),
     fileFormat: z.enum(["pdf", "docx", "xlsx", "csv", "pptx", "txt", "md", "html"]).optional().describe("Filter by specific document format"),
   }),
-  execute: async (context: NexusToolContext, input: { query: string; limit?: number; fileFormat?: any }) => {
+  execute: async (context: NexusToolContext, input: { query: string; limit?: number; fileFormat?: SupportedFileFormat }) => {
     const results = await secondBrainRetrieval.search({
       workspaceId: context.workspaceId,
       userId: context.userId,
@@ -96,7 +97,7 @@ export const secondBrainOpenDocumentTool: NexusTool = {
   name: "Open Second Brain Document",
   description: "Inspect detailed structure, metadata, slide/page count, sheet names, and initial summary of an indexed document.",
   riskLevel: "LOW",
-  requiredPermissions: ["READ_LOCAL"],
+  requiredPermissions: ["READ_LOCAL", "READ_MEMORY"],
   inputSchema: z.object({
     documentId: z.string().describe("ID of the document to inspect"),
   }),
@@ -131,7 +132,7 @@ export const secondBrainRetrieveChunksTool: NexusTool = {
   name: "Retrieve Second Brain Document Chunks",
   description: "Retrieve raw extracted chunks from a specific document with full provenance (page, sheet, slide, heading references).",
   riskLevel: "LOW",
-  requiredPermissions: ["READ_LOCAL"],
+  requiredPermissions: ["READ_LOCAL", "READ_MEMORY"],
   inputSchema: z.object({
     documentId: z.string().describe("ID of the document"),
     chunkIndices: z.array(z.number()).optional().describe("Specific chunk indices to retrieve"),
@@ -171,7 +172,7 @@ export const secondBrainListSourcesTool: NexusTool = {
   name: "List Second Brain Knowledge Sources",
   description: "List all indexed documents, spreadsheets, presentations, and files in the workspace.",
   riskLevel: "LOW",
-  requiredPermissions: ["READ_LOCAL"],
+  requiredPermissions: ["READ_LOCAL", "READ_MEMORY"],
   inputSchema: z.object({
     collection: z.string().optional().describe("Filter by collection name"),
   }),
@@ -207,7 +208,7 @@ export const secondBrainSummarizeDocumentTool: NexusTool = {
   name: "Summarize Second Brain Document",
   description: "Generate a cited summary and key claims from an indexed workspace document.",
   riskLevel: "LOW",
-  requiredPermissions: ["READ_LOCAL"],
+  requiredPermissions: ["READ_LOCAL", "READ_MEMORY"],
   inputSchema: z.object({
     documentId: z.string().describe("ID of the document to summarize"),
   }),

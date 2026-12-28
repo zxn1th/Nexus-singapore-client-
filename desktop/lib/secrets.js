@@ -58,20 +58,27 @@ async function decrypt(buffer) {
   return { text: safeStorage.decryptString(buffer), shouldReEncrypt: false };
 }
 
-async function writeSecrets(secretsPath, secrets) {
+async function writeSecrets(secretsPath, secrets, { requireEncryption = false } = {}) {
   const json = JSON.stringify({ createdAt: new Date().toISOString(), ...secrets });
   let record;
   if (await encryptionAvailable()) {
     record = { version: 1, mode: "safeStorage", payload: (await encrypt(json)).toString("base64") };
   } else {
+    if (requireEncryption) {
+      throw new Error("The OS keychain is unavailable. Unlock it and retry. The existing secret store is unchanged.");
+    }
     // No OS keychain available (typical for headless Linux). The file is still only readable by
     // the current user; this is reported in the log and the build report.
     record = { version: 1, mode: "plain", payload: Buffer.from(json, "utf8").toString("base64") };
   }
   // Write to a sibling temp file and rename so a crash mid-write cannot destroy the existing store.
-  const tmpPath = `${secretsPath}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(record), { mode: 0o600 });
-  fs.renameSync(tmpPath, secretsPath);
+  const tmpPath = `${secretsPath}.${crypto.randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(record), { mode: 0o600, flag: "wx" });
+    fs.renameSync(tmpPath, secretsPath);
+  } finally {
+    fs.rmSync(tmpPath, { force: true });
+  }
   return record.mode;
 }
 
@@ -104,7 +111,11 @@ async function readSecrets(secretsPath) {
   for (const key of CONNECTOR_KEYS) {
     if (typeof parsed[key] === "string" && parsed[key].length > 0) secrets[key] = parsed[key];
   }
-  if (reEncrypt) await writeSecrets(secretsPath, secrets); // OS key rotated: store under the new key
+  // Upgrade a fallback store once the keychain returns. Never downgrade a
+  // protected store during key rotation or after a transient keychain error.
+  if (reEncrypt || (record.mode === "plain" && await encryptionAvailable())) {
+    return { secrets, mode: await writeSecrets(secretsPath, secrets, { requireEncryption: true }) };
+  }
   return { secrets, mode: record.mode };
 }
 
@@ -132,7 +143,7 @@ async function mergeConnectorSecrets(secretsPath, currentSecrets, extra) {
     if (typeof extra[key] === "string" && extra[key].length > 0) accepted[key] = extra[key];
   }
   const merged = { ...currentSecrets, ...accepted };
-  const mode = await writeSecrets(secretsPath, merged);
+  const mode = await writeSecrets(secretsPath, merged, { requireEncryption: true });
   return { secrets: merged, mode, importedKeys: Object.keys(accepted) };
 }
 

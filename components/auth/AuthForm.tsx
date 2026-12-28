@@ -32,6 +32,8 @@ export default function AuthForm({
   demo = false,
   expired = false,
   verified = false,
+  resetComplete = false,
+  requireVerifiedEmail = false,
   resetCode,
 }: {
   mode: Mode;
@@ -39,12 +41,15 @@ export default function AuthForm({
   demo?: boolean;
   expired?: boolean;
   verified?: boolean;
+  resetComplete?: boolean;
+  requireVerifiedEmail?: boolean;
   resetCode?: string;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState(false);
   const [verificationPending, setVerificationPending] = useState(false);
+  const [verificationSent, setVerificationSent] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
   const pendingUserRef = useRef<User | null>(null);
   const [rules, setRules] = useState(
@@ -95,7 +100,7 @@ export default function AuthForm({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ idToken }),
     });
-    const result = (await response.json()) as {
+    const result = (await response.json().catch(() => ({}))) as {
       error?: string;
       user?: { isAdmin?: boolean };
     };
@@ -117,7 +122,27 @@ export default function AuthForm({
       url: absoluteUrl("/login?verified=1"),
       handleCodeInApp: false,
     });
+    setVerificationSent(true);
     setResendCooldown(60);
+  }
+
+  async function finishVerification() {
+    const user = pendingUserRef.current;
+    if (busy || !user) return;
+    setBusy(true);
+    setError("");
+    try {
+      await reload(user);
+      if (!user.emailVerified) {
+        setError("Your email is still unverified. Open the verification link and try again.");
+        return;
+      }
+      await establishSession(user);
+    } catch (error) {
+      setError(authMessage(error));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function resendVerification() {
@@ -172,8 +197,10 @@ export default function AuthForm({
       if (choosingPassword) {
         if (password !== values.get("confirm"))
           throw new Error("Your passwords do not match.");
-        const policy = await validatePassword(clientAuth(), password);
-        if (!policy.isValid) throw new Error("Check your password. " + rules);
+        if (password.length < 6) throw new Error("Check your password. " + rules);
+        // Firebase enforces the password policy even when this lookup is unavailable.
+        const policy = await validatePassword(clientAuth(), password).catch(() => null);
+        if (policy && !policy.isValid) throw new Error("Check your password. " + rules);
       }
       if (mode === "forgot-password" && resetCode) {
         await confirmPasswordReset(clientAuth(), resetCode, password);
@@ -234,26 +261,19 @@ export default function AuthForm({
           ? await createUserWithEmailAndPassword(auth, email, password)
           : await signInWithEmailAndPassword(auth, email, password);
       if (mode === "signup") {
+        pendingUserRef.current = credential.user;
+        setVerificationPending(true);
         await updateProfile(credential.user, {
           displayName: String(values.get("name") || "").trim(),
         });
-        pendingUserRef.current = credential.user;
-        setVerificationPending(true);
         await sendVerification(credential.user);
+        if (requireVerifiedEmail) return;
       }
-      // Check email verification policy for email/password users
-      if (
-        (process.env.NODE_ENV === "production" ||
-          process.env.NEXT_PUBLIC_AUTH_REQUIRE_VERIFIED_EMAIL === "true") &&
-        credential.user.providerData[0]?.providerId === "password"
-      ) {
-        await reload(credential.user);
-        if (!credential.user.emailVerified) {
-          pendingUserRef.current = credential.user;
-          setVerificationPending(true);
-
-          return;
-        }
+      if (requireVerifiedEmail && !credential.user.emailVerified) {
+        pendingUserRef.current = credential.user;
+        setVerificationSent(false);
+        setVerificationPending(true);
+        return;
       }
       await establishSession(credential.user);
     } catch (e) {
@@ -333,12 +353,23 @@ export default function AuthForm({
           Email verified. Sign in to continue.
         </p>
       )}
+      {resetComplete && login && (
+        <p className={s.notice} role="status">
+          Password changed. Sign in with your new password.
+        </p>
+      )}
       {verificationPending && !success && (
         <div className={s.stack}>
           <p className={s.notice} role="status">
             <MailCheck size={17} />
-            Check your inbox and verify your email before signing in.
+            {verificationSent
+              ? "Verification email sent. Open the link in your inbox."
+              : "Verify your email before signing in. Send yourself a new link if you need one."}
           </p>
+          {error && <p className={s.error} role="alert">{error}</p>}
+          <button type="button" className={s.primary} disabled={busy} onClick={finishVerification}>
+            I’ve verified my email <ArrowRight size={17} />
+          </button>
           <button
             type="button"
             className={s.secondary}
@@ -347,13 +378,16 @@ export default function AuthForm({
           >
             {resendCooldown > 0
               ? "Resend email in " + resendCooldown + "s"
-              : "Resend verification email"}
+              : "Send verification email"}
           </button>
-          {signup && (
-            <Link href="/login" className={s.link}>
-              Continue to sign in
-            </Link>
-          )}
+          <button type="button" className={s.link} disabled={busy} onClick={() => {
+            pendingUserRef.current = null;
+            setVerificationPending(false);
+            setResendCooldown(0);
+            setError("");
+          }}>
+            Use a different account
+          </button>
         </div>
       )}
 
@@ -365,7 +399,7 @@ export default function AuthForm({
               ? "If there’s an account for this address, check your inbox for reset instructions."
               : "Signed in. Opening your workspace…"}
         </p>
-      ) : (
+      ) : !verificationPending && (
         <>
           {!forgot && !localOnly && (
             <>
@@ -458,7 +492,7 @@ export default function AuthForm({
         </>
       )}
 
-      {!localOnly && (
+      {!localOnly && !verificationPending && (
         <nav aria-label="Account access" className={s.prompt}>
           {login ? (
             <>
@@ -528,7 +562,8 @@ function PasswordField({
           className={s.toggle}
           onClick={() => setVisible(!visible)}
           aria-controls={id}
-          aria-label={(visible ? "Hide " : "Show ") + label.toLowerCase()}
+          aria-label={`Show ${label.toLowerCase()}`}
+          aria-pressed={visible}
         >
           {visible ? <EyeOff size={18} /> : <Eye size={18} />}
         </button>

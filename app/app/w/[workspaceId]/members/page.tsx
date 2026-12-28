@@ -42,9 +42,5 @@ export default async function WorkspaceMembersPage(props: {
     throw error;
   }
 
-  return (
-    <main className="nexus-app" style={{ minHeight: "100vh", overflowY: "auto", background: "radial-gradient(circle at 50% 10%, #151329 0%, #06070b 80%)" }}>
-      <WorkspaceMembersClient workspace={workspace} members={members} />
-    </main>
-  );
+  return <WorkspaceMembersClient workspace={workspace} members={members} />;
 }

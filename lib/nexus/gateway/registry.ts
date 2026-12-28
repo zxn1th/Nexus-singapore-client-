@@ -1,12 +1,5 @@
 import { connectorAvailable } from "../product-profile";
-import {
-  GatewayIntegration,
-  ConnectorType,
-  IntegrationCategory,
-  IntegrationScope,
-  ConnectorCapability,
-  ApprovalRiskLevel,
-} from "./types";
+import { GatewayIntegration, IntegrationCategory, IntegrationScope, ConnectorCapability } from "./types";
 
 /**
  * Authoritative Gateway Integration Registry
@@ -590,7 +583,7 @@ export const GATEWAY_INTEGRATIONS: GatewayIntegration[] = [
     name: "Model Context Protocol (MCP) Server",
     category: "DEVELOPER",
     connectorType: "API_CREDENTIALS",
-    description: "Open MCP standard gateway connecting local filesystems, PostgreSQL databases, and custom tools.",
+    description: "Connect a trusted Streamable HTTP server to list its tools and approve workspace tool calls.",
     iconKey: "cpu",
     supportedScopes: ["PERSONAL", "ORGANIZATION", "PROJECT"],
     usedByAgents: ["operations", "marketing", "personal_assistant"],
@@ -598,7 +591,7 @@ export const GATEWAY_INTEGRATIONS: GatewayIntegration[] = [
       {
         action: "query_mcp_tools",
         displayName: "Query MCP Dynamic Tools",
-        description: "Discover and execute dynamic tool schemas advertised by remote MCP server.",
+        description: "Discover tool schemas advertised by a connected MCP server.",
         supported: true,
         riskLevel: "LEVEL_0_READ",
       },

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/server";
 import { requireWorkspaceAccess } from "@/lib/workspaces/authorization";
 import { secondBrainStore } from "@/lib/nexus/second-brain/store";
+import { assertOrigin, failure } from "@/lib/auth/http";
 
 export const runtime = "nodejs";
 
@@ -30,8 +31,8 @@ export async function GET(
       document: doc,
       chunks,
     });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Failed to load document" }, { status: 500 });
+  } catch (err) {
+    return failure(err);
   }
 }
 
@@ -40,6 +41,7 @@ export async function DELETE(
   context: { params: Promise<{ workspaceId: string; docId: string }> }
 ) {
   try {
+    assertOrigin(req);
     const user = await getCurrentUser();
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -57,8 +59,8 @@ export async function DELETE(
       success: true,
       message: "Document and index entries safely purged.",
     });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Failed to delete document" }, { status: 500 });
+  } catch (err) {
+    return failure(err);
   }
 }
 
@@ -67,6 +69,7 @@ export async function PATCH(
   context: { params: Promise<{ workspaceId: string; docId: string }> }
 ) {
   try {
+    assertOrigin(req);
     const user = await getCurrentUser();
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -80,11 +83,11 @@ export async function PATCH(
       return NextResponse.json({ error: "Reindexing failed" }, { status: 500 });
     }
 
-    return NextResponse.json({
-      success: true,
-      document: updated,
-    });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Reindexing failed" }, { status: 500 });
+    if (updated.status !== "INDEXED") {
+      return NextResponse.json({ success: false, error: "The document could not be indexed. Check its format and try again.", document: updated }, { status: 422 });
+    }
+    return NextResponse.json({ success: true, document: updated });
+  } catch (err) {
+    return failure(err);
   }
 }

@@ -74,22 +74,31 @@ export default function LandingPage({ user }: { user: NexusUser | null }) {
             <div className={s.intro}>
               <p className={s.kicker}>Nexus Workforce</p>
               <h1>
-                See what needs <em>your attention.</em>
+                Your AI team, <em>in one place.</em>
               </h1>
               <p className={s.lead}>
-                Bring tasks, follow-ups and approvals into one workspace. Let AI
-                assistants prepare the details, then decide what happens next.
+                Ask your agents to plan the day, draft follow-ups and check invoices. Review their work before anything goes out.
               </p>
               <div className={s.actions}>
                 <Link href={destination} className={s.primary}>
                   {action}
                   <ArrowRight size={18} />
                 </Link>
-                <a href="#governance" className={s.textLink}>
-                  See an approval
+                <a href="#workforce" className={s.textLink}>
+                  Explore assistants
                   <ArrowDown size={16} />
                 </a>
               </div>
+            </div>
+            <div className={s.stack} aria-hidden="true" />
+          </div>
+        </section>
+        <section className={s.assistants} id="workforce">
+          <div className={s.wrap}>
+            <div className={s.intro}>
+              <p className={s.kicker}>AI assistants</p>
+              <h2>Choose an agent for the job.</h2>
+              <p className={s.lead}>Select an assistant to explore a sample task and see what you’ll review.</p>
             </div>
             <WorkforcePreview />
           </div>

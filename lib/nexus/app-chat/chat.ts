@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type { PendingAction } from "@prisma/client";
 import { prisma } from "../../prisma";
+import { getAvailableAgentSummaries } from "../../workspaces/agent.service";
 import { shortenForPhone } from "../telegram-chat/shorten";
 import { PHONE_REFUSAL, phoneRefusal, runAsPhone } from "./phone-rules";
 import {
@@ -17,6 +18,7 @@ import {
   type RequestTool,
 } from "./business";
 import { handleFileChunk, handleFileDone, handleFiles } from "./files";
+import { errorMessage } from "@/lib/error-message";
 
 /**
  * The NEXUS phone app, paired with this PC.
@@ -97,7 +99,7 @@ interface CommandOutcome {
 
 /** What this module needs from outside. The Telegram chat passes its own (shared) set in. */
 export interface AppChatDeps {
-  cloud: (route: string, body: Record<string, unknown>) => Promise<any>;
+  cloud: (route: string, body: Record<string, unknown>) => Promise<Record<string, unknown>>;
   runCommand: (params: { userId: string; workspaceId: string; command: string; conversationId?: string }) => Promise<CommandOutcome>;
   approve: (params: { id: string; workspaceId: string; userId: string }) => Promise<{ status: string; toolName: string; errorMessage: string | null }>;
   reject: (params: { id: string; workspaceId: string; userId: string }) => Promise<{ status: string; toolName: string }>;
@@ -131,13 +133,16 @@ const NONE: AppLinkStatus = { state: "none", phoneLabel: null, check: null, expi
 /** A new pairing code for this workspace. Any phone paired before stops working. */
 export async function startAppPairing(deps: AppChatDeps, workspaceId: string, userId: string): Promise<{ code: string; expiresAt: string }> {
   const res = await deps.cloud("app-pair-start", {});
+  if ((typeof res.code !== "string" && typeof res.code !== "number") || typeof res.expiresAt !== "string") {
+    throw new AppLinkError("The NEXUS cloud did not return a pairing code.", 502);
+  }
   await prisma.appLinkSettings.deleteMany({ where: { workspaceId: { not: workspaceId } } });
   await prisma.appLinkSettings.upsert({
     where: { workspaceId },
     create: { workspaceId, userId, paired: false },
     update: { userId, paired: false, phoneLabel: null, conversationId: null, pairedAt: null, favouriteAgents: null },
   });
-  return { code: String(res.code), expiresAt: String(res.expiresAt) };
+  return { code: String(res.code), expiresAt: res.expiresAt };
 }
 
 /** Where pairing stands, read from the cloud and kept in step locally. */
@@ -148,7 +153,7 @@ export async function appLinkStatus(deps: AppChatDeps, workspaceId: string): Pro
     return { ...NONE, elsewhere: Boolean(other) };
   }
   const res = await deps.cloud("app-pair-status", {});
-  const state = (["code", "confirm", "paired"].includes(res?.state) ? res.state : "none") as PairState;
+  const state = res.state === "code" || res.state === "confirm" || res.state === "paired" ? res.state : "none";
   const paired = state === "paired";
   if (paired !== mine.paired) {
     await prisma.appLinkSettings.update({
@@ -278,18 +283,13 @@ function favouritesOf(link: Link): string[] {
 
 /** The agents deployed in the paired workspace (working or paused), favourites first. */
 async function agentsFor(link: Link) {
-  const rows = await prisma.agentDeployment.findMany({
-    where: { workspaceId: link.workspaceId, status: { in: ["DEPLOYED", "PAUSED"] }, agentDefinition: { status: "ACTIVE" } },
-    include: { agentDefinition: { select: { key: true, name: true, shortDescription: true } } },
-  });
+  const rows = await getAvailableAgentSummaries(link.workspaceId, true);
   const favourites = favouritesOf(link);
   return rows
-    .map((d) => ({
-      key: d.agentDefinition.key,
-      name: d.displayName || d.agentDefinition.name,
-      description: String(d.agentDefinition.shortDescription || "").replace(/\s+/g, " ").trim().slice(0, MAX_DESCRIPTION),
-      active: d.status === "DEPLOYED",
-      favourite: favourites.includes(d.agentDefinition.key),
+    .map(agent => ({
+      ...agent,
+      description: agent.description.replace(/\s+/g, " ").trim().slice(0, MAX_DESCRIPTION),
+      favourite: favourites.includes(agent.key),
     }))
     .sort((a, b) => Number(b.favourite) - Number(a.favourite) || a.name.localeCompare(b.name))
     .slice(0, MAX_AGENTS);
@@ -366,8 +366,8 @@ async function handleChat(deps: AppChatDeps, link: Link, item: AppInboxItem): Pr
     outcome = await runAsPhone(() =>
       deps.runCommand({ userId: link.userId, workspaceId: link.workspaceId, command, conversationId: link.conversationId || undefined })
     );
-  } catch (err: any) {
-    return [{ type: "chat", text: `NEXUS couldn't do that: ${String(err?.message || "something went wrong").slice(0, 300)}`, error: true }];
+  } catch (err) {
+    return [{ type: "chat", text: `NEXUS couldn't do that: ${String(errorMessage(err, "something went wrong")).slice(0, 300)}`, error: true }];
   }
   if (outcome.conversationId && outcome.conversationId !== link.conversationId) {
     await prisma.appLinkSettings.update({ where: { workspaceId: link.workspaceId }, data: { conversationId: outcome.conversationId } });
@@ -422,8 +422,8 @@ async function handleDecision(deps: AppChatDeps, link: Link, item: AppInboxItem)
     return done.status === "EXECUTED"
       ? result(true, `Done: ${done.toolName}.`, "EXECUTED", done.toolName)
       : result(false, `${done.toolName} didn't work: ${done.errorMessage || "no reason given"}.`, "FAILED", done.toolName);
-  } catch (err: any) {
-    return result(false, `NEXUS couldn't complete that: ${String(err?.message || "something went wrong").slice(0, 300)}`);
+  } catch (err) {
+    return result(false, `NEXUS couldn't complete that: ${String(errorMessage(err, "something went wrong")).slice(0, 300)}`);
   }
 }
 

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ModelMessage } from "@/lib/ai/types";
 import type { ToolExecutionEvent } from "@/lib/ai/tools/executor";
+import type { Artifact } from "../types";
 
 export type NexusBotRiskLevel = "LEVEL_0_READ" | "LEVEL_1_WRITE" | "LEVEL_1_SAFE_WRITE" | "LEVEL_2_IRREVERSIBLE";
 
@@ -23,6 +24,7 @@ export interface NexusBotAgentOutput {
   status: "COMPLETED" | "FAILED" | "REQUIRES_APPROVAL";
   summary: string;
   content: string;
+  artifacts?: Artifact[];
   deliverables?: Array<{
     name: string;
     type: string;
@@ -84,8 +86,8 @@ export interface NexusBotAgentContract {
     | "education";
   description: string;
   instructions: string;
-  inputSchema: z.ZodType<any>;
-  outputSchema: z.ZodType<any>;
+  inputSchema: z.ZodType;
+  outputSchema: z.ZodType;
   capabilities: string[];
   requiredTools: string[];
   optionalTools: string[];

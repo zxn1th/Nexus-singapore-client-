@@ -24,7 +24,6 @@ import {
   Receipt,
   ExternalLink,
   DollarSign,
-  Calendar,
   Sparkles,
   UserCheck,
   UserX,
@@ -2153,7 +2152,7 @@ export default function AdminDashboard({ adminEmail, adminUid }: AdminDashboardP
                   </div>
                 </div>
                 <p style={{ fontSize: "12px", color: "#d1d5db", lineHeight: "1.5", margin: 0 }}>
-                  Client and server authentication are verified live against Firebase Auth. User tokens, Gmail logins, and Google identity are validated with Google's public RSA certificate infrastructure.
+                  Client and server authentication are verified live against Firebase Auth. User tokens, Gmail logins, and Google identity are validated with Google&apos;s public RSA certificate infrastructure.
                 </p>
               </div>
 

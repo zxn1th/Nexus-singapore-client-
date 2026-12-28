@@ -1,23 +1,18 @@
 "use client";
 
+import { errorMessage } from "@/lib/error-message";
 import { useState } from "react";
 import { productProfile, isCoreEssentialAgent } from "@/lib/nexus/product-profile";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import {
-  ArrowLeft,
   Bot,
   Check,
   ChevronRight,
-  Filter,
-  Layers3,
-  Lock,
   LockKeyhole,
   Send,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
-  X,
 } from "lucide-react";
 import type { AgentCatalogueItemViewModel } from "@/lib/workspaces/agent-types";
 import type { WorkspaceViewModel } from "@/lib/workspaces/types";
@@ -29,19 +24,17 @@ import {
   NexusInput,
   NexusTextarea,
   NexusDialog,
-  useNexusToast,
 } from "@/components/nexus/ui";
 
 export default function AgentCatalogueClient({
   workspace,
   initialCatalogue,
-  currentUserId,
 }: {
   workspace: WorkspaceViewModel;
   initialCatalogue: AgentCatalogueItemViewModel[];
   currentUserId: string;
 }) {
-  const router = useRouter();
+  const [query, setQuery] = useState("");
   const [catalogue, setCatalogue] = useState(initialCatalogue);
   const [categoryFilter, setCategoryFilter] = useState<"ESSENTIALS" | "ALL" | "BUSINESS" | "PERSONAL">(productProfile() === "core" && initialCatalogue.some(a => isCoreEssentialAgent(a.key)) ? "ESSENTIALS" : "ALL");
   const [selectedAgentForQuote, setSelectedAgentForQuote] = useState<AgentCatalogueItemViewModel | null>(null);
@@ -65,6 +58,10 @@ export default function AgentCatalogueClient({
   };
 
   const filteredCatalogue = catalogue.filter(item => {
+    if (query.trim()) {
+      return [item.name, item.shortDescription, item.longDescription, item.key]
+        .some(value => value?.toLowerCase().includes(query.trim().toLowerCase()));
+    }
     if (categoryFilter === "ESSENTIALS") return isCoreEssentialAgent(item.key);
     if (categoryFilter === "ALL") return true;
     return item.category === categoryFilter;
@@ -91,8 +88,8 @@ export default function AgentCatalogueClient({
       setSelectedAgentForQuote(null);
       setQuoteMessage("");
       await refreshCatalogue();
-    } catch (e: any) {
-      setError(e.message || "Failed to submit quote request");
+    } catch (e) {
+      setError(errorMessage(e, "Failed to submit quote request"));
     } finally {
       setLoading(false);
     }
@@ -123,8 +120,8 @@ export default function AgentCatalogueClient({
       await refreshCatalogue();
       await loadWorkforce(workspace.id);
       setTimeout(() => setDeploySuccess(null), 4000);
-    } catch (e: any) {
-      setError(e.message || "Failed to deploy agent");
+    } catch (e) {
+      setError(errorMessage(e, "Failed to deploy agent"));
     } finally {
       setLoading(false);
     }
@@ -141,11 +138,11 @@ export default function AgentCatalogueClient({
         <div className="workspace-subpage-hero">
           <div className="hero-eyebrow">
             <span className="hero-eyebrow-dot" />
-            <span>NEURAL AGENT ROSTER</span>
+            <span>AI Workforce</span>
           </div>
-          <h1 className="hero-title">NEXUS Agent Catalogue</h1>
+          <h1 className="hero-title">Agent Catalogue</h1>
           <p className="hero-subtitle">
-            Specialized autonomous agents engineered for distinct operational disciplines. Deployments attach strictly to <strong>{workspace.name}</strong> with isolated neural filaments and memory boundaries.
+            Find an agent by name or task, then add it to <strong>{workspace.name}</strong>.
           </p>
         </div>
 
@@ -167,7 +164,7 @@ export default function AgentCatalogueClient({
           >
             <Check size={18} />
             <span>
-              <strong>{deploySuccess}</strong> has been successfully deployed to {workspace.name}! Its neural node is now active in the 3D workspace.
+              <strong>{deploySuccess}</strong> is now available in {workspace.name}.
             </span>
           </div>
         )}
@@ -196,32 +193,34 @@ export default function AgentCatalogueClient({
         {/* Filter Controls Bar */}
         <div className="subpage-filter-bar">
           <div className="filter-pill-group">
-              {productProfile() === "core" && <button className={`filter-pill-btn ${categoryFilter === "ESSENTIALS" ? "active" : ""}`} onClick={() => setCategoryFilter("ESSENTIALS")}>Essentials ({catalogue.filter(a => isCoreEssentialAgent(a.key)).length})</button>}
+              {productProfile() === "core" && <button className={`filter-pill-btn ${!query.trim() && categoryFilter === "ESSENTIALS" ? "active" : ""}`} onClick={() => { setQuery(""); setCategoryFilter("ESSENTIALS"); }}>Essentials ({catalogue.filter(a => isCoreEssentialAgent(a.key)).length})</button>}
             <button
-              className={`filter-pill-btn ${categoryFilter === "ALL" ? "active" : ""}`}
-              onClick={() => setCategoryFilter("ALL")}
+              className={`filter-pill-btn ${!query.trim() && categoryFilter === "ALL" ? "active" : ""}`}
+              onClick={() => { setQuery(""); setCategoryFilter("ALL"); }}
             >
               All Agents ({catalogue.length})
             </button>
             <button
-              className={`filter-pill-btn ${categoryFilter === "BUSINESS" ? "active" : ""}`}
-              onClick={() => setCategoryFilter("BUSINESS")}
+              className={`filter-pill-btn ${!query.trim() && categoryFilter === "BUSINESS" ? "active" : ""}`}
+              onClick={() => { setQuery(""); setCategoryFilter("BUSINESS"); }}
             >
               Business Collection ({catalogue.filter(a => a.category === "BUSINESS").length})
             </button>
             <button
-              className={`filter-pill-btn ${categoryFilter === "PERSONAL" ? "active" : ""}`}
-              onClick={() => setCategoryFilter("PERSONAL")}
+              className={`filter-pill-btn ${!query.trim() && categoryFilter === "PERSONAL" ? "active" : ""}`}
+              onClick={() => { setQuery(""); setCategoryFilter("PERSONAL"); }}
             >
               Personal Collection ({catalogue.filter(a => a.category === "PERSONAL").length})
             </button>
           </div>
 
-          <div className="filter-meta-tag">
-            <span>Workspace Domain:</span>
-            <strong>{workspace.type}</strong>
-          </div>
+          <input className="catalogue-search" type="search" aria-label="Search all agents"
+            placeholder="Search all agents…" value={query}
+            onChange={event => setQuery(event.target.value)} />
         </div>
+        {query.trim() && <p role="status" className="body-copy" style={{ marginBottom: 16 }}>
+          {filteredCatalogue.length} matching agents across all categories
+        </p>}
 
         {/* Catalogue Responsive Grid */}
         <div className="subpage-cards-grid">
@@ -358,10 +357,10 @@ export default function AgentCatalogueClient({
         <div className="security-feature-card" style={{ marginTop: "28px" }}>
           <div className="security-card-header">
             <ShieldCheck size={18} />
-            <span>Purchased Access & Tenancy Isolation</span>
+            <span>Workspace access</span>
           </div>
           <p className="security-card-desc">
-            Agents in the catalogue operate strictly within this workspace boundary ({workspace.name}). Custom quotations govern enterprise entitlement provisioning. Once approved, the agent forms a localized neural cluster with dedicated situational awareness.
+            Some agents require approval before deployment. Manage deployed agents and their settings in AI Workforce.
           </p>
         </div>
       </div>

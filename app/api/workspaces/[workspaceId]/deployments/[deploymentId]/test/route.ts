@@ -1,87 +1,67 @@
-import { NextRequest, NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/auth/server";
+import { z } from "zod";
+import { apiUser, assertOrigin, failure, json, readJson } from "@/lib/auth/http";
+import { requireWorkspaceAccess } from "@/lib/workspaces/authorization";
+import { hasActiveAgentAccess } from "@/lib/workspaces/agent.service";
+import { agentCapabilities, publicAgentSettings } from "@/lib/workspaces/agent-settings";
 import { prisma } from "@/lib/prisma";
 import { runAgent } from "@/lib/nexus/execution/agent-runner";
 import { trackUsage } from "@/lib/nexus/telemetry/client";
 
 export const runtime = "nodejs";
 
+const testInput = z.object({
+  prompt: z.string().trim().min(1).max(2000).default("Say hello and state your name."),
+}).strict();
+
 export async function POST(
-  req: NextRequest,
+  req: Request,
   { params }: { params: Promise<{ workspaceId: string; deploymentId: string }> }
 ) {
   try {
-    const user = await getCurrentUser();
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
+    assertOrigin(req);
+    const user = await apiUser();
     const { workspaceId, deploymentId } = await params;
-
-    // Verify workspace membership
-    const membership = await prisma.workspaceMember.findFirst({
-      where: { workspaceId, userId: user.id, status: "ACTIVE" },
-    });
-    if (!membership) {
-      return NextResponse.json({ error: "Access denied" }, { status: 403 });
-    }
+    const { workspace, member } = await requireWorkspaceAccess(user.id, workspaceId);
+    if (workspace.status !== "ACTIVE") return json({ error: "Restore the workspace before testing agents." }, 409);
+    const { prompt } = testInput.parse(await readJson(req));
 
     const deployment = await prisma.agentDeployment.findFirst({
       where: { id: deploymentId, workspaceId },
-      include: {
-        agentDefinition: true,
-        workspace: true,
-      },
+      include: { agentDefinition: true, entitlement: true },
     });
-
-    if (!deployment) {
-      return NextResponse.json({ error: "Agent deployment not found" }, { status: 404 });
+    if (!deployment) return json({ error: "Agent deployment not found" }, 404);
+    if (!hasActiveAgentAccess(deployment)) return json({ error: "Agent access is inactive." }, 403);
+    if (deployment.status !== "DEPLOYED") {
+      return json({ error: deployment.status === "PAUSED" ? "Resume the agent before testing." : "Deploy an active agent before testing." }, 400);
     }
 
-    if (deployment.status === "PAUSED") {
-      return NextResponse.json(
-        { error: "Agent is currently paused. Please resume the agent before testing." },
-        { status: 400 }
-      );
-    }
-
-    const body = (await req.json().catch(() => ({}))) as any;
-    const prompt = typeof body?.prompt === "string" && body.prompt.trim()
-      ? body.prompt.trim()
-      : "Say hello and state your name.";
-
-    let capabilities: string[] = [];
-    try {
-      capabilities = deployment.agentDefinition.capabilities
-        ? JSON.parse(deployment.agentDefinition.capabilities)
-        : [];
-    } catch {
-      capabilities = [];
-    }
-
+    const capabilities = agentCapabilities(deployment.agentDefinition.capabilities);
     const startTime = Date.now();
 
-    // Create NexusCommand and AgentRun records for auditable tracking
-    const cmd = await prisma.nexusCommand.create({
-      data: {
-        workspaceId,
-        userId: user.id,
-        contextType: "WORKSPACE",
-        input: prompt,
-        status: "RUNNING",
-        startedAt: new Date(),
-      },
-    });
+    const { cmd, runRecord } = await prisma.$transaction(async (tx) => {
+      const startedAt = new Date();
+      const cmd = await tx.nexusCommand.create({
+        data: {
+          workspaceId,
+          userId: user.id,
+          contextType: "WORKSPACE",
+          input: prompt,
+          status: "RUNNING",
+          startedAt,
+        },
+      });
 
-    const runRecord = await prisma.agentRun.create({
-      data: {
-        commandId: cmd.id,
-        workspaceId,
-        agentDeploymentId: deployment.id,
-        status: "RUNNING",
-        inputSummary: prompt.slice(0, 150),
-        startedAt: new Date(),
-      },
+      const runRecord = await tx.agentRun.create({
+        data: {
+          commandId: cmd.id,
+          workspaceId,
+          agentDeploymentId: deployment.id,
+          status: "RUNNING",
+          inputSummary: prompt.slice(0, 150),
+          startedAt,
+        },
+      });
+      return { cmd, runRecord };
     });
 
     try {
@@ -91,15 +71,16 @@ export async function POST(
         agentName: deployment.displayName || deployment.agentDefinition.name,
         roleDescription: deployment.agentDefinition.shortDescription,
         capabilities,
-        configuration: deployment.configuration ? JSON.parse(deployment.configuration) : undefined,
+        configuration: publicAgentSettings(deployment.configuration) ?? undefined,
         workspaceContext: {
-          workspaceId: deployment.workspace.id,
-          workspaceName: deployment.workspace.name,
-          workspaceType: deployment.workspace.type,
-          region: deployment.workspace.region,
-          timezone: deployment.workspace.timezone,
-          currency: deployment.workspace.currency,
-          locale: deployment.workspace.locale,
+          workspaceId: workspace.id,
+          userRole: member.role,
+          workspaceName: workspace.name,
+          workspaceType: workspace.type,
+          region: workspace.region,
+          timezone: workspace.timezone,
+          currency: workspace.currency,
+          locale: workspace.locale,
         },
         userCommand: prompt,
         userId: user.id,
@@ -109,19 +90,33 @@ export async function POST(
 
       const latencyMs = Date.now() - startTime;
 
-      await prisma.agentRun.update({
-        where: { id: runRecord.id },
-        data: {
-          status: result.status === "FAILED" ? "FAILED" : "COMPLETED",
-          outputSummary: result.summary.slice(0, 255),
-          outputData: JSON.stringify(result),
-          completedAt: result.status === "FAILED" ? undefined : new Date(),
-          failedAt: result.status === "FAILED" ? new Date() : undefined,
-        },
-      });
-      if (result.status !== "FAILED") trackUsage("first_task");
+      const failed = result.status === "FAILED";
+      const status = failed ? "FAILED" : "COMPLETED";
+      const finishedAt = new Date();
+      const timestamps = failed ? { failedAt: finishedAt } : { completedAt: finishedAt };
+      await prisma.$transaction([
+        prisma.agentRun.update({
+          where: { id: runRecord.id },
+          data: {
+            status,
+            outputSummary: result.summary.slice(0, 255),
+            outputData: JSON.stringify(result),
+            ...timestamps,
+          },
+        }),
+        prisma.nexusCommand.update({
+          where: { id: cmd.id },
+          data: {
+            status,
+            errorCode: failed ? "AGENT_RESPONSE_FAILED" : undefined,
+            errorMessageSafe: failed ? result.summary.slice(0, 255) : undefined,
+            ...timestamps,
+          },
+        }),
+      ]);
+      if (!failed) trackUsage("first_task");
 
-      return NextResponse.json({
+      return json({
         success: result.status !== "FAILED",
         status: result.status,
         summary: result.summary,
@@ -133,28 +128,32 @@ export async function POST(
         latencyMs,
         agentName: deployment.displayName || deployment.agentDefinition.name,
       });
-    } catch (execErr: any) {
-      await prisma.agentRun.update({
-        where: { id: runRecord.id },
-        data: {
-          status: "FAILED",
-          errorCode: "EXECUTION_ERROR",
-          failedAt: new Date(),
-        },
-      });
+    } catch {
+      const failedAt = new Date();
+      const errorMessage = "Agent execution failed. Check the AI connection and try again.";
+      await prisma.$transaction([
+        prisma.agentRun.update({
+          where: { id: runRecord.id },
+          data: { status: "FAILED", errorCode: "EXECUTION_ERROR", failedAt },
+        }),
+        prisma.nexusCommand.update({
+          where: { id: cmd.id },
+          data: { status: "FAILED", errorCode: "EXECUTION_ERROR", failedAt },
+        }),
+      ]);
 
-      return NextResponse.json(
+      return json(
         {
           success: false,
           status: "FAILED",
-          error: execErr.message || "Worker execution failed",
+          error: errorMessage,
           summary: "Execution Error",
-          content: execErr.message || "Worker execution failed",
+          content: errorMessage,
         },
-        { status: 500 }
+        500
       );
     }
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+  } catch (err) {
+    return failure(err);
   }
 }

@@ -1,5 +1,7 @@
 "use client";
 
+import { startPageRequest } from "../start-page-request";
+
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { Building2 } from "lucide-react";
@@ -182,21 +184,29 @@ export default function RealEstateClient({ workspace }: { workspace: WorkspaceVi
   const [leadId, setLeadId] = useState<string | null>(null);
   const [visitLeadId, setVisitLeadId] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     try {
-      const res = await reaGet<{ dashboard: DashboardView; assistantInTeam: boolean }>(workspace.id, "dashboard");
+      const res = await reaGet<{ dashboard: DashboardView; assistantInTeam: boolean }>(workspace.id, "dashboard", {}, signal);
+      if (signal?.aborted) return;
       setData(res.dashboard);
       setAssistant(res.assistantInTeam === true);
       setError(null);
     } catch (err) {
+      if (signal?.aborted) return;
       setError(errorText(err));
     }
   }, [workspace.id]);
   useEffect(() => {
-    void load();
-    reaGet<{ gmailConnected: boolean }>(workspace.id, "settings")
-      .then((s) => setGmailConnected(s.gmailConnected))
-      .catch(() => setGmailConnected(false));
+    return startPageRequest(signal => {
+      void load(signal);
+      reaGet<{ gmailConnected: boolean }>(workspace.id, "settings", {}, signal)
+        .then(s => {
+          if (!signal.aborted) setGmailConnected(s.gmailConnected);
+        })
+        .catch(() => {
+          if (!signal.aborted) setGmailConnected(false);
+        });
+    });
   }, [load, workspace.id]);
 
   const demo = async (loadIt: boolean) => {
@@ -289,7 +299,7 @@ export default function RealEstateClient({ workspace }: { workspace: WorkspaceVi
                 onChanged={() => void load()}
               />
             )}
-            {data && tab === "visits" && <VisitsTab workspaceId={workspace.id} presetLeadId={visitLeadId} onOpenLead={openLead} onChanged={() => void load()} />}
+            {data && tab === "visits" && <VisitsTab key={visitLeadId ?? "visits"} workspaceId={workspace.id} presetLeadId={visitLeadId} onOpenLead={openLead} onChanged={() => void load()} />}
             {data && tab === "followups" && <FollowUpsTab workspaceId={workspace.id} onOpenLead={openLead} onChanged={() => void load()} />}
             {data && tab === "workflows" && <WorkflowsTab workspaceId={workspace.id} />}
             {data && tab === "settings" && <SettingsTab workspaceId={workspace.id} onChanged={() => void load()} />}

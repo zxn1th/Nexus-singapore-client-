@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
+import { startPageRequest } from "./start-page-request";
 import {
   Lock,
   Clock,
@@ -11,7 +12,6 @@ import {
   RefreshCw,
   LogOut,
   Sparkles,
-  AlertTriangle,
   Copy,
   Check,
   Shield,
@@ -49,7 +49,7 @@ export default function SubscriptionGateLockedScreen({
 }) {
   const { logout } = useAuth();
   const [details, setDetails] = useState<SubscriptionDetails | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [subscribing, setSubscribing] = useState(false);
   const [portalLoading, setPortalLoading] = useState(false);
   const [checkoutStatus, setCheckoutStatus] = useState<"success" | "cancelled" | null>(null);
@@ -58,49 +58,43 @@ export default function SubscriptionGateLockedScreen({
   const [mountedTime] = useState(() => Date.now());
   const hasTriggeredRedirect = useRef(false);
 
-  const fetchStatus = async (isManual = false) => {
+  const fetchStatus = async (isManual = false, signal?: AbortSignal) => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch("/api/auth/subscription-status", { cache: "no-store" });
+      const res = await fetch("/api/auth/subscription-status", { cache: "no-store", signal });
       if (!res.ok) {
         throw new Error("Unable to verify subscription status at this moment.");
       }
       const data = (await res.json()) as SubscriptionDetails;
+      if (signal?.aborted) return;
       setDetails(data);
       if (data.hasActiveSubscription && !hasTriggeredRedirect.current) {
         hasTriggeredRedirect.current = true;
         window.location.replace("/app");
       }
     } catch (err: unknown) {
+      if (signal?.aborted) return;
       const msg = err instanceof Error ? err.message : "Failed to contact verification server.";
       setError(msg);
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   };
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const checkout = params.get("checkout");
-    if (checkout === "success") {
-      setCheckoutStatus("success");
-    } else if (checkout === "cancelled") {
-      setCheckoutStatus("cancelled");
-    }
-
-    void fetchStatus(false);
-
-    // If redirected back from Stripe checkout, poll status every 2.5 seconds until webhook activates account
-    let pollInterval: ReturnType<typeof setInterval> | null = null;
-    if (checkout === "success") {
-      pollInterval = setInterval(() => {
-        void fetchStatus(false);
-      }, 2500);
-    }
-
+    let pollInterval: ReturnType<typeof setInterval> | undefined;
+    const cancel = startPageRequest(signal => {
+      const checkout = new URLSearchParams(window.location.search).get("checkout");
+      if (checkout === "success" || checkout === "cancelled") setCheckoutStatus(checkout);
+      void fetchStatus(false, signal);
+      if (checkout === "success") {
+        pollInterval = setInterval(() => void fetchStatus(false, signal), 2500);
+      }
+    });
     return () => {
-      if (pollInterval) clearInterval(pollInterval);
+      cancel();
+      clearInterval(pollInterval);
     };
   }, []);
 

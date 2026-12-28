@@ -38,6 +38,7 @@ export async function startDemo({
   persistent = false,
   reset = false,
   publicEntry = false,
+  mcpFixtureEndpoint,
 } = {}) {
   if (persistent && publicEntry) throw Error("Use a disposable test server.");
   const dir = persistent
@@ -63,10 +64,25 @@ export async function startDemo({
     NEXUS_CASE_ORIGIN: origin,
     NODE_ENV: built ? "production" : "development",
   });
+  if (mcpFixtureEndpoint) env.NEXUS_MCP_LOCAL_ENDPOINT = mcpFixtureEndpoint;
   if (publicEntry) {
     delete env.NEXUS_CASE_DEMO;
     delete env.NEXUS_CASE_DEMO_PASSWORD;
-    env.NEXUS_IMMIGRATION = "off";
+    Object.assign(env, {
+      APP_URL: "https://nexusaios.space",
+      NEXUS_IMMIGRATION: "off",
+      NEXUS_REEL_SCHEDULER: "off",
+      NEXUS_REEL_AUTO_IMPORT: "off",
+      NEXUS_BRIEF_SCHEDULER: "off",
+      NEXUS_PRODUCT_FINDER_SCHEDULER: "off",
+      NEXUS_TELEGRAM_CHAT: "off",
+      NEXUS_BRAIN_FOLDER: "off",
+      NEXUS_ADMIN_UID: "local-demo-consultant",
+      NEXUS_OWNER_IDS: "demo-consultant",
+    });
+    if (process.env.NEXT_PUBLIC_NEXUS_PRODUCT_PROFILE === "legacy") {
+      env.NEXT_PUBLIC_NEXUS_PRODUCT_PROFILE = "legacy";
+    }
   }
   if (!built) env.NEXUS_DIST_DIR = persistent ? ".next-demo" : ".next-preview";
   const args = built

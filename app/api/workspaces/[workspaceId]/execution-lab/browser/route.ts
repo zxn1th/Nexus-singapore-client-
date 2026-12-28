@@ -4,6 +4,7 @@ import { requireWorkspaceAccess } from "@/lib/workspaces/authorization";
 import { executionLabService } from "@/lib/nexus/execution-lab/lab-service";
 import { executionLabBrowserRunner } from "@/lib/nexus/execution-lab/browser-runner";
 import { checkExecutionLabGate } from "../_guard";
+import { errorMessage } from "@/lib/error-message";
 
 export const runtime = "nodejs";
 
@@ -23,13 +24,19 @@ export async function POST(
     const { workspaceId } = await context.params;
     await requireWorkspaceAccess(user.id, workspaceId);
 
-    const body = (await req.json()) as any;
-    const { action, runId, url } = body;
+    const body: unknown = await req.json();
+    if (typeof body !== "object" || body === null || Array.isArray(body)) {
+      return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
+    }
+    const { action, runId, url } = body as Record<string, unknown>;
 
     if (!url || typeof url !== "string") {
       return NextResponse.json({ error: "url is required" }, { status: 400 });
     }
 
+    if (runId != null && typeof runId !== "string") {
+      return NextResponse.json({ error: "Invalid runId" }, { status: 400 });
+    }
     const targetRunId = runId || "default";
 
     if (action === "screenshot") {
@@ -39,11 +46,11 @@ export async function POST(
           success: true,
           screenshot: result,
         });
-      } catch (err: any) {
+      } catch (err) {
         return NextResponse.json(
           {
             success: false,
-            error: err.message || "Screenshot capture failed",
+            error: errorMessage(err, "Screenshot capture failed"),
             supported: executionLabBrowserRunner.isScreenshotSupported(),
           },
           { status: 502 }
@@ -57,7 +64,7 @@ export async function POST(
       success: true,
       inspection,
     });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Browser operation failed" }, { status: 500 });
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err, "Browser operation failed") }, { status: 500 });
   }
 }

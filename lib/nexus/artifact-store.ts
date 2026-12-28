@@ -1,11 +1,12 @@
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 
 /**
  * Where files made by NEXUS (reports, plans, decks) are kept. They used to be written into
  * public/artifacts, which the web server hands to anyone without a sign-in. They now live in
- * data/artifacts and are only served by app/artifacts/[name]/route.ts to a signed-in person,
- * always as a download, never as a page that runs inside NEXUS.
+ * data/artifacts. New files are kept under their generating account. Unowned legacy files
+ * are preserved for local recovery and cannot be served through the download route.
  */
 
 function legacyDir(): string {
@@ -60,15 +61,30 @@ export function ensureArtifactsDir(): string {
   return dir;
 }
 
-/** The full path of a saved file, or null when the name is unsafe or the file is missing. */
-export function artifactPath(name: unknown): string | null {
-  const safe = safeArtifactName(name);
-  if (!safe) return null;
-  const dir = ensureArtifactsDir();
-  const full = path.join(dir, safe);
-  if (path.dirname(full) !== dir) return null;
+function accountDirectory(userId: string): string {
+  if (!userId) throw new Error("An artifact needs an owning account.");
+  return path.join(artifactsDir(), "accounts", Buffer.from(userId).toString("base64url"));
+}
+
+export function writeArtifact(userId: string, name: string, content: string) {
+  const safeName = safeArtifactName(name);
+  if (!safeName || !content.length) throw new Error("A generated artifact requires a file name and content.");
+
+  ensureArtifactsDir();
+  const dir = accountDirectory(userId);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const id = `${randomUUID()}--${safeName}`;
+  fs.writeFileSync(path.join(dir, id), content, { encoding: "utf8", flag: "wx", mode: 0o600 });
+  return { name: safeName, sizeBytes: Buffer.byteLength(content, "utf8"), url: `/artifacts/${id}` };
+}
+
+export function artifactPath(userId: string, id: string): { name: string; full: string } | null {
+  const match = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}--([a-zA-Z0-9_.-]{1,150})$/.exec(id);
+  const name = match?.[1];
+  if (!name || name !== safeArtifactName(name)) return null;
+  const full = path.join(accountDirectory(userId), id);
   try {
-    return fs.statSync(full).isFile() ? full : null;
+    return fs.lstatSync(full).isFile() ? { name, full } : null;
   } catch {
     return null;
   }

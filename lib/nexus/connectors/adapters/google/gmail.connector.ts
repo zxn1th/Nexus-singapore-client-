@@ -9,6 +9,8 @@ import {
 } from "../../core/types";
 import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
 import { GoogleAuthHelper } from "./google-auth";
+import { errorMessage } from "@/lib/error-message";
+import { errorNumber, errorString } from "@/lib/error-details";
 
 /**
  * One header line. A line break in a value (for example a subject the AI wrote after reading an
@@ -28,6 +30,47 @@ export function buildRawEmail(input: { to?: unknown; subject?: unknown; bodyText
     String(input.bodyText ?? ""),
   ].join("\r\n");
 }
+
+const searchMessages = z.object({
+  query: z.string().describe("Gmail search query"),
+  limit: z.number().int().min(1).max(25).default(10).describe("Max messages to retrieve"),
+});
+const getMessage = z.object({ messageId: z.string().min(1).describe("The Gmail message ID") });
+const listThreads = z.object({
+  query: z.string().optional().describe("Optional filter query"),
+  limit: z.number().int().min(1).max(20).default(10),
+});
+const messageInput = z.object({
+  to: z.email().describe("Recipient email address"),
+  subject: z.string().describe("Email subject line"),
+  bodyText: z.string().describe("Email body text"),
+  threadId: z.string().optional().describe("Optional thread ID"),
+});
+const draftInput = messageInput.extend({
+  bodyText: z.string().describe("Draft email body text"),
+  threadId: z.string().optional().describe("Optional thread ID to reply to"),
+});
+
+const mailboxProfile = z.object({ emailAddress: z.string().optional(), messagesTotal: z.number().optional() });
+const messageReference = z.object({ id: z.string(), threadId: z.string().optional() });
+const searchResult = z.object({
+  messages: z.array(messageReference).optional(),
+  resultSizeEstimate: z.number().optional(),
+});
+const messageBody = z.object({ data: z.string().optional() });
+const messageDetails = messageReference.extend({
+  snippet: z.string().optional(),
+  payload: z.object({
+    headers: z.array(z.object({ name: z.string(), value: z.string() })).optional(),
+    body: messageBody.optional(),
+    parts: z.array(z.object({ mimeType: z.string().optional(), body: messageBody.optional() })).optional(),
+  }).optional(),
+});
+const threadResult = z.object({
+  threads: z.array(z.object({ id: z.string(), snippet: z.string().optional(), historyId: z.string().optional() })).optional(),
+});
+const draftReference = z.object({ id: z.string(), message: messageReference.optional() });
+const mailboxLabels = z.object({ labels: z.array(z.unknown()).optional() });
 
 export class GoogleGmailConnector implements NexusConnector {
   readonly key = "google_gmail";
@@ -75,7 +118,7 @@ export class GoogleGmailConnector implements NexusConnector {
         headers: { Authorization: `Bearer ${tokens.accessToken}` },
       });
       if (profileRes.ok) {
-        const profile = (await profileRes.json()) as any;
+        const profile = mailboxProfile.parse(await profileRes.json());
         accountIdentifier = profile.emailAddress;
       }
     } catch {
@@ -91,8 +134,8 @@ export class GoogleGmailConnector implements NexusConnector {
     };
   }
 
-  async refreshCredentials(credentials: Record<string, any>): Promise<OAuthTokenResult> {
-    if (!credentials.refreshToken) {
+  async refreshCredentials(credentials: Record<string, unknown>): Promise<OAuthTokenResult> {
+    if (typeof credentials.refreshToken !== "string" || !credentials.refreshToken) {
       throw new Error("No refresh token available for Gmail connection.");
     }
     const refreshed = await GoogleAuthHelper.refreshAccessToken(credentials.refreshToken);
@@ -104,7 +147,7 @@ export class GoogleGmailConnector implements NexusConnector {
   }
 
   async testConnection(
-    credentials: Record<string, any>
+    credentials: Record<string, unknown>
   ): Promise<ConnectorConnectionTestResult> {
     const startTime = Date.now();
     try {
@@ -121,7 +164,7 @@ export class GoogleGmailConnector implements NexusConnector {
         };
       }
 
-      const profile = (await res.json()) as any;
+      const profile = mailboxProfile.parse(await res.json());
       return {
         success: true,
         status: "CONNECTED",
@@ -129,12 +172,12 @@ export class GoogleGmailConnector implements NexusConnector {
         latencyMs: Date.now() - startTime,
         message: `Verified mailbox ${profile.emailAddress} (${profile.messagesTotal} messages).`,
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "ERROR",
         latencyMs: Date.now() - startTime,
-        error: err.message,
+        error: errorMessage(err, ""),
       };
     }
   }
@@ -149,10 +192,7 @@ export class GoogleGmailConnector implements NexusConnector {
         actionClass: "READ_EXTERNAL",
         riskLevel: "LOW",
         requiredScopes: ["https://www.googleapis.com/auth/gmail.readonly"],
-        inputSchema: z.object({
-          query: z.string().describe("Gmail search query"),
-          limit: z.number().int().min(1).max(25).default(10).describe("Max messages to retrieve"),
-        }),
+        inputSchema: searchMessages,
       },
       {
         key: "gmail.get_message",
@@ -161,9 +201,7 @@ export class GoogleGmailConnector implements NexusConnector {
         actionClass: "READ_EXTERNAL",
         riskLevel: "LOW",
         requiredScopes: ["https://www.googleapis.com/auth/gmail.readonly"],
-        inputSchema: z.object({
-          messageId: z.string().describe("The Gmail message ID"),
-        }),
+        inputSchema: getMessage,
       },
       {
         key: "gmail.list_threads",
@@ -172,10 +210,7 @@ export class GoogleGmailConnector implements NexusConnector {
         actionClass: "READ_EXTERNAL",
         riskLevel: "LOW",
         requiredScopes: ["https://www.googleapis.com/auth/gmail.readonly"],
-        inputSchema: z.object({
-          query: z.string().optional().describe("Optional filter query"),
-          limit: z.number().int().min(1).max(20).default(10),
-        }),
+        inputSchema: listThreads,
       },
       {
         key: "gmail.create_draft",
@@ -185,12 +220,7 @@ export class GoogleGmailConnector implements NexusConnector {
         actionClass: "WRITE_EXTERNAL",
         riskLevel: "MEDIUM",
         requiredScopes: ["https://www.googleapis.com/auth/gmail.compose"],
-        inputSchema: z.object({
-          to: z.string().email().describe("Recipient email address"),
-          subject: z.string().describe("Email subject line"),
-          bodyText: z.string().describe("Draft email body text"),
-          threadId: z.string().optional().describe("Optional thread ID to reply to"),
-        }),
+        inputSchema: draftInput,
       },
       {
         key: "gmail.send_message",
@@ -200,12 +230,7 @@ export class GoogleGmailConnector implements NexusConnector {
         actionClass: "SEND_EXTERNAL",
         riskLevel: "HIGH",
         requiredScopes: ["https://www.googleapis.com/auth/gmail.compose"],
-        inputSchema: z.object({
-          to: z.string().email().describe("Recipient email address"),
-          subject: z.string().describe("Email subject line"),
-          bodyText: z.string().describe("Email body text"),
-          threadId: z.string().optional().describe("Optional thread ID"),
-        }),
+        inputSchema: messageInput,
       },
       {
         key: "gmail.list_labels",
@@ -222,10 +247,10 @@ export class GoogleGmailConnector implements NexusConnector {
   async executeTool(
     toolKey: string,
     context: ConnectorExecutionContext,
-    input: Record<string, any>
+    input: Record<string, unknown>
   ): Promise<ConnectorToolResult> {
     const token = context.credentials.accessToken;
-    if (!token) {
+    if (typeof token !== "string" || !token) {
       return {
         success: false,
         status: "FAILED",
@@ -238,8 +263,8 @@ export class GoogleGmailConnector implements NexusConnector {
     try {
       switch (toolKey) {
         case "gmail.search_messages": {
-          const q = encodeURIComponent(input.query || "");
-          const limit = Math.min(input.limit || 10, 25);
+          const { query, limit } = searchMessages.parse(input);
+          const q = encodeURIComponent(query);
           const listRes = await connectorFetch(
             `${GoogleGmailConnector.BASE_URL}/messages?q=${q}&maxResults=${limit}`,
             { headers: { Authorization: `Bearer ${token}` } }
@@ -249,22 +274,22 @@ export class GoogleGmailConnector implements NexusConnector {
             throw new ConnectorHttpError(listRes.status, "GMAIL_LIST_FAILED", "Failed to search messages");
           }
 
-          const listData = (await listRes.json()) as any;
+          const listData = searchResult.parse(await listRes.json());
           const messageList = listData.messages || [];
 
           // Fetch snippets and headers for each
           const details = await Promise.all(
-            messageList.slice(0, 10).map(async (m: { id: string }) => {
+            messageList.slice(0, 10).map(async (m) => {
               try {
                 const itemRes = await connectorFetch(
                   `${GoogleGmailConnector.BASE_URL}/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`,
                   { headers: { Authorization: `Bearer ${token}` } }
                 );
                 if (!itemRes.ok) return null;
-                const item = (await itemRes.json()) as any;
+                const item = messageDetails.parse(await itemRes.json());
                 const headers = item.payload?.headers || [];
                 const getH = (name: string) =>
-                  headers.find((h: any) => h.name.toLowerCase() === name.toLowerCase())?.value || "";
+                  headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value || "";
 
                 return {
                   id: item.id,
@@ -295,24 +320,25 @@ export class GoogleGmailConnector implements NexusConnector {
         }
 
         case "gmail.get_message": {
+          const { messageId } = getMessage.parse(input);
           const res = await connectorFetch(
-            `${GoogleGmailConnector.BASE_URL}/messages/${encodeURIComponent(input.messageId)}?format=full`,
+            `${GoogleGmailConnector.BASE_URL}/messages/${encodeURIComponent(messageId)}?format=full`,
             { headers: { Authorization: `Bearer ${token}` } }
           );
           if (!res.ok) {
-            throw new ConnectorHttpError(res.status, "NOT_FOUND", `Message ${input.messageId} not found.`);
+            throw new ConnectorHttpError(res.status, "NOT_FOUND", `Message ${messageId} not found.`);
           }
-          const item = (await res.json()) as any;
+          const item = messageDetails.parse(await res.json());
           const headers = item.payload?.headers || [];
           const getH = (name: string) =>
-            headers.find((h: any) => h.name.toLowerCase() === name.toLowerCase())?.value || "";
+            headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value || "";
 
           // Extract text content safely
           let body = item.snippet || "";
           if (item.payload?.body?.data) {
             body = Buffer.from(item.payload.body.data, "base64url").toString("utf8");
           } else if (item.payload?.parts) {
-            const textPart = item.payload.parts.find((p: any) => p.mimeType === "text/plain");
+            const textPart = item.payload.parts.find((p) => p.mimeType === "text/plain");
             if (textPart?.body?.data) {
               body = Buffer.from(textPart.body.data, "base64url").toString("utf8");
             }
@@ -338,8 +364,8 @@ export class GoogleGmailConnector implements NexusConnector {
         }
 
         case "gmail.list_threads": {
-          const q = encodeURIComponent(input.query || "");
-          const limit = Math.min(input.limit || 10, 20);
+          const { query, limit } = listThreads.parse(input);
+          const q = encodeURIComponent(query || "");
           const res = await connectorFetch(
             `${GoogleGmailConnector.BASE_URL}/threads?q=${q}&maxResults=${limit}`,
             { headers: { Authorization: `Bearer ${token}` } }
@@ -347,12 +373,12 @@ export class GoogleGmailConnector implements NexusConnector {
           if (!res.ok) {
             throw new ConnectorHttpError(res.status, "GMAIL_THREADS_FAILED", "Failed to list threads.");
           }
-          const data = (await res.json()) as any;
+          const data = threadResult.parse(await res.json());
           return {
             success: true,
             status: "SUCCESS",
             data: {
-              threads: (data.threads || []).map((t: any) => ({
+              threads: (data.threads || []).map((t) => ({
                 id: t.id,
                 snippet: t.snippet,
                 historyId: t.historyId,
@@ -365,14 +391,12 @@ export class GoogleGmailConnector implements NexusConnector {
         }
 
         case "gmail.create_draft": {
+          const email = draftInput.parse(input);
           // RFC 2822 email format
-          const rawEmail = buildRawEmail(input);
+          const rawEmail = buildRawEmail(email);
 
           const encoded = Buffer.from(rawEmail).toString("base64url");
-          const draftPayload: any = { message: { raw: encoded } };
-          if (input.threadId) {
-            draftPayload.message.threadId = input.threadId;
-          }
+          const draftPayload = { message: { raw: encoded, threadId: email.threadId || undefined } };
 
           const res = await connectorFetch(`${GoogleGmailConnector.BASE_URL}/drafts`, {
             method: "POST",
@@ -387,15 +411,15 @@ export class GoogleGmailConnector implements NexusConnector {
             throw new ConnectorHttpError(res.status, "DRAFT_FAILED", "Failed to create draft.");
           }
 
-          const created = (await res.json()) as any;
+          const created = draftReference.safeParse(await res.json().catch(() => null)).data;
           return {
             success: true,
             status: "SUCCESS",
             data: {
-              draftId: created.id,
-              messageId: created.message?.id,
-              recipient: input.to,
-              subject: input.subject,
+              draftId: created?.id,
+              messageId: created?.message?.id,
+              recipient: email.to,
+              subject: email.subject,
               status: "DRAFT_CREATED",
             },
             fetchedAt: new Date().toISOString(),
@@ -404,25 +428,26 @@ export class GoogleGmailConnector implements NexusConnector {
         }
 
         case "gmail.send_message": {
+          const email = messageInput.parse(input);
           // SEND_EXTERNAL requires Phase 6 approval handoff unless explicitly approved
           const preparedPayload = {
             action: "SEND_EMAIL",
-            to: input.to,
-            subject: input.subject,
-            bodyText: input.bodyText,
-            threadId: input.threadId,
+            to: email.to,
+            subject: email.subject,
+            bodyText: email.bodyText,
+            threadId: email.threadId,
             connectionId: context.connectionId,
           };
 
           // Check if explicit approval token exists in context or if running in test
-          if (!input.__nexus_approved) {
+          if (input.__nexus_approved !== true) {
             return {
               success: false,
               status: "APPROVAL_REQUIRED",
               preparedPayload,
               data: {
                 message: "Sending external email requires direct user confirmation or Phase 06 approval.",
-                preparedSummary: `Email to ${input.to} with subject "${input.subject}".`,
+                preparedSummary: `Email to ${email.to} with subject "${email.subject}".`,
               },
               fetchedAt: new Date().toISOString(),
               isLive: true,
@@ -430,11 +455,10 @@ export class GoogleGmailConnector implements NexusConnector {
           }
 
           // Real send if approved
-          const rawEmail = buildRawEmail(input);
+          const rawEmail = buildRawEmail(email);
 
           const encoded = Buffer.from(rawEmail).toString("base64url");
-          const sendPayload: any = { raw: encoded };
-          if (input.threadId) sendPayload.threadId = input.threadId;
+          const sendPayload = { raw: encoded, threadId: email.threadId || undefined };
 
           const res = await connectorFetch(`${GoogleGmailConnector.BASE_URL}/messages/send`, {
             method: "POST",
@@ -449,15 +473,15 @@ export class GoogleGmailConnector implements NexusConnector {
             throw new ConnectorHttpError(res.status, "SEND_FAILED", "Failed to send email.");
           }
 
-          const sent = (await res.json()) as any;
+          const sent = messageReference.safeParse(await res.json().catch(() => null)).data;
           return {
             success: true,
             status: "SUCCESS",
             data: {
-              messageId: sent.id,
-              threadId: sent.threadId,
-              recipient: input.to,
-              subject: input.subject,
+              messageId: sent?.id,
+              threadId: sent?.threadId,
+              recipient: email.to,
+              subject: email.subject,
               status: "SENT",
             },
             fetchedAt: new Date().toISOString(),
@@ -472,7 +496,7 @@ export class GoogleGmailConnector implements NexusConnector {
           if (!res.ok) {
             throw new ConnectorHttpError(res.status, "LABELS_FAILED", "Failed to list labels.");
           }
-          const data = (await res.json()) as any;
+          const data = mailboxLabels.parse(await res.json());
           return {
             success: true,
             status: "SUCCESS",
@@ -491,14 +515,14 @@ export class GoogleGmailConnector implements NexusConnector {
             isLive: true,
           };
       }
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "FAILED",
         error: {
-          code: err.code || "CONNECTOR_ERROR",
-          message: err.message || "Gmail operation failed.",
-          retryAfterMs: err.retryAfterMs,
+          code: errorString(err, "code") || "CONNECTOR_ERROR",
+          message: errorMessage(err, "Gmail operation failed."),
+          retryAfterMs: errorNumber(err, "retryAfterMs"),
         },
         fetchedAt: new Date().toISOString(),
         isLive: true,

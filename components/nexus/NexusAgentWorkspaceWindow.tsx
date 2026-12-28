@@ -1,46 +1,27 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
+import { useExecutionElapsed } from "./use-execution-elapsed";
 import { useNexus } from "@/lib/nexus/store";
 import {
   Activity,
-  AlertTriangle,
-  ArrowRight,
   Bot,
   CheckCircle2,
-  ChevronDown,
   ChevronRight,
-  Code2,
-  Copy,
-  Cpu,
-  Download,
-  ExternalLink,
-  Eye,
   FileCheck2,
-  FileText,
-  Globe,
-  Layers,
   Lock,
   Maximize2,
   Minimize2,
   Minus,
-  Network,
   OctagonX,
-  Play,
   Plug,
   RefreshCw,
-  Search,
-  Shield,
   ShieldAlert,
-  ShieldCheck,
   Sparkles,
   Terminal,
-  Wifi,
   X,
-  Zap,
 } from "lucide-react";
 import { NexusMark } from "./Primitives";
-import type { Artifact, ExecutionTimelineEvent, ToolRouteItem } from "@/lib/nexus/types";
 
 /** Tool outputs can be tens of KB; the dispatch card only previews the start. */
 const MAX_PAYLOAD_PREVIEW_CHARS = 4000;
@@ -58,12 +39,12 @@ export default function NexusAgentWorkspaceWindow() {
   const workspaces = useNexus((s) => s.workspaces);
   const workspaceId = useNexus((s) => s.workspaceId);
 
-  const agentWorkspaceOpen = useNexus((s) => (s as any).agentWorkspaceOpen ?? false);
-  const setAgentWorkspaceOpen = useNexus((s) => (s as any).setAgentWorkspaceOpen);
-  const agentWorkspaceMinimized = useNexus((s) => (s as any).agentWorkspaceMinimized ?? false);
-  const setAgentWorkspaceMinimized = useNexus((s) => (s as any).setAgentWorkspaceMinimized);
-  const setResultWindowOpen = useNexus((s) => (s as any).setResultWindowOpen);
-  const cancelCurrentExecution = useNexus((s) => (s as any).cancelCurrentExecution);
+  const agentWorkspaceOpen = useNexus((s) => s.agentWorkspaceOpen ?? false);
+  const setAgentWorkspaceOpen = useNexus((s) => s.setAgentWorkspaceOpen);
+  const agentWorkspaceMinimized = useNexus((s) => s.agentWorkspaceMinimized ?? false);
+  const setAgentWorkspaceMinimized = useNexus((s) => s.setAgentWorkspaceMinimized);
+  const setResultWindowOpen = useNexus((s) => s.setResultWindowOpen);
+  const cancelCurrentExecution = useNexus((s) => s.cancelCurrentExecution);
 
   const [isMaximized, setIsMaximized] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
@@ -79,13 +60,14 @@ export default function NexusAgentWorkspaceWindow() {
 
   // Center on mount
   useEffect(() => {
-    if (typeof window !== "undefined") {
+    const frame = requestAnimationFrame(() => {
       const defaultW = Math.min(720, window.innerWidth - 60);
       const defaultH = Math.min(540, window.innerHeight - 140);
       const defaultX = Math.max(30, Math.floor((window.innerWidth - defaultW) / 2));
       const defaultY = Math.max(90, Math.floor((window.innerHeight - defaultH) / 2 - 20));
       setBounds({ x: defaultX, y: defaultY, w: defaultW, h: defaultH });
-    }
+    });
+    return () => cancelAnimationFrame(frame);
   }, []);
 
   // Dragging logic
@@ -169,21 +151,7 @@ export default function NexusAgentWorkspaceWindow() {
     window.addEventListener("pointerup", handlePointerUp);
   };
 
-  // Live timer
-  const [elapsedMs, setElapsedMs] = useState(0);
-  useEffect(() => {
-    if (!execution?.startedAt) return;
-    const start = new Date(execution.startedAt).getTime();
-    const isRunning = !["complete", "rejected"].includes(execution.phase);
-    if (!isRunning) {
-      setElapsedMs(Math.max(100, Date.now() - start));
-      return;
-    }
-    const timer = setInterval(() => {
-      setElapsedMs(Math.max(0, Date.now() - start));
-    }, 100);
-    return () => clearInterval(timer);
-  }, [execution?.startedAt, execution?.phase]);
+  const elapsedMs = useExecutionElapsed(execution, agentWorkspaceOpen && !agentWorkspaceMinimized);
 
   const formattedTimer = useMemo(() => {
     const totalSec = Math.floor(elapsedMs / 1000);
@@ -221,7 +189,7 @@ export default function NexusAgentWorkspaceWindow() {
         color: "#00E5FF",
       };
     });
-  }, [execution?.agentIds, execution?.specialistName, execution?.specialistRole, workforce]);
+  }, [execution, workforce]);
 
   const activeAgent = useMemo(() => {
     if (!selectedAgentTab) return resolvedAgents[0];
@@ -426,7 +394,7 @@ export default function NexusAgentWorkspaceWindow() {
                     )}
                   </div>
                   {route.message && <p className="tool-route-desc">{route.message}</p>}
-                  {route.data && (
+                  {route.data != null && (
                     <div className="tool-route-payload">
                       <pre>{JSON.stringify(route.data, null, 2).slice(0, MAX_PAYLOAD_PREVIEW_CHARS)}</pre>
                     </div>

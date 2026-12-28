@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import type { ReactNode } from "react";
 import { X } from "lucide-react";
@@ -21,6 +21,8 @@ export interface NexusDialogProps {
   className?: string;
 }
 
+const subscribeToHydration = () => () => {};
+
 export function NexusDialog({
   open,
   isOpen,
@@ -37,13 +39,11 @@ export function NexusDialog({
   className = "",
 }: NexusDialogProps) {
   const isVisible = open ?? isOpen ?? false;
-  const [mounted, setMounted] = useState(false);
+  const mounted = useSyncExternalStore(subscribeToHydration, () => true, () => false);
+  const titleId = useId();
+  const descriptionId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
 
   // Body scroll lock & focus management
   useEffect(() => {
@@ -139,8 +139,8 @@ export function NexusDialog({
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-labelledby={title ? "nexus-dialog-title" : undefined}
-        aria-describedby={description ? "nexus-dialog-description" : undefined}
+        aria-labelledby={title ? titleId : undefined}
+        aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
         className={`nexus-dialog-shell nexus-dialog-${size} ${className}`}
         onClick={e => e.stopPropagation()}
@@ -157,12 +157,12 @@ export function NexusDialog({
             <div className="nexus-dialog-header-text">
               {eyebrow && <span className="nexus-dialog-eyebrow">{eyebrow}</span>}
               {title && (
-                <h2 id="nexus-dialog-title" className="nexus-dialog-title">
+                <h2 id={titleId} className="nexus-dialog-title">
                   {title}
                 </h2>
               )}
               {description && (
-                <div id="nexus-dialog-description" className="nexus-dialog-description">
+                <div id={descriptionId} className="nexus-dialog-description">
                   {description}
                 </div>
               )}

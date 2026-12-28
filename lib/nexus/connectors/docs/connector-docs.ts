@@ -21,6 +21,7 @@ export interface ConnectorDocumentation {
     label: string;
     placeholder: string;
     secret?: boolean;
+    optional?: boolean;
     helpText: string;
   }>;
   testingTip: string;
@@ -32,6 +33,51 @@ export interface ConnectorDocumentation {
 }
 
 export const CONNECTOR_DOCS: Record<string, ConnectorDocumentation> = {
+  mcp_server: {
+    key: "mcp_server",
+    name: "Model Context Protocol (MCP) Server",
+    category: "DEVELOPMENT",
+    authType: "BEARER_TOKEN",
+    portalName: "MCP transport specification",
+    portalUrl: "https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http",
+    overview: "Connect a trusted Streamable HTTP server. Your workspace chooses which agents can list its tools and request calls. Each call waits for your approval.",
+    quickSteps: [
+      {
+        title: "Get the server endpoint",
+        description: "Copy the server’s Streamable HTTP URL and a bearer token if your server requires one.",
+      },
+      {
+        title: "Verify the connection",
+        description: "Open Integrations and connect the MCP server. Enter its endpoint and the optional token.",
+      },
+      {
+        title: "Grant agent access",
+        description: "Open Permissions on the connection and enable the tools each agent needs. Review the target tool and arguments in Approvals before allowing a call.",
+      },
+    ],
+    requiredScopes: [],
+    credentialFields: [
+      {
+        fieldKey: "endpoint",
+        label: "MCP server URL",
+        placeholder: "https://tools.example.com/mcp",
+        helpText: "Enter the HTTPS Streamable HTTP endpoint. For a local server, an operator can set NEXUS_MCP_LOCAL_ENDPOINT to its exact HTTP loopback URL.",
+      },
+      {
+        fieldKey: "accessToken",
+        label: "Bearer token",
+        placeholder: "Paste a token if your server requires one",
+        secret: true,
+        optional: true,
+        helpText: "Use an access token issued by the MCP server. NEXUS stores it encrypted.",
+      },
+    ],
+    testingTip: "Verify and connect checks server access and reads its tool list. It leaves tool execution for the Approvals screen.",
+    supportedTools: [
+      { key: "mcp.list_tools", name: "List MCP tools", description: "Read the tool names and input schemas." },
+      { key: "mcp.call_tool", name: "Request MCP tool call", description: "Review a specific tool and its arguments before allowing it to run." },
+    ],
+  },
   google_gmail: {
     key: "google_gmail",
     name: "Gmail (Google Workspace)",
@@ -768,7 +814,7 @@ export const CONNECTOR_DOCS: Record<string, ConnectorDocumentation> = {
         helpText: "Permanent System User Token from Meta Business Manager.",
       },
     ],
-    testingTip: "NEXUS calls `graph.facebook.com/v19.0/{phone-number-id}` to verify phone number registration status.",
+    testingTip: "Verify and connect checks the registered phone number with Meta’s Graph API. It does not send a message.",
     supportedTools: [
       { key: "whatsapp_send_text_message", name: "Send Text Message", description: "Deliver direct messages to recipient WhatsApp numbers." },
       { key: "whatsapp_send_template", name: "Send Template Message", description: "Dispatch pre-approved transactional WhatsApp templates." },

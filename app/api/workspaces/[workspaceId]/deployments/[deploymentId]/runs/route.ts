@@ -1,33 +1,24 @@
-import { NextRequest, NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/auth/server";
+import { apiUser, failure, json } from "@/lib/auth/http";
+import { requireWorkspaceAccess } from "@/lib/workspaces/authorization";
 import { prisma } from "@/lib/prisma";
 
 export const runtime = "nodejs";
 
 export async function GET(
-  req: NextRequest,
+  _req: Request,
   { params }: { params: Promise<{ workspaceId: string; deploymentId: string }> }
 ) {
   try {
-    const user = await getCurrentUser();
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
+    const user = await apiUser();
     const { workspaceId, deploymentId } = await params;
-
-    // Verify workspace membership
-    const membership = await prisma.workspaceMember.findFirst({
-      where: { workspaceId, userId: user.id, status: "ACTIVE" },
-    });
-    if (!membership) {
-      return NextResponse.json({ error: "Access denied" }, { status: 403 });
-    }
+    await requireWorkspaceAccess(user.id, workspaceId);
 
     const runs = await prisma.agentRun.findMany({
       where: {
         workspaceId,
         agentDeploymentId: deploymentId,
+        command: { userId: user.id },
+        agentDeployment: { workspaceId },
       },
       orderBy: { createdAt: "desc" },
       take: 25,
@@ -48,6 +39,7 @@ export async function GET(
     const runIds = runs.map((r) => r.id);
     const toolExecutions = await prisma.toolExecution.findMany({
       where: {
+        workspaceId,
         agentRunId: { in: runIds },
       },
       select: {
@@ -86,9 +78,8 @@ export async function GET(
       tools: toolMap.get(r.id) || [],
     }));
 
-    return NextResponse.json({ runs: enrichedRuns });
-  } catch (error: any) {
-    console.error("[AgentRuns API Error]:", error);
-    return NextResponse.json({ error: error.message || "Failed to fetch runs" }, { status: 500 });
+    return json({ runs: enrichedRuns });
+  } catch (error) {
+    return failure(error);
   }
 }

@@ -7,6 +7,7 @@ import {
   ConnectorConnectionTestResult,
 } from "../../core/types";
 import { connectorFetch } from "../../core/http-client";
+import { errorMessage } from "@/lib/error-message";
 
 export class WikipediaConnector implements NexusConnector {
   readonly key = "public_wikipedia";
@@ -41,7 +42,7 @@ export class WikipediaConnector implements NexusConnector {
         };
       }
 
-      const data = (await res.json()) as any;
+      const data: { title?: string } = await res.json();
       return {
         success: true,
         status: "CONNECTED",
@@ -49,12 +50,12 @@ export class WikipediaConnector implements NexusConnector {
         latencyMs: Date.now() - startTime,
         message: `Verified Wikipedia knowledge connection (${data.title || "Active"}).`,
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "ERROR",
         latencyMs: Date.now() - startTime,
-        error: err.message,
+        error: errorMessage(err, ""),
       };
     }
   }
@@ -99,14 +100,13 @@ export class WikipediaConnector implements NexusConnector {
   async executeTool(
     toolKey: string,
     context: ConnectorExecutionContext,
-    input: any
+    input: Record<string, unknown>
   ): Promise<ConnectorToolResult> {
-    const startTime = Date.now();
 
     try {
       switch (toolKey) {
         case "wikipedia.search": {
-          const query = input.query.trim();
+          const query = String(input.query || "").trim();
           const limit = input.limit || 5;
 
           const url = `${WikipediaConnector.API_URL}?action=query&list=search&srsearch=${encodeURIComponent(
@@ -122,10 +122,10 @@ export class WikipediaConnector implements NexusConnector {
             throw new Error(`Wikipedia search API returned HTTP ${res.status}`);
           }
 
-          const data = (await res.json()) as any;
+          const data: { query?: { search?: { title: string; snippet?: string; pageid?: number; wordcount?: number }[] } } = await res.json();
           const searchItems = data.query?.search || [];
 
-          const results = searchItems.map((item: any) => ({
+          const results = searchItems.map((item) => ({
             title: item.title,
             snippet: (item.snippet || "").replace(/<[^>]+>/g, "").trim(),
             pageId: item.pageid,
@@ -147,7 +147,7 @@ export class WikipediaConnector implements NexusConnector {
         }
 
         case "wikipedia.summary": {
-          const rawTitle = input.title.trim().replace(/ /g, "_");
+          const rawTitle = String(input.title || "").trim().replace(/ /g, "_");
           const url = `${WikipediaConnector.SUMMARY_URL}/${encodeURIComponent(rawTitle)}`;
 
           const res = await connectorFetch(url, {
@@ -172,7 +172,7 @@ export class WikipediaConnector implements NexusConnector {
             throw new Error(`Wikipedia summary API returned HTTP ${res.status}`);
           }
 
-          const data = (await res.json()) as any;
+          const data: { title?: string; description?: string; extract?: string; content_urls?: { desktop?: { page?: string } }; thumbnail?: { source?: string } } = await res.json();
 
           return {
             success: true,
@@ -202,13 +202,13 @@ export class WikipediaConnector implements NexusConnector {
             isLive: false,
           };
       }
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "FAILED",
         error: {
           code: "EXECUTION_FAILED",
-          message: err.message || "Wikipedia operation failed.",
+          message: errorMessage(err, "Wikipedia operation failed."),
         },
         fetchedAt: new Date().toISOString(),
         isLive: false,

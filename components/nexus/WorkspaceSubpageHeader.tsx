@@ -1,61 +1,31 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { featureAvailable } from "@/lib/nexus/product-profile";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { Bot, Brain, Briefcase, Building2, ChevronRight, Cpu, Landmark, Network, PackageSearch, Plug, Rocket, Settings, ShieldCheck, Sparkles, Sun, Users, Workflow } from "lucide-react";
+import { LayoutGrid, Bot, Brain, Briefcase, Building2, Cpu, FileText, HardHat, Landmark, PackageSearch, Plug, Rocket, Settings, ShieldCheck, ShoppingCart, Sparkles, Sun, Users, Workflow } from "lucide-react";
 import type { WorkspaceViewModel } from "@/lib/workspaces/types";
 import { NexusMark } from "./Primitives";
 import HelpButton from "./HelpButton";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { userName } from "@/lib/auth/types";
-import { SETUP_PROGRESS_EVENT, TOUR_STEP_IDS, countDone, normaliseProgress } from "@/lib/ai/setup-tour";
 
-/** How many Getting started tour steps are done in this workspace (null until loaded). */
-function useTourDoneCount(workspaceId: string): number | null {
-  const [done, setDone] = useState<number | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    fetch(`/api/workspaces/${workspaceId}/setup/progress`)
-      .then((res) => (res.ok ? (res.json() as Promise<{ done?: unknown }>) : null))
-      .then((data) => {
-        if (!cancelled && typeof data?.done === "number") setDone(data.done);
-      })
-      .catch(() => {
-        // The indicator is optional; the menu item still works without it.
-      });
-    const onSaved = (event: Event) => {
-      const detail = (event as CustomEvent<{ workspaceId?: string; progress?: unknown }>).detail;
-      if (detail?.workspaceId === workspaceId) setDone(countDone(normaliseProgress(detail.progress)));
-    };
-    window.addEventListener(SETUP_PROGRESS_EVENT, onSaved);
-    return () => {
-      cancelled = true;
-      window.removeEventListener(SETUP_PROGRESS_EVENT, onSaved);
-    };
-  }, [workspaceId]);
-  return done;
-}
-
-/** Product Finder is a test feature for the NEXUS Owner only; the server decides. Admins ask once per page. */
-function useProductFinderVisible(isAdmin: boolean): boolean {
+/** The server decides who can open Product Finder. */
+function useProductFinderVisible(userId: string | undefined): boolean {
   const [visible, setVisible] = useState(false);
   useEffect(() => {
-    if (!isAdmin || !featureAvailable("product-finder")) return;
-    let cancelled = false;
-    fetch("/api/product-finder/access")
+    if (!userId || !featureAvailable("product-finder")) return;
+    const controller = new AbortController();
+    fetch("/api/product-finder/access", { signal: controller.signal })
       .then((res) => (res.ok ? (res.json() as Promise<{ canSwitch?: unknown }>) : null))
       .then((data) => {
-        if (!cancelled) setVisible(data?.canSwitch === true);
+        if (!controller.signal.aborted) setVisible(data?.canSwitch === true);
       })
       .catch(() => {
         // Hidden unless the server says yes.
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [isAdmin]);
+    return () => controller.abort();
+  }, [userId]);
   return visible;
 }
 
@@ -64,237 +34,142 @@ function useRealEstateVisible(workspaceId: string): boolean {
   const [visible, setVisible] = useState(false);
   useEffect(() => {
     if (!featureAvailable("real-estate")) return;
-    let cancelled = false;
-    fetch(`/api/workspaces/${workspaceId}/packs`)
+    const controller = new AbortController();
+    fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/packs`, { signal: controller.signal })
       .then((res) => (res.ok ? (res.json() as Promise<{ packs?: Array<{ key?: unknown; enabled?: unknown }> }>) : null))
       .then((data) => {
-        if (!cancelled) setVisible(Boolean(data?.packs?.some((p) => p.key === "property_agent" && p.enabled === true)));
+        if (!controller.signal.aborted) setVisible(Boolean(data?.packs?.some((p) => p.key === "property_agent" && p.enabled === true)));
       })
       .catch(() => {
         // Hidden unless the server says the pack is on.
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [workspaceId]);
   return visible;
 }
 
-interface WorkspaceSubpageHeaderProps {
-  workspace: WorkspaceViewModel;
-  activeTab: "setup" | "today" | "systems" | "workforce" | "catalogue" | "ai" | "connections" | "approvals" | "members" | "settings" | "second-brain" | "packs" | "boardroom" | "product-finder" | "real-estate";
-}
+type WorkspaceSection =
+  | "setup" | "today" | "systems" | "workforce" | "catalogue" | "ai" | "connections"
+  | "approvals" | "members" | "settings" | "second-brain" | "packs" | "boardroom"
+  | "product-finder" | "real-estate" | "invoices" | "shopping" | "safety";
 
 export default function WorkspaceSubpageHeader({
   workspace,
   activeTab,
-}: WorkspaceSubpageHeaderProps) {
-  const pathname = usePathname();
+}: {
+  workspace: WorkspaceViewModel;
+  activeTab: WorkspaceSection;
+}) {
   const { user } = useAuth();
-
+  const [expanded, setExpanded] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const navRef = useRef<HTMLElement>(null);
   const isPersonal = workspace.type === "PERSONAL";
-  const tourDone = useTourDoneCount(workspace.id);
-  const finderVisible = useProductFinderVisible(user?.isAdmin === true);
+  const finderVisible = useProductFinderVisible(user?.id);
   const realEstateVisible = useRealEstateVisible(workspace.id);
+  const prefix = `/app/w/${encodeURIComponent(workspace.id)}`;
 
   const navItems = [
-    {
-      id: "setup",
-      label: "Getting started",
-      // Once the tour has begun, the menu item resumes it.
-      href: tourDone ? `/app/w/${workspace.id}/setup?step=tour` : `/app/w/${workspace.id}/setup`,
-      icon: Rocket,
-      active: activeTab === "setup",
-      badge: tourDone === null ? undefined : `${tourDone}/${TOUR_STEP_IDS.length}`,
-    },
-    {
-      id: "today",
-      label: "Today",
-      href: `/app/w/${workspace.id}/today`,
-      icon: Sun,
-      active: activeTab === "today",
-    },
-    // Business Systems is for business workspaces only.
-    ...(isPersonal
-      ? []
-      : [
-          {
-            id: "systems",
-            label: "Business Systems",
-            href: `/app/w/${workspace.id}/systems`,
-            icon: Workflow,
-            active: activeTab === "systems",
-          },
-        ]),
-    {
-      id: "3d",
-      label: "Workspace home",
-      href: `/app/w/${workspace.id}`,
-      icon: Network,
-      active: false,
-    },
-    {
-      id: "workforce",
-      label: "AI Workforce",
-      href: `/app/w/${workspace.id}/workforce`,
-      icon: Bot,
-      active: activeTab === "workforce",
-    },
-    {
-      id: "catalogue",
-      label: "Agent Catalogue",
-      href: `/app/w/${workspace.id}/workforce/catalogue`,
-      icon: Sparkles,
-      active: activeTab === "catalogue",
-    },
-    {
-      id: "ai",
-      label: "AI Setup",
-      href: `/app/w/${workspace.id}/ai`,
-      icon: Cpu,
-      active: activeTab === "ai",
-    },
-    {
-      id: "second-brain",
-      label: "Second Brain",
-      href: `/app/w/${workspace.id}/second-brain`,
-      icon: Brain,
-      active: activeTab === "second-brain",
-    },
-    ...(featureAvailable("packs") ? [{
-      id: "packs",
-      label: "Industry workspace",
-      href: `/app/w/${workspace.id}/packs`,
-      icon: Briefcase,
-      active: activeTab === "packs",
-    }] : []),
-    ...(realEstateVisible
-      ? [
-          {
-            id: "real-estate",
-            label: "Real Estate Automator",
-            href: `/app/w/${workspace.id}/real-estate`,
-            icon: Building2,
-            active: activeTab === "real-estate",
-          },
-        ]
+    { id: "today", label: "Today", icon: Sun },
+    { id: "workforce", label: "AI Workforce", icon: Bot },
+    { id: "catalogue", path: "workforce/catalogue", label: "Agent Catalogue", icon: Sparkles },
+    { id: "connections", label: "Integrations", icon: Plug },
+    { id: "second-brain", label: "Second Brain", icon: Brain },
+    { id: "approvals", label: "Approvals", icon: ShieldCheck },
+    ...(isPersonal ? [] : [{ id: "systems", label: "Business Systems", icon: Workflow }]),
+    { id: "boardroom", label: "Boardroom", icon: Landmark },
+    { id: "invoices", label: "Invoices", icon: FileText },
+    { id: "shopping", label: "Shopping List", icon: ShoppingCart },
+    ...(featureAvailable("packs") ? [{ id: "packs", label: "Industry Workspace", icon: Briefcase }] : []),
+    ...(featureAvailable("safety") ? [{ id: "safety", label: "Site Safety", icon: HardHat }] : []),
+    ...(realEstateVisible || activeTab === "real-estate"
+      ? [{ id: "real-estate", label: "Real Estate", icon: Building2 }]
       : []),
-    {
-      id: "boardroom",
-      label: "Boardroom",
-      href: `/app/w/${workspace.id}/boardroom`,
-      icon: Landmark,
-      active: activeTab === "boardroom",
-    },
-    ...(finderVisible
-      ? [
-          {
-            id: "product-finder",
-            label: "Product Finder",
-            href: `/app/w/${workspace.id}/product-finder`,
-            icon: PackageSearch,
-            active: activeTab === "product-finder",
-          },
-        ]
+    ...(finderVisible || activeTab === "product-finder"
+      ? [{ id: "product-finder", label: "Product Finder", icon: PackageSearch }]
       : []),
-    {
-      id: "connections",
-      label: "Integrations",
-      href: `/app/w/${workspace.id}/connections`,
-      icon: Plug,
-      active: activeTab === "connections",
-    },
-    {
-      id: "approvals",
-      label: "Approvals",
-      href: `/app/w/${workspace.id}/approvals`,
-      icon: ShieldCheck,
-      active: activeTab === "approvals",
-    },
-    {
-      id: "members",
-      label: "Members",
-      href: `/app/w/${workspace.id}/members`,
-      icon: Users,
-      active: activeTab === "members",
-    },
-    {
-      id: "settings",
-      label: "Settings",
-      href: `/app/w/${workspace.id}/settings`,
-      icon: Settings,
-      active: activeTab === "settings",
-    },
+    { id: "setup", path: "setup?step=resume", label: "Getting Started", icon: Rocket },
+    { id: "ai", label: "AI Setup", icon: Cpu },
+    { id: "members", label: "Members", icon: Users },
+    { id: "settings", label: "Settings", icon: Settings },
   ];
 
+  useEffect(() => {
+    const nav = navRef.current;
+    const link = nav?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!nav || !link) return;
+    const reveal = () => {
+      if (expanded) return;
+      const bounds = nav.getBoundingClientRect();
+      const current = link.getBoundingClientRect();
+      if (current.top < bounds.top || current.bottom > bounds.bottom) {
+        nav.scrollTop += current.top - bounds.top - (nav.clientHeight - current.height) / 2;
+      }
+      if (current.left < bounds.left || current.right > bounds.right) {
+        nav.scrollLeft += current.left - bounds.left - (nav.clientWidth - current.width) / 2;
+      }
+    };
+    const observer = new ResizeObserver(reveal);
+    observer.observe(nav);
+    reveal();
+    return () => observer.disconnect();
+  }, [activeTab, expanded, finderVisible, realEstateVisible]);
+
   return (
-    <header className="workspace-subpage-nav">
-      {/* Brand & Breadcrumb */}
+    <header
+      className="workspace-subpage-nav"
+      onKeyDown={event => {
+        if (expanded && event.key === "Escape") {
+          setExpanded(false);
+          toggle.current?.focus();
+        }
+      }}
+    >
       <div className="subpage-nav-left">
-        <Link href="/app?all=1" className="subpage-nav-brand" aria-label="NEXUS Global View">
+        <Link href="/app?all=1" className="subpage-nav-brand" aria-label="All workspaces">
           <NexusMark size={22} />
           <span>NEXUS</span>
         </Link>
-        <span className="subpage-nav-divider">/</span>
-        <Link href={`/app/w/${workspace.id}`} className="subpage-nav-workspace">
+        <span className="subpage-nav-divider" aria-hidden="true">/</span>
+        <Link href={prefix} className="subpage-nav-workspace" title="Open workspace home">
           <span>{workspace.name}</span>
           <span className={`subpage-ws-badge ${isPersonal ? "personal" : "business"}`}>
             {workspace.type}
           </span>
         </Link>
       </div>
-
-      {/* Navigation Segmented Tabs */}
-      <nav className="subpage-nav-tabs" aria-label="Workspace Sections" style={{ minWidth: 0, overflowX: "auto" }}>
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          return (
-            <Link
-              key={item.id}
-              href={item.href}
-              prefetch={false}
-              aria-current={item.active ? "page" : undefined}
-              className={`subpage-tab-link ${item.active ? "active" : ""}`}
-            >
-              <Icon size={14} />
-              <span>{item.label}</span>
-              {"badge" in item && item.badge && (
-                <span
-                  aria-label={`${item.badge} steps done`}
-                  style={{
-                    fontSize: "10px",
-                    fontWeight: 700,
-                    padding: "1px 6px",
-                    borderRadius: "999px",
-                    background: "rgba(78, 205, 196, 0.15)",
-                    color: "#4ecdc4",
-                  }}
-                >
-                  {item.badge}
-                </span>
-              )}
-            </Link>
-          );
-        })}
+      <button
+        type="button" ref={toggle} className="sections-toggle"
+        aria-controls="workspace-sections" aria-expanded={expanded}
+        aria-label="All workspace sections" title="All workspace sections"
+        onClick={() => setExpanded(value => !value)}
+      >
+        <LayoutGrid size={17} aria-hidden="true" />
+        <span>Sections</span>
+      </button>
+      <nav id="workspace-sections" ref={navRef} className={`subpage-nav-tabs${expanded ? " expanded" : ""}`} aria-label="Workspace sections">
+        {navItems.map(({ id, path, label, icon: Icon }) => (
+          <Link
+            key={id}
+            href={`${prefix}/${path ?? id}`}
+            prefetch={false}
+            onClick={() => setExpanded(false)}
+            data-section={id}
+            aria-current={id === activeTab ? "page" : undefined}
+            className={`subpage-tab-link ${id === activeTab ? "active" : ""}`}
+          >
+            <Icon size={15} aria-hidden="true" />
+            <span>{label}</span>
+          </Link>
+        ))}
       </nav>
-
-      {/* Right Controls */}
       <div className="subpage-nav-right">
         <HelpButton />
-        <Link
-          href={`/app/w/${workspace.id}`}
-          className="subpage-3d-button"
-          title="Open workspace home"
-        >
-          <Network size={14} />
-          <span>Home</span>
-          <ChevronRight size={12} />
-        </Link>
         {user && (
           <Link
             href="/app/profile"
             className="subpage-user-avatar"
-            title={`${userName(user)} · Edit Profile`}
+            aria-label={`Edit profile for ${userName(user)}`}
           >
             {userName(user).slice(0, 1).toUpperCase()}
           </Link>

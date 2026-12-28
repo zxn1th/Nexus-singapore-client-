@@ -1,5 +1,6 @@
 "use client";
 
+import { errorMessage } from "@/lib/error-message";
 import { useEffect, useState } from "react";
 import { MessageCircle } from "lucide-react";
 import { useNexusToast } from "@/components/nexus/ui";
@@ -47,8 +48,8 @@ export default function TelegramChatCard({ workspaceId, telegramConnected }: { w
         title: enabled ? "Telegram chat is on" : "Telegram chat is off",
         description: enabled ? "Your bot just sent you a hello. Message it and NEXUS answers from this PC." : undefined,
       });
-    } catch (err: any) {
-      addToast({ type: "error", title: "Not changed", description: err.message });
+    } catch (err) {
+      addToast({ type: "error", title: "Not changed", description: errorMessage(err) });
     } finally {
       setBusy(false);
     }

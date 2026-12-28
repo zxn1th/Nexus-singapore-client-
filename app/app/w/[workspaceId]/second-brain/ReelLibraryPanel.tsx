@@ -1,5 +1,8 @@
 "use client";
 
+import { startPageRequest } from "@/components/nexus/start-page-request";
+
+import { errorMessage } from "@/lib/error-message";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Film, FolderUp, PauseCircle, PlayCircle, Trash2, UploadCloud, AlertCircle } from "lucide-react";
 import { NexusButton, useNexusToast } from "@/components/nexus/ui";
@@ -51,8 +54,8 @@ function relativePath(file: File): string {
   return ((file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name).replace(/\\/g, "/");
 }
 
-async function readJson(res: Response) {
-  const data = (await res.json().catch(() => ({}))) as any;
+async function readJson<T = object>(res: Response): Promise<Partial<T>> {
+  const data = (await res.json().catch(() => ({}))) as Partial<T> & { error?: string };
   if (!res.ok) throw new Error(data.error || "The request failed.");
   return data;
 }
@@ -65,13 +68,15 @@ function uploadOne(url: string, file: File, caption: string | null, onProgress: 
     if (caption) xhr.setRequestHeader("x-reel-caption", encodeURIComponent(caption));
     xhr.upload.onprogress = (e) => onProgress(e.loaded);
     xhr.onload = () => {
-      let data: any = {};
+      let data: { id?: string; duplicate?: boolean; error?: string } = {};
       try {
         data = JSON.parse(xhr.responseText || "{}");
       } catch {
         // keep the empty object
       }
-      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+      if (xhr.status >= 200 && xhr.status < 300 && typeof data.id === "string") {
+        resolve({ id: data.id, duplicate: data.duplicate === true });
+      }
       else reject(new Error(data.error || `Upload failed (HTTP ${xhr.status}).`));
     };
     xhr.onerror = () => reject(new Error("Upload failed. Is NEXUS still running?"));
@@ -91,18 +96,19 @@ export default function ReelLibraryPanel({ workspaceId }: { workspaceId: string 
   const [busyId, setBusyId] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     try {
-      const data = await readJson(await fetch(base, { cache: "no-store" }));
+      const data = await readJson<{ items?: LibraryItem[] }>(await fetch(base, { cache: "no-store", signal }));
+      if (signal?.aborted) return;
       setItems(data.items || []);
       setError(null);
-    } catch (err: any) {
-      setError(err.message || "Could not load the reels library.");
+    } catch (err) {
+      if (!signal?.aborted) setError(errorMessage(err, "Could not load the reels library."));
     }
   }, [base]);
 
   useEffect(() => {
-    void load();
+    return startPageRequest(signal => void load(signal));
   }, [load]);
 
   useEffect(() => {
@@ -158,8 +164,8 @@ export default function ReelLibraryPanel({ workspaceId }: { workspaceId: string 
           await readJson(await fetch(`${base}/${res.id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "caption", caption: p.caption }) }));
         }
         if (!res.duplicate) added += 1;
-      } catch (err: any) {
-        failures.push(`${p.title}: ${err.message}`);
+      } catch (err) {
+        failures.push(`${p.title}: ${errorMessage(err)}`);
       }
       sentBefore += p.size;
     }
@@ -173,8 +179,8 @@ export default function ReelLibraryPanel({ workspaceId }: { workspaceId: string 
     setBusyId(id);
     try {
       await readJson(await task());
-    } catch (err: any) {
-      addToast({ type: "error", title: failTitle, description: err.message });
+    } catch (err) {
+      addToast({ type: "error", title: failTitle, description: errorMessage(err) });
     } finally {
       setBusyId(null);
       void load();

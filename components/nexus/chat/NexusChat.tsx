@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { History, Loader2, Mic, Plus, Send, ShieldCheck, X } from "lucide-react";
+import { History, Loader2, Mic, Plus, Send, ShieldCheck } from "lucide-react";
 import NexusMarkdownRenderer from "@/components/nexus/NexusMarkdownRenderer";
 
 /**
@@ -53,7 +53,7 @@ function whenText(iso: string): string {
     : d.toLocaleDateString("en-SG", { day: "numeric", month: "short" });
 }
 
-export default function NexusChat({ workspaceId, compact = false, onClose }: { workspaceId: string; compact?: boolean; onClose?: () => void }) {
+export default function NexusChat({ workspaceId, compact = false }: { workspaceId: string; compact?: boolean }) {
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [history, setHistory] = useState<ConversationSummary[]>([]);
@@ -65,13 +65,15 @@ export default function NexusChat({ workspaceId, compact = false, onClose }: { w
   const [needsApproval, setNeedsApproval] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  const openingChat = useRef<AbortController | null>(null);
+  const [loadingChat, setLoadingChat] = useState(false);
 
-  const loadHistory = useCallback(async () => {
+  const loadHistory = useCallback(async (signal?: AbortSignal) => {
     try {
-      const res = await fetch(`/api/nexus/conversations?workspaceId=${encodeURIComponent(workspaceId)}`);
+      const res = await fetch(`/api/nexus/conversations?workspaceId=${encodeURIComponent(workspaceId)}`, { signal });
       if (!res.ok) return;
       const data = (await res.json()) as { conversations: ConversationSummary[] };
-      setHistory(data.conversations || []);
+      if (!signal?.aborted) setHistory(data.conversations || []);
     } catch {
       // The list is optional; the chat still works without it.
     }
@@ -79,18 +81,29 @@ export default function NexusChat({ workspaceId, compact = false, onClose }: { w
 
   const openChat = useCallback(
     async (id: string) => {
+      openingChat.current?.abort();
+      const controller = new AbortController();
+      openingChat.current = controller;
+      setLoadingChat(true);
       setError(null);
       try {
-        const res = await fetch(`/api/nexus/conversations/${encodeURIComponent(id)}`);
+        const res = await fetch(`/api/nexus/conversations/${encodeURIComponent(id)}`, { signal: controller.signal });
         if (!res.ok) throw new Error("That chat could not be opened.");
         const data = (await res.json()) as { conversation: { id: string; messages: ChatMessage[] } };
+        if (controller.signal.aborted) return;
         setConversationId(data.conversation.id);
         setMessages(data.conversation.messages || []);
         writeLastChat(workspaceId, data.conversation.id);
         setShowHistory(false);
       } catch (err) {
+        if (controller.signal.aborted) return;
         writeLastChat(workspaceId, null);
         setError(err instanceof Error ? err.message : "That chat could not be opened.");
+      } finally {
+        if (openingChat.current === controller) {
+          openingChat.current = null;
+          setLoadingChat(false);
+        }
       }
     },
     [workspaceId]
@@ -98,19 +111,28 @@ export default function NexusChat({ workspaceId, compact = false, onClose }: { w
 
   useEffect(() => {
     // Load past chats and reopen the last one once the panel mounts (async, after paint).
+    const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      void loadHistory();
+      void loadHistory(controller.signal);
       const last = readLastChat(workspaceId);
       if (last) void openChat(last);
     }, 0);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+      openingChat.current?.abort();
+      openingChat.current = null;
+    };
   }, [workspaceId, loadHistory, openChat]);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    endRef.current?.scrollIntoView({ block: "nearest" });
   }, [messages, busy]);
 
   const newChat = () => {
+    openingChat.current?.abort();
+    openingChat.current = null;
+    setLoadingChat(false);
     setConversationId(null);
     setMessages([]);
     setError(null);
@@ -122,7 +144,7 @@ export default function NexusChat({ workspaceId, compact = false, onClose }: { w
 
   const send = async () => {
     const message = text.trim().slice(0, MAX_MESSAGE);
-    if (!message || busy) return;
+    if (!message || busy || loadingChat) return;
     setText("");
     setError(null);
     setNeedsApproval(false);
@@ -163,21 +185,16 @@ export default function NexusChat({ workspaceId, compact = false, onClose }: { w
   const pad = compact ? "12px" : "18px";
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0, background: "#0b0d14", color: "#e2e8f0" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: `10px ${pad}`, borderBottom: "1px solid rgba(255,255,255,0.08)" }}>
-        <strong style={{ fontSize: "14px", flex: 1 }}>Chat with NEXUS</strong>
-        <button type="button" onClick={() => setShowHistory((v) => !v)} style={iconButton} aria-label="Past chats" title="Past chats">
+    <div className={`nexus-chat ${compact ? "compact" : ""}`}>
+      <header className="nexus-chat-header">
+        <h1>Chat with NEXUS</h1>
+        <button type="button" onClick={() => setShowHistory((v) => !v)} style={iconButton} aria-expanded={showHistory} aria-label="Past chats" title="Past chats">
           <History size={15} />
         </button>
-        <button type="button" onClick={newChat} style={{ ...iconButton, gap: "5px", padding: "5px 9px" }} title="New chat">
+        <button type="button" onClick={newChat} disabled={busy} style={{ ...iconButton, gap: "5px", padding: "5px 9px" }} title="New chat">
           <Plus size={14} /> New chat
         </button>
-        {onClose && (
-          <button type="button" onClick={onClose} style={iconButton} aria-label="Close chat" title="Close (Esc)">
-            <X size={15} />
-          </button>
-        )}
-      </div>
+      </header>
 
       {showHistory && (
         <div style={{ borderBottom: "1px solid rgba(255,255,255,0.08)", maxHeight: "40%", overflowY: "auto", padding: `6px ${pad}` }}>
@@ -187,6 +204,7 @@ export default function NexusChat({ workspaceId, compact = false, onClose }: { w
               key={c.id}
               type="button"
               onClick={() => void openChat(c.id)}
+              disabled={busy}
               style={{
                 display: "flex",
                 justifyContent: "space-between",
@@ -210,7 +228,8 @@ export default function NexusChat({ workspaceId, compact = false, onClose }: { w
       )}
 
       <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: pad, display: "flex", flexDirection: "column", gap: "12px" }}>
-        {messages.length === 0 && !busy && (
+        {loadingChat && <p className="nexus-chat-loading" role="status">Opening chat…</p>}
+        {messages.length === 0 && !busy && !loadingChat && (
           <div style={{ color: "#94a3b8", fontSize: "13px", lineHeight: 1.6, marginTop: "8px" }}>
             Ask NEXUS anything, the same way you would ask a person. For example:
             <ul style={{ margin: "8px 0 0", paddingLeft: "18px" }}>
@@ -227,7 +246,7 @@ export default function NexusChat({ workspaceId, compact = false, onClose }: { w
         )}
         {messages.map((m) =>
           m.role === "USER" ? (
-            <div key={m.id} style={{ alignSelf: "flex-end", maxWidth: "85%", background: "#1e293b", borderRadius: "12px 12px 2px 12px", padding: "8px 12px", fontSize: "13px", whiteSpace: "pre-wrap", lineHeight: 1.5 }}>
+            <div key={m.id} style={{ alignSelf: "flex-end", maxWidth: "85%", background: "#1e293b", borderRadius: "12px 12px 2px 12px", padding: "8px 12px", fontSize: "13px", whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: 1.5 }}>
               {m.content}
             </div>
           ) : (
@@ -294,9 +313,9 @@ export default function NexusChat({ workspaceId, compact = false, onClose }: { w
         </button>
         <button
           type="submit"
-          disabled={!text.trim() || busy}
+          disabled={!text.trim() || busy || loadingChat}
           aria-label="Send"
-          style={{ ...iconButton, height: "38px", width: "38px", justifyContent: "center", background: text.trim() && !busy ? "#4ecdc4" : "rgba(255,255,255,0.06)", color: text.trim() && !busy ? "#06070b" : "#64748b" }}
+          style={{ ...iconButton, height: "38px", width: "38px", justifyContent: "center", background: text.trim() && !busy && !loadingChat ? "#4ecdc4" : "rgba(255,255,255,0.06)", color: text.trim() && !busy && !loadingChat ? "#06070b" : "#64748b" }}
         >
           <Send size={16} />
         </button>

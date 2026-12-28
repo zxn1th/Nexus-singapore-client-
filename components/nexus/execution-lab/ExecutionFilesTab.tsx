@@ -1,8 +1,10 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import { startPageRequest } from "@/components/nexus/start-page-request";
+
+import { errorMessage } from "@/lib/error-message";
+import React, { useState, useEffect, useEffectEvent } from "react";
 import {
-  Folder,
   File,
   FileCode,
   FileText,
@@ -11,13 +13,10 @@ import {
   Trash2,
   RefreshCw,
   Plus,
-  Eye,
   Check,
   Copy,
-  AlertCircle,
   FolderOpen,
   X,
-  Sparkles,
 } from "lucide-react";
 import type { WorkspaceFileInfo } from "@/lib/nexus/execution-lab/types";
 
@@ -44,12 +43,13 @@ export default function ExecutionFilesTab({
   const [statusMessage, setStatusMessage] = useState<{ text: string; error?: boolean } | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const fetchFiles = async () => {
-    setLoading(true);
+  const fetchFiles = async (signal?: AbortSignal) => {
+    if (!signal) setLoading(true);
     try {
-      const res = await fetch(`/api/workspaces/${workspaceId}/execution-lab/files?runId=${runId}`);
+      const res = await fetch(`/api/workspaces/${workspaceId}/execution-lab/files?runId=${runId}`, { signal });
       if (!res.ok) throw new Error("Failed to load workspace files");
-      const data: any = await res.json();
+      const data: { files?: WorkspaceFileInfo[] } = await res.json();
+      if (signal?.aborted) return;
       const loadedFiles: WorkspaceFileInfo[] = data.files || [];
       setFiles(loadedFiles);
       if (loadedFiles.length > 0) {
@@ -60,10 +60,10 @@ export default function ExecutionFilesTab({
         setSelectedFile(null);
         setFileContent("");
       }
-    } catch (e: any) {
-      setStatusMessage({ text: e.message || "Failed to list files", error: true });
+    } catch (e) {
+      if (!signal?.aborted) setStatusMessage({ text: errorMessage(e, "Failed to list files"), error: true });
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   };
 
@@ -77,17 +77,18 @@ export default function ExecutionFilesTab({
         )}`
       );
       if (!res.ok) throw new Error("Failed to fetch file content");
-      const data: any = await res.json();
+      const data: { content?: string } = await res.json();
       setFileContent(data.content || "");
-    } catch (e: any) {
-      setFileContent(`[Error reading file: ${e.message}]`);
+    } catch (e) {
+      setFileContent(`[Error reading file: ${errorMessage(e)}]`);
     } finally {
       setContentLoading(false);
     }
   };
 
+  const fetchInitialFiles = useEffectEvent(fetchFiles);
   useEffect(() => {
-    fetchFiles();
+    return startPageRequest(signal => void fetchInitialFiles(signal));
   }, [workspaceId, runId]);
 
   const handleExportZip = async () => {
@@ -101,8 +102,8 @@ export default function ExecutionFilesTab({
       a.click();
       document.body.removeChild(a);
       setStatusMessage({ text: "ZIP archive exported successfully!" });
-    } catch (e: any) {
-      setStatusMessage({ text: "Export failed: " + e.message, error: true });
+    } catch (e) {
+      setStatusMessage({ text: "Export failed: " + errorMessage(e), error: true });
     } finally {
       setIsExporting(false);
       setTimeout(() => setStatusMessage(null), 3000);
@@ -125,8 +126,8 @@ export default function ExecutionFilesTab({
         setFileContent("");
       }
       fetchFiles();
-    } catch (e: any) {
-      setStatusMessage({ text: e.message, error: true });
+    } catch (e) {
+      setStatusMessage({ text: errorMessage(e), error: true });
     }
   };
 
@@ -145,7 +146,7 @@ export default function ExecutionFilesTab({
         }),
       });
       if (!res.ok) {
-        const d: any = await res.json();
+        const d: { error?: string } = await res.json();
         throw new Error(d.error || "Failed to create file");
       }
       setShowCreateModal(false);
@@ -155,8 +156,8 @@ export default function ExecutionFilesTab({
       setStatusMessage({ text: `Created ${createdPath}` });
       await fetchFiles();
       loadFileContent(createdPath);
-    } catch (e: any) {
-      setStatusMessage({ text: e.message, error: true });
+    } catch (e) {
+      setStatusMessage({ text: errorMessage(e), error: true });
     }
   };
 
@@ -225,7 +226,7 @@ export default function ExecutionFilesTab({
               <Plus size={12} />
             </button>
             <button
-              onClick={fetchFiles}
+              onClick={() => void fetchFiles()}
               className="lab-terminal-btn"
               style={{ padding: "3px 6px" }}
               title="Refresh workspace files"

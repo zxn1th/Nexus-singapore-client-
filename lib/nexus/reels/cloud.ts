@@ -1,3 +1,4 @@
+import { z } from "zod";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import crypto from "node:crypto";
@@ -5,6 +6,7 @@ import path from "node:path";
 import { prisma } from "../../prisma";
 import { connectorFetch } from "../connectors/core/http-client";
 import { connectorService } from "../connectors/service";
+import { errorMessage } from "@/lib/error-message";
 
 /**
  * Cloud posting: the NEXUS cloud (nexusaios.space) posts approved reels at their
@@ -24,14 +26,18 @@ const PULL_EVERY_MS = 10 * 60 * 1000;
 const lastPull = new Map<string, number>();
 const CONTENT_TYPES: Record<string, string> = { ".mp4": "video/mp4", ".mov": "video/quicktime" };
 
-type CloudStatus = "QUEUED" | "CONTAINER" | "PUBLISHING" | "PUBLISHED" | "FAILED" | "MISSED" | "CANCELLED";
-interface CloudPostView {
-  localId: string;
-  status: CloudStatus;
-  permalink: string | null;
-  error: string | null;
-  publishedAt: string | null;
-}
+const cloudEnvelope = z.looseObject({ ok: z.boolean(), message: z.string().optional(), error: z.string().optional() });
+const cloudPost = z.object({
+  localId: z.string(),
+  status: z.enum(["QUEUED", "CONTAINER", "PUBLISHING", "PUBLISHED", "FAILED", "MISSED", "CANCELLED"]),
+  permalink: z.string().nullish().transform((value) => value ?? null),
+  error: z.string().nullish().transform((value) => value ?? null),
+  publishedAt: z.string().nullish().transform((value) => value ?? null),
+});
+const cloudPosts = z.object({ posts: z.array(cloudPost).optional() });
+const cloudAccount = z.object({ username: z.string() });
+const uploadLink = z.object({ path: z.string(), exists: z.boolean().optional(), uploadUrl: z.string().optional() });
+type CloudPostView = z.infer<typeof cloudPost>;
 
 /** Test hook: replaces the HTTP client (the tests use a fake cloud). */
 let fetchImpl: typeof connectorFetch = connectorFetch;
@@ -46,11 +52,11 @@ function device() {
 }
 
 /** One POST to the NEXUS cloud with this device's identity; shared with the cloud brief. */
-export async function cloudCall(route: string, body: Record<string, unknown>, timeoutMs = 30000): Promise<any> {
+export async function cloudCall(route: string, body: Record<string, unknown>, timeoutMs = 30000): Promise<Record<string, unknown>> {
   return call(route, body, timeoutMs);
 }
 
-async function call(route: string, body: Record<string, unknown>, timeoutMs = 30000): Promise<any> {
+async function call(route: string, body: Record<string, unknown>, timeoutMs = 30000): Promise<Record<string, unknown>> {
   const res = await fetchImpl(`${SERVER}/api/cloud/${route}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -58,10 +64,10 @@ async function call(route: string, body: Record<string, unknown>, timeoutMs = 30
     timeoutMs,
     maxRetries: 1,
   });
-  const data = (await res.json().catch(() => ({}))) as any;
-  if (!res.ok || !data.ok) {
-    throw Object.assign(new Error(data.message || `NEXUS cloud refused the request (${data.error || `HTTP ${res.status}`}).`), {
-      cloudError: data.error || null,
+  const data = cloudEnvelope.safeParse(await res.json().catch(() => null)).data;
+  if (!res.ok || !data?.ok) {
+    throw Object.assign(new Error(data?.message || `NEXUS cloud refused the request (${data?.error || `HTTP ${res.status}`}).`), {
+      cloudError: data?.error || null,
     });
   }
   return data;
@@ -98,7 +104,11 @@ export async function enableCloudPosting(workspaceId: string, userId: string): P
   // The daily brief moves to the cloud with the reels (when it is switched on and goes to Telegram).
   const { syncBriefToCloud } = await import("../brief/cloud");
   await syncBriefToCloud(workspaceId);
-  return { accounts: (res.accounts || []).map((a: any) => String(a.username)) };
+  const accounts = Array.isArray(res.accounts) ? res.accounts.flatMap((account) => {
+    const parsed = cloudAccount.safeParse(account);
+    return parsed.success ? [parsed.data.username] : [];
+  }) : [];
+  return { accounts };
 }
 
 /** Switches cloud posting off: the cloud deletes the token, cancels queued reels and their videos; the PC posts again. */
@@ -131,8 +141,9 @@ async function ensureUploaded(filePath: string): Promise<string> {
   const contentType = CONTENT_TYPES[path.extname(filePath).toLowerCase()];
   if (!contentType) throw new Error("Only MP4 or MOV videos can be posted from the cloud.");
   const sha256 = await sha256Of(filePath);
-  const link = await call("upload-url", { contentType, size: stat.size, sha256 });
+  const link = uploadLink.parse(await call("upload-url", { contentType, size: stat.size, sha256 }));
   if (!link.exists) {
+    if (!link.uploadUrl) throw new Error("The NEXUS cloud did not return an upload URL.");
     const put = await fetchImpl(link.uploadUrl, {
       method: "PUT",
       headers: { "Content-Type": contentType },
@@ -221,10 +232,10 @@ export async function syncToCloud(workspaceId: string, now = new Date()): Promis
         caption: await approvedCaption(post.pendingActionId, post.caption),
         mediaPath,
       });
-    } catch (err: any) {
+    } catch (err) {
       // Left to the PC: it posts the reel itself if it is running at that time.
-      problems.push(`${post.date} ${post.time} @${post.account}: ${err?.message || err}`);
-      await prisma.scheduledPost.update({ where: { id: post.id }, data: { errorMessage: `Not in the cloud: ${err?.message || err}` } });
+      problems.push(`${post.date} ${post.time} @${post.account}: ${errorMessage(err, "") || err}`);
+      await prisma.scheduledPost.update({ where: { id: post.id }, data: { errorMessage: `Not in the cloud: ${errorMessage(err, "") || err}` } });
     }
   }
 
@@ -243,7 +254,7 @@ export async function syncToCloud(workspaceId: string, now = new Date()): Promis
   for (let i = 0; i < Math.max(upsert.length, 1); i += BATCH) {
     const batch = upsert.slice(i, i + BATCH);
     const res = await call("posts", { upsert: batch, cancel: i === 0 ? cancel : [] });
-    views = res.posts || [];
+    views = cloudPosts.parse(res).posts ?? [];
     const accepted = new Set(views.filter((v) => v.status !== "CANCELLED").map((v) => v.localId));
     const ids = batch.map((b) => String(b.localId)).filter((id) => accepted.has(id));
     if (ids.length > 0) {
@@ -263,8 +274,8 @@ export async function syncAllToCloud(now = new Date()): Promise<void> {
     try {
       const { problems } = await syncToCloud(workspaceId, now);
       for (const p of problems) console.warn(`[NEXUS Reels] Cloud: ${p}`);
-    } catch (err: any) {
-      console.warn(`[NEXUS Reels] Cloud sync failed (will retry): ${err?.message || err}`);
+    } catch (err) {
+      console.warn(`[NEXUS Reels] Cloud sync failed (will retry): ${errorMessage(err, "") || err}`);
     }
   }
 }

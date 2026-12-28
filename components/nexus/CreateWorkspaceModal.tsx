@@ -1,7 +1,9 @@
 "use client";
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { Building2, Globe, ShieldCheck } from "lucide-react";
 import { useNexus } from "@/lib/nexus/store";
+import type { WorkspaceViewModel } from "@/lib/workspaces/types";
 import {
   NexusDialog,
   NexusButton,
@@ -18,9 +20,9 @@ import {
 } from "@/lib/config/regions";
 
 export default function CreateWorkspaceModal() {
+  const router = useRouter();
   const open = useNexus(s => s.createWorkspaceOpen);
   const setOpen = useNexus(s => s.setCreateWorkspaceOpen);
-  const loadWorkspaces = useNexus(s => s.loadWorkspaces);
   const enterWorkspace = useNexus(s => s.enterWorkspace);
 
   const [name, setName] = useState("");
@@ -48,6 +50,7 @@ export default function CreateWorkspaceModal() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     if (!name.trim()) {
       setError("Please enter a business name.");
       return;
@@ -70,15 +73,18 @@ export default function CreateWorkspaceModal() {
         }),
       });
 
-      const data = (await res.json()) as { error?: string; workspace?: { id: string } };
+      const data = (await res.json()) as { error?: string; workspace?: WorkspaceViewModel };
 
       if (!res.ok) {
         throw new Error(data.error || "Failed to create business workspace.");
       }
 
-      await loadWorkspaces();
-      if (data.workspace?.id) {
-        enterWorkspace(data.workspace.id);
+      if (data.workspace) {
+        const workspace = data.workspace;
+        useNexus.setState((state) => ({
+          workspaces: [...state.workspaces.filter((item) => item.id !== workspace.id), workspace],
+        }));
+        if (enterWorkspace(workspace.id)) router.push(`/app/w/${encodeURIComponent(workspace.id)}`);
       }
       setOpen(false);
       setName("");
@@ -95,9 +101,8 @@ export default function CreateWorkspaceModal() {
       open={open}
       onClose={close}
       size="md"
-      eyebrow="NEW BUSINESS BOUNDARY"
-      title="Create Business Workspace"
-      description="Establish an isolated enterprise domain with dedicated security, regional settings, and private workforce attachment points."
+      title="Create a business workspace"
+      description="Choose a workspace name and regional defaults."
       footer={
         <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end", width: "100%" }}>
           <NexusButton variant="secondary" onClick={close} disabled={loading}>
@@ -105,16 +110,17 @@ export default function CreateWorkspaceModal() {
           </NexusButton>
           <NexusButton
             variant="primary"
-            onClick={handleSubmit}
+            type="submit"
+            form="new-workspace-form"
             loading={loading}
             disabled={!name.trim()}
           >
-            Initialize Workspace
+            Create workspace
           </NexusButton>
         </div>
       }
     >
-      <form onSubmit={handleSubmit}>
+      <form id="new-workspace-form" onSubmit={handleSubmit}>
         {error && (
           <div
             className="auth-error-banner"
@@ -134,7 +140,7 @@ export default function CreateWorkspaceModal() {
         )}
 
         <NexusInput
-          label="Business Name"
+          label="Workspace name"
           placeholder="e.g. NEXUS Business Pte. Ltd."
           value={name}
           onChange={e => setName(e.target.value)}
@@ -146,7 +152,7 @@ export default function CreateWorkspaceModal() {
         />
 
         <NexusTextarea
-          label="Description (Optional)"
+          label="Description (optional)"
           placeholder="Enterprise operations and customer intelligence."
           value={description}
           onChange={e => setDescription(e.target.value)}
@@ -155,7 +161,7 @@ export default function CreateWorkspaceModal() {
           disabled={loading}
         />
 
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px", marginBottom: "16px" }}>
+        <div className="nexus-workspace-fields">
           <NexusSelect
             label="Region"
             value={region}

@@ -9,6 +9,46 @@ import {
 } from "../../core/types";
 import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
 import { microsoftClient, pkceChallenge, pkceVerifier } from "../../core/oauth-clients";
+import { errorMessage } from "@/lib/error-message";
+import { errorNumber, errorString } from "@/lib/error-details";
+
+interface MicrosoftToken {
+  access_token: string;
+  refresh_token?: string;
+  expires_in?: number;
+  scope?: string;
+}
+
+interface MicrosoftProfile {
+  mail?: string | null;
+  userPrincipalName?: string;
+  displayName?: string;
+  jobTitle?: string | null;
+  officeLocation?: string | null;
+}
+
+interface MicrosoftMessage {
+  id: string;
+  subject: string;
+  bodyPreview: string;
+  from?: { emailAddress?: { address?: string } };
+  receivedDateTime: string;
+}
+
+interface MicrosoftEvent {
+  id: string;
+  subject: string;
+  start?: { dateTime: string };
+  end?: { dateTime: string };
+  location?: { displayName: string };
+}
+
+interface MicrosoftFile {
+  id: string;
+  name: string;
+  size: number;
+  webUrl: string;
+}
 
 export class Microsoft365Connector implements NexusConnector {
   readonly key = "microsoft_365";
@@ -95,13 +135,14 @@ export class Microsoft365Connector implements NexusConnector {
     });
 
     if (!res.ok) {
-      const err = (await res.json().catch(() => ({}))) as any;
+      const err = (await res.json().catch(() => ({}))) as { error_description?: string; error?: string };
       // Microsoft's own words help (e.g. "admin approval required" for some work accounts); never echo tokens.
       const reason = String(err.error_description || err.error || `HTTP ${res.status}`).split(String.fromCharCode(10))[0].trim().slice(0, 300);
       throw new Error(`Microsoft did not complete the sign-in: ${reason}`);
     }
 
-    const data = (await res.json()) as any;
+    const data = (await res.json()) as MicrosoftToken;
+    if (typeof data.access_token !== "string" || !data.access_token) throw new Error("Microsoft did not return an access token.");
     let accountIdentifier = "Microsoft Account";
 
     try {
@@ -109,8 +150,8 @@ export class Microsoft365Connector implements NexusConnector {
         headers: { Authorization: `Bearer ${data.access_token}` },
       });
       if (profileRes.ok) {
-        const profile = (await profileRes.json()) as any;
-        accountIdentifier = profile.mail || profile.userPrincipalName || profile.displayName;
+        const profile = (await profileRes.json()) as MicrosoftProfile;
+        accountIdentifier = profile.mail || profile.userPrincipalName || profile.displayName || accountIdentifier;
       }
     } catch {}
 
@@ -123,13 +164,14 @@ export class Microsoft365Connector implements NexusConnector {
     };
   }
 
-  async refreshCredentials(credentials: Record<string, any>): Promise<OAuthTokenResult> {
+  async refreshCredentials(credentials: Record<string, unknown>): Promise<OAuthTokenResult> {
     const { clientId, clientSecret, publicClient } = microsoftClient();
-    if (!credentials.refreshToken) throw new Error("No refresh token available for Microsoft.");
+    const refreshToken = credentials.refreshToken;
+    if (typeof refreshToken !== "string" || !refreshToken) throw new Error("No refresh token available for Microsoft.");
 
     const body = new URLSearchParams({
       client_id: clientId,
-      refresh_token: credentials.refreshToken,
+      refresh_token: refreshToken,
       grant_type: "refresh_token",
       scope: Microsoft365Connector.SCOPES.join(" "),
     });
@@ -143,20 +185,22 @@ export class Microsoft365Connector implements NexusConnector {
 
     if (!res.ok) throw new Error(`Microsoft token refresh failed: HTTP ${res.status}`);
 
-    const data = (await res.json()) as any;
+    const data = (await res.json()) as MicrosoftToken;
+    if (typeof data.access_token !== "string" || !data.access_token) throw new Error("Microsoft did not return an access token.");
     return {
       accessToken: data.access_token,
-      refreshToken: data.refresh_token || credentials.refreshToken,
+      refreshToken: data.refresh_token || refreshToken,
       expiresIn: data.expires_in || 3600,
     };
   }
 
   async testConnection(
-    credentials: Record<string, any>
+    credentials: Record<string, unknown>
   ): Promise<ConnectorConnectionTestResult> {
     const startTime = Date.now();
     try {
       const token = credentials.accessToken || credentials.apiKey;
+      if (typeof token !== "string" || !token) throw new Error("No Microsoft 365 access token is configured.");
       const res = await connectorFetch(`${Microsoft365Connector.BASE_URL}/me`, {
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -170,8 +214,9 @@ export class Microsoft365Connector implements NexusConnector {
         };
       }
 
-      const me = (await res.json()) as any;
+      const me = (await res.json()) as MicrosoftProfile;
       const accountName = me.mail || me.userPrincipalName || me.displayName;
+      if (!accountName) throw new Error("Microsoft Graph did not return an account identity.");
       return {
         success: true,
         status: "CONNECTED",
@@ -179,12 +224,12 @@ export class Microsoft365Connector implements NexusConnector {
         latencyMs: Date.now() - startTime,
         message: `Verified Microsoft 365 identity '${accountName}'.`,
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "ERROR",
         latencyMs: Date.now() - startTime,
-        error: err.message,
+        error: errorMessage(err, ""),
       };
     }
   }
@@ -239,10 +284,11 @@ export class Microsoft365Connector implements NexusConnector {
   async executeTool(
     toolKey: string,
     context: ConnectorExecutionContext,
-    input: Record<string, any>
+    input: Record<string, unknown>
   ): Promise<ConnectorToolResult> {
     try {
       const token = context.credentials.accessToken || context.credentials.apiKey;
+      if (typeof token !== "string" || !token) throw new Error("No Microsoft 365 access token is configured.");
       const headers = { Authorization: `Bearer ${token}` };
 
       switch (toolKey) {
@@ -250,7 +296,7 @@ export class Microsoft365Connector implements NexusConnector {
           const res = await connectorFetch(`${Microsoft365Connector.BASE_URL}/me`, { headers });
           if (!res.ok) throw new ConnectorHttpError(res.status, "PROFILE_FAILED", "Failed to get Microsoft profile.");
 
-          const data = (await res.json()) as any;
+          const data = (await res.json()) as MicrosoftProfile;
           return {
             success: true,
             status: "SUCCESS",
@@ -267,15 +313,15 @@ export class Microsoft365Connector implements NexusConnector {
         }
 
         case "microsoft.list_messages": {
-          const top = Math.min(input.top || 15, 30);
+          const top = Math.min(Number(input.top) || 15, 30);
           const res = await connectorFetch(
             `${Microsoft365Connector.BASE_URL}/me/messages?$top=${top}&$select=id,subject,bodyPreview,from,receivedDateTime`,
             { headers }
           );
           if (!res.ok) throw new ConnectorHttpError(res.status, "MESSAGES_FAILED", "Failed to list emails.");
 
-          const data = (await res.json()) as any;
-          const messages = (data.value || []).map((m: any) => ({
+          const data = (await res.json()) as { value?: MicrosoftMessage[] };
+          const messages = (data.value || []).map((m) => ({
             id: m.id,
             subject: m.subject,
             preview: m.bodyPreview,
@@ -294,15 +340,15 @@ export class Microsoft365Connector implements NexusConnector {
         }
 
         case "microsoft.list_events": {
-          const top = Math.min(input.top || 15, 30);
+          const top = Math.min(Number(input.top) || 15, 30);
           const res = await connectorFetch(
             `${Microsoft365Connector.BASE_URL}/me/events?$top=${top}&$select=id,subject,start,end,location`,
             { headers }
           );
           if (!res.ok) throw new ConnectorHttpError(res.status, "EVENTS_FAILED", "Failed to list events.");
 
-          const data = (await res.json()) as any;
-          const events = (data.value || []).map((e: any) => ({
+          const data = (await res.json()) as { value?: MicrosoftEvent[] };
+          const events = (data.value || []).map((e) => ({
             id: e.id,
             subject: e.subject,
             start: e.start?.dateTime,
@@ -321,15 +367,15 @@ export class Microsoft365Connector implements NexusConnector {
         }
 
         case "microsoft.list_files": {
-          const top = Math.min(input.top || 15, 30);
+          const top = Math.min(Number(input.top) || 15, 30);
           const res = await connectorFetch(
             `${Microsoft365Connector.BASE_URL}/me/drive/root/children?$top=${top}&$select=id,name,size,webUrl`,
             { headers }
           );
           if (!res.ok) throw new ConnectorHttpError(res.status, "FILES_FAILED", "Failed to list files.");
 
-          const data = (await res.json()) as any;
-          const files = (data.value || []).map((f: any) => ({
+          const data = (await res.json()) as { value?: MicrosoftFile[] };
+          const files = (data.value || []).map((f) => ({
             id: f.id,
             name: f.name,
             sizeBytes: f.size,
@@ -355,14 +401,14 @@ export class Microsoft365Connector implements NexusConnector {
             isLive: true,
           };
       }
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "FAILED",
         error: {
-          code: err.code || "CONNECTOR_ERROR",
-          message: err.message || "Microsoft 365 error.",
-          retryAfterMs: err.retryAfterMs,
+          code: errorString(err, "code") || "CONNECTOR_ERROR",
+          message: errorMessage(err, "Microsoft 365 error."),
+          retryAfterMs: errorNumber(err, "retryAfterMs"),
         },
         fetchedAt: new Date().toISOString(),
         isLive: true,

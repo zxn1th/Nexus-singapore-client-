@@ -1,7 +1,5 @@
-import { ensureArtifactsDir } from "../artifact-store";
+import type { AIProvider } from "@/lib/ai/types";
 import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import {
   DEMO_BANNER_MD,
   DEMO_SUMMARY_PREFIX,
@@ -19,7 +17,7 @@ export interface MarketingCampaignBrief {
 
 export async function executeContentMarketingWorkflow(options?: {
   brief?: Partial<MarketingCampaignBrief>;
-  aiProvider?: any;
+  aiProvider?: Pick<AIProvider, "generate">;
 }): Promise<WorkflowExecutionResult> {
   const brief: MarketingCampaignBrief = {
     productName: options?.brief?.productName || "NEXUS AI OS",
@@ -175,17 +173,6 @@ It parses the file, executes deterministic calculations, synthesizes narrative, 
 4. **Organic Social Referral Traffic:** > 2,500 unique visits during Launch Week.
 `;
 
-  // Write artifact to disk
-  const artifactsDir = ensureArtifactsDir();
-  try {
-    if (!fs.existsSync(artifactsDir)) {
-      fs.mkdirSync(artifactsDir, { recursive: true });
-    }
-    fs.writeFileSync(path.join(artifactsDir, "complete_product_launch_campaign.md"), campaignMd, "utf8");
-  } catch (err) {
-    console.warn("[MarketingWorkflow] Disk write warning:", err);
-  }
-
   const checksum = crypto.createHash("sha256").update(campaignMd).digest("hex").slice(0, 16);
 
   const artifacts: WorkflowDeliverable[] = [
@@ -193,7 +180,6 @@ It parses the file, executes deterministic calculations, synthesizes narrative, 
       name: "complete_product_launch_campaign.md",
       type: "markdown",
       content: campaignMd,
-      downloadUrl: "/artifacts/complete_product_launch_campaign.md",
       fileSize: Buffer.byteLength(campaignMd, "utf8"),
       checksum,
       validationStatus: "VALIDATED",

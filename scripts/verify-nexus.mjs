@@ -12,13 +12,13 @@ const schedule = (callback, delay) => { const id = ++sequence; timers.set(id, { 
 function advance(ms) { const end = now + ms; while(true){ const next = [...timers.entries()].filter(([,t]) => t.at <= end).sort((a,b)=>a[1].at-b[1].at)[0]; if(!next) break; now = next[1].at; timers.delete(next[0]); next[1].callback(); } now = end; }
 function sourceModule(file) {
   const absolute = path.resolve(file); if(cache.has(absolute)) return cache.get(absolute).exports;
-  const module = { exports: {} }; cache.set(absolute, module);
+  const loadedModule = { exports: {} }; cache.set(absolute, loadedModule);
   const compiled = ts.transpileModule(readFileSync(absolute,"utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   // "@/..." is the project root alias from tsconfig.json; "./x" and "@/x" load the TypeScript source.
   const local = (base) => [`${base}.ts`, `${base}.tsx`, path.join(base, "index.ts")].find((f) => existsSync(f)) || `${base}.ts`;
   const scopedRequire = (specifier) => specifier.startsWith(".") ? sourceModule(local(path.resolve(path.dirname(absolute), specifier))) : specifier.startsWith("@/") ? sourceModule(local(path.resolve(specifier.slice(2)))) : require(specifier);
   const execute = vm.runInThisContext(`(function(require,module,exports,setTimeout,clearTimeout){${compiled}\n})`, { filename: absolute });
-  execute(scopedRequire, module, module.exports, schedule, id=>timers.delete(id)); return module.exports;
+  execute(scopedRequire, loadedModule, loadedModule.exports, schedule, id=>timers.delete(id)); return loadedModule.exports;
 }
 const { useNexus } = sourceModule("lib/nexus/store.ts");
 const { workforceService } = sourceModule("lib/nexus/service.ts");

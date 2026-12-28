@@ -1,11 +1,12 @@
 "use strict";
 
-const fs = require("node:fs");
+const { realpathSync } = require("node:fs");
 const net = require("node:net");
 const http = require("node:http");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { toPrismaFileUrl } = require("./paths");
+const { createRotatingLog } = require("./rotating-log");
 
 const HEALTH_POLL_MS = 500;
 
@@ -38,11 +39,15 @@ function request(url, { method = "GET", headers = {}, body, timeoutMs = 10000 } 
   return new Promise((resolve, reject) => {
     const req = http.request(url, { method, headers }, (res) => {
       const chunks = [];
+      // A response can lose its socket after headers but before the last byte.
+      res.once("error", reject);
       res.on("data", (chunk) => chunks.push(chunk));
       res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
     });
-    req.setTimeout(timeoutMs, () => req.destroy(new Error(`timeout after ${timeoutMs} ms`)));
-    req.on("error", reject);
+    // An idle timeout alone never fires while an incomplete response trickles in.
+    const deadline = setTimeout(() => req.destroy(new Error(`timeout after ${timeoutMs} ms`)), timeoutMs);
+    req.once("close", () => clearTimeout(deadline));
+    req.once("error", reject);
     if (body) req.write(body);
     req.end();
   });
@@ -56,13 +61,22 @@ async function waitForHealth(port, timeoutMs, isAlive) {
   while (Date.now() < deadline) {
     if (!isAlive()) throw new Error(`server process exited before it became healthy (${last})`);
     try {
-      const res = await request(`http://127.0.0.1:${port}/api/ready`, { timeoutMs: 5000 });
-      if (res.status === 200) return;
+      const res = await request(`http://127.0.0.1:${port}/api/ready`, {
+        timeoutMs: Math.min(5000, Math.max(1, deadline - Date.now())),
+      });
       last = `HTTP ${res.status}`;
+      if (res.status === 200) {
+        last = "invalid readiness response";
+        try {
+          if (JSON.parse(res.body)?.status === "ready" && isAlive()) return;
+        } catch {
+          // Retry while the embedded server is still starting.
+        }
+      }
     } catch (error) {
       last = error.message;
     }
-    await sleep(HEALTH_POLL_MS);
+    await sleep(Math.min(HEALTH_POLL_MS, Math.max(1, deadline - Date.now())));
   }
   throw new Error(`server did not answer /api/ready within ${timeoutMs} ms (${last})`);
 }
@@ -89,6 +103,7 @@ async function startServer({ runtimeDir, dbPath, secrets, preferredPort, startTi
     NEXUS_CASE_ROOT: path.join(path.dirname(dbPath), "case-files"),
     NEXUS_CASE_ORIGIN: origin,
     ...secrets,
+    NEXUS_DESKTOP_PROFILE_DIR: realpathSync(path.dirname(dbPath)),
     EXECUTION_LAB_ENABLED: "false",
     AUTH_REQUIRE_VERIFIED_EMAIL: "false",
     NEXT_TELEMETRY_DISABLED: "1",
@@ -98,8 +113,7 @@ async function startServer({ runtimeDir, dbPath, secrets, preferredPort, startTi
   delete env.NEXUS_SMOKE_USERNAME;
   delete env.NEXUS_SMOKE_CASES;
 
-  fs.mkdirSync(path.dirname(logFile), { recursive: true });
-  const out = fs.createWriteStream(logFile, { flags: "a" });
+  const out = createRotatingLog(logFile);
   out.write(`\n${new Date().toISOString()} [desktop] starting server on 127.0.0.1:${port} from ${runtimeDir}\n`);
 
   const child = spawn(process.execPath, [path.join(runtimeDir, "server.js")], {
@@ -110,21 +124,57 @@ async function startServer({ runtimeDir, dbPath, secrets, preferredPort, startTi
   });
   child.stdout.pipe(out, { end: false });
   child.stderr.pipe(out, { end: false });
+  out.on("error", (error) => {
+    log.warn(`server: could not write diagnostics (${error.message})`);
+    child.stdout.resume();
+    child.stderr.resume();
+  });
 
   let exited = false;
   child.on("exit", (code, signal) => {
     exited = true;
     log.info(`server: exited code=${code} signal=${signal}`);
-    out.write(`${new Date().toISOString()} [desktop] server exited code=${code} signal=${signal}\n`);
   });
-  child.on("error", (error) => log.error("server: spawn error", error));
+  child.once("close", (code, signal) => {
+    if (!out.destroyed) out.end(`${new Date().toISOString()} [desktop] server closed code=${code} signal=${signal}\n`);
+  });
+  child.once("error", (error) => {
+    exited = true;
+    log.error("server: spawn error", error);
+  });
 
+  let stopping;
+  const terminate = () => {
+    if (!exited && !child.killed) child.kill();
+  };
+  function stop() {
+    if (stopping) return stopping;
+    if (exited) return Promise.resolve();
+    stopping = new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        log.warn("server: shutdown timed out, terminating the local process");
+        if (!exited) child.kill("SIGKILL");
+        resolve();
+      }, 12000);
+      child.once("close", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      terminate();
+    });
+    return stopping;
+  }
+
+  // Until this promise resolves the shell does not yet have a server handle.
+  process.once("exit", terminate);
   const started = Date.now();
   try {
     await waitForHealth(port, startTimeoutMs, () => !exited);
   } catch (error) {
-    if (!exited) child.kill();
+    await stop();
     throw new Error(`${error.message}. Server log: ${logFile}`);
+  } finally {
+    process.removeListener("exit", terminate);
   }
   log.info(`server: healthy on port ${port} after ${Date.now() - started} ms`);
 
@@ -134,9 +184,7 @@ async function startServer({ runtimeDir, dbPath, secrets, preferredPort, startTi
     child,
     startupMs: Date.now() - started,
     isRunning: () => !exited,
-    stop() {
-      if (!exited) child.kill();
-    },
+    stop,
   };
 }
 

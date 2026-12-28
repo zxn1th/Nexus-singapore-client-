@@ -31,7 +31,10 @@ export async function searchPublicWeb(query: string, maxResults = 5): Promise<So
     });
 
     if (res.ok) {
-      const data = (await res.json()) as any;
+      const data: {
+        AbstractURL?: string; Heading?: string; AbstractText?: string;
+        RelatedTopics?: { FirstURL?: string; Text?: string }[];
+      } = await res.json();
       if (data.AbstractURL && isSafePublicUrl(data.AbstractURL) && data.AbstractText) {
         records.push({
           url: data.AbstractURL,

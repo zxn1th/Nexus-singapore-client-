@@ -23,7 +23,8 @@ export function getStripeClient(): Stripe {
   const secretKey = getStripeSecretKey();
 
   stripeInstance = new Stripe(secretKey, {
-    apiVersion: "2025-02-24.acacia" as any,
+    // Keep the application’s pinned wire version while the SDK types its latest release.
+    apiVersion: "2025-02-24.acacia" as Stripe.LatestApiVersion,
     typescript: true,
   });
 

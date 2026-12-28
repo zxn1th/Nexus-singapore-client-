@@ -2,7 +2,7 @@ import { z } from "zod";
 import { apiUser, assertOrigin, failure, json, readJson } from "@/lib/auth/http";
 import { connectorService } from "@/lib/nexus/connectors/service";
 import { prisma } from "@/lib/prisma";
-import { addPackAgent } from "@/lib/workspaces/agent.service";
+import { addPackAgent, hasActiveAgentAccess } from "@/lib/workspaces/agent.service";
 import { checkWindowRateLimit, rateLimitMessage } from "@/lib/nexus/rate-limit";
 import { suggestListingsFromBrain } from "@/lib/nexus/real-estate/brain";
 import { bookVisit, buyerSays, decideMessage, draftFollowUp, draftNextMessage, listFollowUps, listVisits, setFollowUpsPaused, setVisitStatus, simulateBuyer } from "@/lib/nexus/real-estate/chat";
@@ -81,7 +81,11 @@ export async function GET(request: Request, props: Props) {
 
 /** Whether the Property Agent Assistant is running in this workspace's team. */
 async function assistantInTeam(workspaceId: string): Promise<boolean> {
-  return Boolean(await prisma.agentDeployment.findFirst({ where: { workspaceId, status: "DEPLOYED", agentDefinition: { key: "property_agent_assistant" } }, select: { id: true } }));
+  const deployment = await prisma.agentDeployment.findFirst({
+    where: { workspaceId, status: "DEPLOYED", workspace: { status: "ACTIVE" }, agentDefinition: { key: "property_agent_assistant" } },
+    include: { agentDefinition: true, entitlement: true },
+  });
+  return Boolean(deployment && hasActiveAgentAccess(deployment));
 }
 
 const id = z.string().min(1).max(40);

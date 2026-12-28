@@ -8,9 +8,8 @@ import {
   TrendTopicCandidate,
 } from "./types";
 import { retrieveYouTubeSource } from "./sources/youtube-research";
-import { searchPublicWeb, readPublicWebPage } from "./sources/web-research";
+import { searchPublicWeb } from "./sources/web-research";
 import { searchRedditDiscussions } from "./sources/reddit-research";
-import { fetchRssFeed } from "./sources/rss-research";
 import { searchGitHubRepos } from "./sources/github-research";
 
 export class AgentReachService {

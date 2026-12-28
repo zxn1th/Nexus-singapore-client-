@@ -23,8 +23,7 @@ export default function GoogleSettings({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const [copied, setCopied] = useState(false);
-  const redirect = saved?.redirectUris?.[0];
+  const [copied, setCopied] = useState("");
   const dirty =
     !!saved && (clientId.trim() !== (saved.clientId || "") || !!secret.trim());
   useEffect(() => onDirty(dirty), [dirty, onDirty]);
@@ -69,7 +68,7 @@ export default function GoogleSettings({
         return;
       }
       setId(data.clientId || "");
-      setSaved({ ...data, hasSecret: !!(saved?.hasSecret || data.hasSecret) });
+      setSaved({ ...saved, ...data, hasSecret: !!(saved?.hasSecret || data.hasSecret) });
       setSecret("");
       setShow(false);
       setMessage("Google credentials updated for this server session.");
@@ -82,14 +81,14 @@ export default function GoogleSettings({
     }
   }
   return (
-    <section className={s.panel}>
+    <section className={s.panel} id="google-connections">
       <h2>
         <KeyRound size={20} />
         Google connections
       </h2>
       <p className={s.muted}>
-        Use Google OAuth credentials for Gmail, Calendar and Drive. Changes
-        apply until the server restarts.
+        These Google OAuth credentials apply to all workspaces until the server restarts.
+        Register each redirect URI below in Google Cloud.
       </p>
       {!saved && !error && <p role="status">Checking configuration…</p>}
       {saved && (
@@ -138,8 +137,8 @@ export default function GoogleSettings({
               </span>
             )}
           </div>
-          {redirect && (
-            <div className={s.uri}>
+          {saved.redirectUris?.map(redirect => (
+            <div key={redirect} className={s.uri}>
               <div className={s.row}>
                 <strong>Authorized redirect URI</strong>
                 <button
@@ -148,19 +147,20 @@ export default function GoogleSettings({
                   onClick={async () => {
                     try {
                       await navigator.clipboard.writeText(redirect);
-                      setCopied(true);
+                      setCopied(redirect);
+                      setError("");
                     } catch {
                       setError("Select and copy the redirect address below.");
                     }
                   }}
                 >
-                  {copied ? <Check size={15} /> : <Copy size={15} />}
-                  {copied ? "Copied" : "Copy URI"}
+                  {copied === redirect ? <Check size={15} /> : <Copy size={15} />}
+                  {copied === redirect ? "Copied" : "Copy URI"}
                 </button>
               </div>
               <code>{redirect}</code>
             </div>
-          )}
+          ))}
           <div>
             <button
               type="submit"

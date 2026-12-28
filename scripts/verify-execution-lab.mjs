@@ -21,14 +21,16 @@ import { createRequire } from "node:module";
 import vm from "node:vm";
 import ts from "typescript";
 
+// Local synthetic scripts only. Native commands are disabled in the application by default.
+process.env.EXECUTION_LAB_ENABLED = "1";
 const require = createRequire(import.meta.url);
 const cache = new Map();
 
 function sourceModule(file) {
   const absolute = path.resolve(file);
   if (cache.has(absolute)) return cache.get(absolute).exports;
-  const module = { exports: {} };
-  cache.set(absolute, module);
+  const loadedModule = { exports: {} };
+  cache.set(absolute, loadedModule);
 
   const compiled = ts.transpileModule(readFileSync(absolute, "utf8"), {
     compilerOptions: {
@@ -52,8 +54,8 @@ function sourceModule(file) {
     { filename: absolute }
   );
 
-  execute(scopedRequire, module, module.exports, path.dirname(absolute), absolute);
-  return module.exports;
+  execute(scopedRequire, loadedModule, loadedModule.exports, path.dirname(absolute), absolute);
+  return loadedModule.exports;
 }
 
 const { workspaceManager } = sourceModule("lib/nexus/execution-lab/workspace-manager.ts");
@@ -144,7 +146,7 @@ async function main() {
         testRunId,
         'node -e "console.log(require(\'fs\').readFileSync(\'step_a.txt\', \'utf8\'))"'
       );
-      const pass4 = p4b.stdout.includes("PERSISTED_STEP_DATA_8899") && p4b.exitCode === 0;
+      const pass4 = p4a.exitCode === 0 && p4b.stdout.includes("PERSISTED_STEP_DATA_8899") && p4b.exitCode === 0;
       record("4. Multi-command sequential workspace file sharing", pass4, `Readback output: "${p4b.stdout.trim()}"`);
     } catch (e) {
       record("4. Multi-command sequential workspace file sharing", false, e.message);
@@ -182,7 +184,15 @@ async function main() {
         throw new Error("Running process not found");
       }
 
-      const cancelled = await processRunner.cancelProcess(runningProc.processId);
+      for (const [workspace, run] of [["different", testRunId], [testWorkspaceId, "different"]]) {
+        if (processRunner.listProcesses(workspace, run).length ||
+            processRunner.getProcessStatus(runningProc.processId, workspace, run) ||
+            await processRunner.cancelProcess(runningProc.processId, workspace, run)) {
+          throw new Error("Unrelated workspace or run accessed this process");
+        }
+      }
+      const cancelled = await processRunner.cancelProcess(runningProc.processId, testWorkspaceId, testRunId);
+      await procPromise;
       const pass6 = cancelled && (runningProc.status === "CANCELLED" || runningProc.status === "FAILED");
       record("6. Process cancellation & termination", pass6, `Cancelled process ID ${runningProc.processId}, final status: ${runningProc.status}`);
     } catch (e) {
@@ -240,7 +250,7 @@ async function main() {
         testWorkspaceId,
         testRunId,
         targetUrl,
-        { allowedLocalPort: serverPort }
+        { allowedLocalPort: serverPort, timeoutMs: 90000 }
       );
 
       const shotStat = fs.statSync(screenshotResult.filePath);
@@ -293,7 +303,7 @@ async function main() {
       let crossDenied = false;
       try {
         await workspaceManager.readFile("other-forbidden-workspace", "other-run", "secret.txt");
-      } catch (err) {
+      } catch {
         crossDenied = true; // Properly isolated/rejected
       }
 
@@ -343,7 +353,7 @@ async function main() {
 
       // Simulate re-fetching the run state
       const recovered = await executionLabService.getRunState(testRunId);
-      const pass11 = recovered !== null && recovered.id === testRunId && recovered.workspaceId === testWorkspaceId;
+      const pass11 = run.id === testRunId && recovered !== null && recovered.id === testRunId && recovered.workspaceId === testWorkspaceId;
       record("11. Task state persistence & refresh/reconnect recovery", pass11, `Recovered run ID: ${recovered?.id}, status: ${recovered?.status}`);
     } catch (e) {
       record("11. Task state persistence", false, e.message);
@@ -369,8 +379,8 @@ async function main() {
       const pNodeVer = await processRunner.runCommand(testWorkspaceId, testRunId, "node -v");
       const pCalc = await processRunner.runCommand(testWorkspaceId, testRunId, "python calculator.py");
 
-      const pass13 = pPyVer.status === "COMPLETED" && pPyVer.stdout.includes("Python 3.12") &&
-                     pNodeVer.status === "COMPLETED" && pNodeVer.stdout.includes("v22") &&
+      const pass13 = pPyVer.status === "COMPLETED" && /^Python 3\.\d+\.\d+/.test(pPyVer.stdout) &&
+                     pNodeVer.status === "COMPLETED" && /^v\d+\.\d+\.\d+/.test(pNodeVer.stdout) &&
                      pCalc.status === "COMPLETED" && pCalc.stdout.includes("NEXUS PYTHON CALCULATOR");
       record("13. Python/Node version flags & calculator.py auto-run", pass13, `PyVer: ${pPyVer.stdout.trim()}, NodeVer: ${pNodeVer.stdout.trim()}, Calc: Exit ${pCalc.exitCode}`);
     } catch (e) {

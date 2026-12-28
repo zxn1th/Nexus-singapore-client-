@@ -1,47 +1,43 @@
 "use client";
 
+import { errorMessage } from "@/lib/error-message";
 import { useState, useEffect, useMemo } from "react";
 import {
   Activity,
-  AlertCircle,
-  ArrowRight,
   Bot,
-  Calendar,
   Check,
-  CheckCircle2,
   Clock,
-  Code2,
   Copy,
   Cpu,
   Download,
-  ExternalLink,
   Eye,
   FileCheck2,
   FileText,
-  Layers,
   Maximize2,
   Minimize2,
-  Network,
   Plug,
-  RefreshCw,
   Route,
-  Shield,
   ShieldAlert,
   ShieldCheck,
-  Sparkles,
-  Terminal,
   X,
-  Zap,
 } from "lucide-react";
+import { useExecutionElapsed } from "./use-execution-elapsed";
 import { useNexus } from "@/lib/nexus/store";
 import { NexusMark } from "./Primitives";
-import type { Artifact, ExecutionTimelineEvent, ToolRouteItem } from "@/lib/nexus/types";
+import type { Artifact } from "@/lib/nexus/types";
 import {
   decidePendingAction,
   describeDecidedAction,
   executionAfterDecision,
   type ApprovalDecision,
 } from "@/lib/nexus/pending-approval-client";
+
+const EXECUTION_TABS = ["overview", "approvals", "timeline", "routes", "deliverables", "audit"] as const;
+type ExecutionTab = (typeof EXECUTION_TABS)[number];
+
+function isExecutionTab(tab: unknown): tab is ExecutionTab {
+  return EXECUTION_TABS.some(value => value === tab);
+}
 
 const APPROVAL_OUTCOME_VISIBLE_MS = 2000;
 
@@ -55,9 +51,12 @@ export default function NexusBotExecutionPanel({ onClose }: NexusBotExecutionPan
   const workspaces = useNexus((s) => s.workspaces);
   const workspaceId = useNexus((s) => s.workspaceId);
 
-  const [activeTab, setActiveTab] = useState<"overview" | "approvals" | "timeline" | "routes" | "deliverables" | "audit">("overview");
+  const approvalKey = execution?.pendingApproval?.pendingActionId ||
+    (execution?.phase === "review" ? execution.id : undefined);
+  const [tabSelection, setTabSelection] = useState<{ approvalKey?: string; tab: ExecutionTab }>({ tab: "overview" });
+  const activeTab = approvalKey && approvalKey !== tabSelection.approvalKey ? "approvals" : tabSelection.tab;
+  const setActiveTab = (tab: ExecutionTab) => setTabSelection({ approvalKey, tab });
   const [isExpanded, setIsExpanded] = useState(false);
-  const [elapsedMs, setElapsedMs] = useState(0);
   const [copiedId, setCopiedId] = useState(false);
   const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
   const [approvalResolving, setApprovalResolving] = useState(false);
@@ -68,20 +67,13 @@ export default function NexusBotExecutionPanel({ onClose }: NexusBotExecutionPan
   useEffect(() => {
     const handler = (e: Event) => {
       const custom = e as CustomEvent<{ tab?: string }>;
-      if (custom.detail?.tab) {
-        setActiveTab(custom.detail.tab as any);
+      if (isExecutionTab(custom.detail?.tab)) {
+        setTabSelection({ approvalKey, tab: custom.detail.tab });
       }
     };
     window.addEventListener("nexus:open-tab", handler);
     return () => window.removeEventListener("nexus:open-tab", handler);
-  }, []);
-
-  // Auto-switch to approvals tab when approval is required
-  useEffect(() => {
-    if (execution?.pendingApproval || execution?.phase === "review") {
-      setActiveTab("approvals");
-    }
-  }, [execution?.pendingApproval, execution?.phase]);
+  }, [approvalKey]);
 
   // Active workspace metadata
   const currentWs = workspaces.find((w) => w.id === (execution?.workspaceId || workspaceId));
@@ -100,25 +92,9 @@ export default function NexusBotExecutionPanel({ onClose }: NexusBotExecutionPan
         visualSignature: "#00E5FF",
       }
     );
-  }, [execution?.agentIds, execution?.specialistName, execution?.specialistRole, workforce]);
+  }, [execution, workforce]);
 
-  // Live stopwatch timer driven by real start time
-  useEffect(() => {
-    if (!execution?.startedAt) return;
-    const start = new Date(execution.startedAt).getTime();
-
-    const isRunning = !["complete", "rejected"].includes(execution.phase);
-    if (!isRunning) {
-      setElapsedMs(Math.max(120, Date.now() - start));
-      return;
-    }
-
-    const interval = setInterval(() => {
-      setElapsedMs(Math.max(0, Date.now() - start));
-    }, 100);
-
-    return () => clearInterval(interval);
-  }, [execution?.phase, execution?.startedAt]);
+  const elapsedMs = useExecutionElapsed(execution);
 
   const formattedTimer = useMemo(() => {
     const totalSeconds = Math.floor(elapsedMs / 1000);
@@ -158,8 +134,8 @@ export default function NexusBotExecutionPanel({ onClose }: NexusBotExecutionPan
         }));
         setApprovalFeedback(null);
       }, APPROVAL_OUTCOME_VISIBLE_MS);
-    } catch (e: any) {
-      setApprovalFeedback(`Error: ${e.message}`);
+    } catch (e) {
+      setApprovalFeedback(`Error: ${errorMessage(e)}`);
     } finally {
       setApprovalResolving(false);
     }
@@ -171,7 +147,7 @@ export default function NexusBotExecutionPanel({ onClose }: NexusBotExecutionPan
     if (timelineFilter === "tools") return execution.timeline.filter((e) => e.toolKey || e.connectorName);
     if (timelineFilter === "milestones") return execution.timeline.filter((e) => e.status === "SUCCEEDED" || e.status === "APPROVAL_REQUIRED");
     return execution.timeline;
-  }, [execution?.timeline, timelineFilter]);
+  }, [execution, timelineFilter]);
 
   if (!execution) {
     return (
@@ -775,10 +751,10 @@ export default function NexusBotExecutionPanel({ onClose }: NexusBotExecutionPan
                     fontSize: "12px",
                   }}
                 >
-                  {execution.pendingApproval.details.itemizedBreakdown.map((item: any, i: number) => (
+                  {execution.pendingApproval.details.itemizedBreakdown.map((item, i) => (
                     <div key={i} style={{ display: "flex", justifyContent: "space-between", padding: "3px 0", color: "#c5c4d6" }}>
                       <span>{item.item}</span>
-                      <span style={{ fontFamily: "monospace", color: "#ffffff" }}>SGD ${item.amountSgd?.toFixed(2)}</span>
+                      <span style={{ fontFamily: "monospace", color: "#ffffff" }}>SGD ${item.amountSgd.toFixed(2)}</span>
                     </div>
                   ))}
                   <div

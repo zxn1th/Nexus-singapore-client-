@@ -1,41 +1,30 @@
-import { NextRequest, NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/auth/server";
+import { apiUser, failure, json } from "@/lib/auth/http";
+import { requireWorkspaceAccess } from "@/lib/workspaces/authorization";
 import { prisma } from "@/lib/prisma";
 
 export const runtime = "nodejs";
 
 export async function GET(
-  req: NextRequest,
+  _req: Request,
   { params }: { params: Promise<{ workspaceId: string }> }
 ) {
   try {
-    const user = await getCurrentUser();
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
+    const user = await apiUser();
     const { workspaceId } = await params;
+    await requireWorkspaceAccess(user.id, workspaceId);
 
-    // Verify workspace membership
-    const membership = await prisma.workspaceMember.findFirst({
-      where: { workspaceId, userId: user.id, status: "ACTIVE" },
-    });
-    if (!membership) {
-      return NextResponse.json({ error: "Access denied" }, { status: 403 });
-    }
-
+    // Workflow summaries contain the same private prompts and results as run history.
     const commands = await prisma.nexusCommand.findMany({
-      where: { workspaceId },
+      where: { workspaceId, userId: user.id },
       orderBy: { createdAt: "desc" },
       take: 30,
       include: {
         routingDecision: true,
         runs: {
+          where: { workspaceId, agentDeployment: { workspaceId } },
           include: {
             agentDeployment: {
-              include: {
-                agentDefinition: true,
-              },
+              select: { displayName: true, agentDefinition: { select: { name: true, key: true } } },
             },
           },
         },
@@ -44,7 +33,7 @@ export async function GET(
 
     const commandIds = commands.map((c) => c.id);
     const tools = await prisma.toolExecution.findMany({
-      where: { commandId: { in: commandIds } },
+      where: { workspaceId, commandId: { in: commandIds } },
       orderBy: { startedAt: "asc" },
     });
 
@@ -57,7 +46,7 @@ export async function GET(
     }
 
     const workflows = commands.map((cmd) => {
-      let parsedResult: any = null;
+      let parsedResult: unknown = null;
       if (cmd.resultData) {
         try {
           parsedResult = JSON.parse(cmd.resultData);
@@ -83,7 +72,7 @@ export async function GET(
             }
           : null,
         steps: cmd.runs.map((r) => {
-          let agentResult: any = null;
+          let agentResult: unknown = null;
           if (r.outputData) {
             try {
               agentResult = JSON.parse(r.outputData);
@@ -114,9 +103,8 @@ export async function GET(
       };
     });
 
-    return NextResponse.json({ workflows });
-  } catch (error: any) {
-    console.error("[Workflows API Error]:", error);
-    return NextResponse.json({ error: error.message || "Failed to fetch workflows" }, { status: 500 });
+    return json({ workflows });
+  } catch (error) {
+    return failure(error);
   }
 }

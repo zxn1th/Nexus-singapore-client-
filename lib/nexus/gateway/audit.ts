@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
-import { GatewayAuditLogEntry } from "./types";
+import { z } from "zod";
+import type { GatewayAuditLogEntry } from "./types";
 import { prisma } from "../../prisma";
 
 /**
@@ -10,6 +11,35 @@ import { prisma } from "../../prisma";
 
 // In-memory cache for fast UI updates + DB persistence
 const AUDIT_CACHE: GatewayAuditLogEntry[] = [];
+
+const auditInput = z.object({
+  userId: z.string().optional(),
+  agent: z.string().optional(),
+  user: z.string().optional(),
+  scope: z.enum(["PERSONAL", "ORGANIZATION", "PROJECT"]).optional(),
+  riskLevel: z.enum(["LEVEL_0_READ", "LEVEL_1_LOW_RISK_WRITE", "LEVEL_2_EXTERNAL_COMMUNICATION", "LEVEL_3_FINANCIAL"]).optional(),
+  approval: z.enum(["NOT_REQUIRED", "APPROVED", "REJECTED", "BYPASSED_DENIED", "DENIED"]).optional(),
+  approvedBy: z.string().nullish(),
+  summary: z.string().optional(),
+});
+const auditOutput = z.object({
+  summary: z.string().optional(),
+  transaction: z.object({
+    amountSgd: z.number().optional(),
+    confirmationCode: z.string().optional(),
+    receiptRef: z.string().optional(),
+  }).nullish(),
+});
+const auditStatus = z.enum(["SUCCESS", "HANDOFF", "APPROVAL_REQUIRED", "FAILED", "PERMISSION_DENIED", "APPROVED", "REJECTED", "REQUESTED", "RUNNING"]);
+
+function readAuditSummary<T>(value: string | null, schema: z.ZodType<T>): T | undefined {
+  if (!value) return undefined;
+  try {
+    return schema.safeParse(JSON.parse(value)).data;
+  } catch {
+    return undefined;
+  }
+}
 
 type AuditUser = { displayName: string | null; firstName: string | null; email: string };
 
@@ -100,48 +130,42 @@ export class GatewayAuditService {
         const usersById = new Map(users.map((u) => [u.id, u]));
 
         return records.map((r) => {
-          let inputData: any = {};
-          let outputData: any = {};
-          try {
-            if (r.safeInputSummary) inputData = JSON.parse(r.safeInputSummary);
-          } catch {}
-          try {
-            if (r.safeOutputSummary) outputData = JSON.parse(r.safeOutputSummary);
-          } catch {}
+          const inputData = readAuditSummary(r.safeInputSummary, auditInput);
+          const outputData = readAuditSummary(r.safeOutputSummary, auditOutput);
 
           const parts = r.toolKey.split(".");
           const connectorKey = parts[0] || "connector";
           const action = parts.slice(1).join(".") || r.toolKey;
 
-          const actorId = r.actorUserId || inputData.userId || null;
+          const actorId = r.actorUserId || inputData?.userId || null;
           return {
             id: r.id,
             timestamp: (r.completedAt || r.startedAt).toISOString(),
-            agentKey: inputData.agent || "gateway",
-            agentName: inputData.agent || "Gateway Agent",
+            agentKey: inputData?.agent || "gateway",
+            agentName: inputData?.agent || "Gateway Agent",
             action,
             connectorKey,
             connectorName: connectorKey.replace(/_/g, " ").toUpperCase(),
             userId: actorId || "system",
-            userName: actorId ? displayName(usersById.get(actorId), inputData.user || actorId) : inputData.user || "NEXUS (no user)",
+            userName: actorId ? displayName(usersById.get(actorId), inputData?.user || actorId) : inputData?.user || "NEXUS (no user)",
             workspaceId: r.workspaceId,
-            scope: inputData.scope || "PERSONAL",
-            riskLevel: inputData.riskLevel || "LEVEL_0_READ",
+            scope: inputData?.scope || "PERSONAL",
+            riskLevel: inputData?.riskLevel || "LEVEL_0_READ",
             approvalStatus:
-              r.status === "APPROVED" || r.status === "REJECTED" ? r.status : r.approvedByUserId ? "APPROVED" : inputData.approval || "NOT_REQUIRED",
+              r.status === "APPROVED" || r.status === "REJECTED" ? r.status : r.approvedByUserId ? "APPROVED" : inputData?.approval || "NOT_REQUIRED",
             approvedBy: r.approvedByUserId
               ? displayName(usersById.get(r.approvedByUserId), r.approvedByUserId)
-              : inputData.approvedBy || null,
+              : inputData?.approvedBy || null,
             approvedActionId: r.approvedActionId || null,
             correlationId: r.correlationId || null,
-            resultStatus: r.status === "COMPLETED" ? "SUCCESS" : (r.status as any),
+            resultStatus: r.status === "COMPLETED" ? "SUCCESS" : auditStatus.safeParse(r.status).data ?? "FAILED",
             resultSummary:
               r.status === "APPROVED" || r.status === "REJECTED"
-                ? `${r.status === "APPROVED" ? "Approved" : "Rejected"}: ${inputData.summary || r.toolKey}`
-                : outputData.summary || r.errorMessage || (r.status === "COMPLETED" ? "Action completed." : r.status),
+                ? `${r.status === "APPROVED" ? "Approved" : "Rejected"}: ${inputData?.summary || r.toolKey}`
+                : outputData?.summary || r.errorMessage || (r.status === "COMPLETED" ? "Action completed." : r.status),
             errorCode: r.errorCode || undefined,
             errorMessage: r.errorMessage || undefined,
-            transactionDetails: outputData.transaction || undefined,
+            transactionDetails: outputData?.transaction || undefined,
             durationMs: r.executionDurationMs || 0,
           };
         });

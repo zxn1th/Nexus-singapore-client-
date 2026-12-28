@@ -7,6 +7,53 @@ import {
   ConnectorConnectionTestResult,
 } from "../../core/types";
 import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { errorMessage } from "@/lib/error-message";
+import { errorNumber, errorString } from "@/lib/error-details";
+
+const listProductsInput = z.object({
+  limit: z.number().int().min(1).max(50).default(15),
+  status: z.enum(["active", "archived", "draft"]).default("active"),
+});
+const getProductInput = z.object({
+  productId: z.string().describe("Shopify Product ID"),
+});
+const listOrdersInput = z.object({
+  limit: z.number().int().min(1).max(30).default(15),
+  status: z.enum(["open", "closed", "any"]).default("open"),
+});
+const listCustomersInput = z.object({
+  limit: z.number().int().min(1).max(30).default(15),
+});
+
+interface ShopifyProduct {
+  id: number;
+  title: string;
+  vendor?: string;
+  product_type?: string;
+  status?: string;
+  body_html?: string | null;
+  variants?: { id: number; title?: string; price?: string; inventory_quantity?: number }[];
+}
+
+interface ShopifyOrder {
+  id: number;
+  name?: string;
+  total_price?: string;
+  currency?: string;
+  financial_status?: string;
+  fulfillment_status?: string | null;
+  customer?: { email?: string } | null;
+  created_at?: string;
+}
+
+interface ShopifyCustomer {
+  id: number;
+  email?: string;
+  first_name?: string;
+  last_name?: string;
+  orders_count?: number;
+  total_spent?: string;
+}
 
 export class ShopifyConnector implements NexusConnector {
   readonly key = "shopify";
@@ -22,15 +69,15 @@ export class ShopifyConnector implements NexusConnector {
 
   private static API_VERSION = "2024-01";
 
-  private getShopDomain(credentials: Record<string, any>, config?: Record<string, any>): string {
+  private getShopDomain(credentials: Record<string, unknown>, config?: Record<string, unknown>): string {
     const raw = config?.shopDomain || credentials.shopDomain || credentials.domain || "";
-    if (!raw) throw new Error("Shopify store domain (e.g. 'my-store.myshopify.com') is required.");
+    if (typeof raw !== "string" || !raw) throw new Error("Shopify store domain (e.g. 'my-store.myshopify.com') is required.");
     return raw.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
   }
 
-  private getAuthHeaders(credentials: Record<string, any>) {
+  private getAuthHeaders(credentials: Record<string, unknown>) {
     const token = credentials.apiKey || credentials.accessToken || credentials.token;
-    if (!token) throw new Error("Shopify Admin API access token (shpat_...) required.");
+    if (typeof token !== "string" || !token) throw new Error("Shopify Admin API access token (shpat_...) required.");
     return {
       "X-Shopify-Access-Token": token,
       "Content-Type": "application/json",
@@ -39,8 +86,8 @@ export class ShopifyConnector implements NexusConnector {
   }
 
   async testConnection(
-    credentials: Record<string, any>,
-    config?: Record<string, any>
+    credentials: Record<string, unknown>,
+    config?: Record<string, unknown>
   ): Promise<ConnectorConnectionTestResult> {
     const startTime = Date.now();
     try {
@@ -61,7 +108,7 @@ export class ShopifyConnector implements NexusConnector {
         };
       }
 
-      const data = (await res.json()) as any;
+      const data = (await res.json()) as { shop?: { name?: string; currency?: string; domain?: string } };
       const shop = data.shop || {};
       return {
         success: true,
@@ -70,12 +117,12 @@ export class ShopifyConnector implements NexusConnector {
         latencyMs: Date.now() - startTime,
         message: `Verified Shopify store '${shop.name}' (${shop.domain}).`,
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "ERROR",
         latencyMs: Date.now() - startTime,
-        error: err.message,
+        error: errorMessage(err, ""),
       };
     }
   }
@@ -89,10 +136,7 @@ export class ShopifyConnector implements NexusConnector {
         actionClass: "READ_EXTERNAL",
         riskLevel: "LOW",
         requiredScopes: [],
-        inputSchema: z.object({
-          limit: z.number().int().min(1).max(50).default(15),
-          status: z.enum(["active", "archived", "draft"]).default("active"),
-        }),
+        inputSchema: listProductsInput,
       },
       {
         key: "shopify.get_product",
@@ -101,9 +145,7 @@ export class ShopifyConnector implements NexusConnector {
         actionClass: "READ_EXTERNAL",
         riskLevel: "LOW",
         requiredScopes: [],
-        inputSchema: z.object({
-          productId: z.string().describe("Shopify Product ID"),
-        }),
+        inputSchema: getProductInput,
       },
       {
         key: "shopify.list_orders",
@@ -112,10 +154,7 @@ export class ShopifyConnector implements NexusConnector {
         actionClass: "READ_EXTERNAL",
         riskLevel: "LOW",
         requiredScopes: [],
-        inputSchema: z.object({
-          limit: z.number().int().min(1).max(30).default(15),
-          status: z.enum(["open", "closed", "any"]).default("open"),
-        }),
+        inputSchema: listOrdersInput,
       },
       {
         key: "shopify.list_customers",
@@ -124,9 +163,7 @@ export class ShopifyConnector implements NexusConnector {
         actionClass: "READ_EXTERNAL",
         riskLevel: "LOW",
         requiredScopes: [],
-        inputSchema: z.object({
-          limit: z.number().int().min(1).max(30).default(15),
-        }),
+        inputSchema: listCustomersInput,
       },
     ];
   }
@@ -134,7 +171,7 @@ export class ShopifyConnector implements NexusConnector {
   async executeTool(
     toolKey: string,
     context: ConnectorExecutionContext,
-    input: Record<string, any>
+    input: Record<string, unknown>
   ): Promise<ConnectorToolResult> {
     try {
       const domain = this.getShopDomain(context.credentials, context.config);
@@ -143,15 +180,15 @@ export class ShopifyConnector implements NexusConnector {
 
       switch (toolKey) {
         case "shopify.list_products": {
-          const limit = Math.min(input.limit || 15, 50);
+          const { limit, status } = listProductsInput.parse(input);
           const res = await connectorFetch(
-            `${baseUrl}/products.json?limit=${limit}&status=${input.status || "active"}`,
+            `${baseUrl}/products.json?limit=${limit}&status=${status}`,
             { headers }
           );
           if (!res.ok) throw new ConnectorHttpError(res.status, "SHOPIFY_PRODUCTS_FAILED", "Failed to list products.");
 
-          const data = (await res.json()) as any;
-          const products = (data.products || []).map((p: any) => ({
+          const data = (await res.json()) as { products?: ShopifyProduct[] };
+          const products = (data.products || []).map((p) => ({
             id: p.id,
             title: p.title,
             vendor: p.vendor,
@@ -172,23 +209,24 @@ export class ShopifyConnector implements NexusConnector {
         }
 
         case "shopify.get_product": {
-          const res = await connectorFetch(`${baseUrl}/products/${encodeURIComponent(input.productId)}.json`, {
+          const { productId } = getProductInput.parse(input);
+          const res = await connectorFetch(`${baseUrl}/products/${encodeURIComponent(productId)}.json`, {
             headers,
           });
-          if (!res.ok) throw new ConnectorHttpError(res.status, "NOT_FOUND", `Product ${input.productId} not found.`);
+          if (!res.ok) throw new ConnectorHttpError(res.status, "NOT_FOUND", `Product ${productId} not found.`);
 
-          const data = (await res.json()) as any;
-          const p = data.product || {};
+          const data = (await res.json()) as { product?: ShopifyProduct };
+          const p = data.product;
           return {
             success: true,
             status: "SUCCESS",
             data: {
-              id: p.id,
-              title: p.title,
-              description: p.body_html?.replace(/<[^>]+>/g, "").slice(0, 1000),
-              vendor: p.vendor,
-              status: p.status,
-              variants: (p.variants || []).map((v: any) => ({
+              id: p?.id,
+              title: p?.title,
+              description: p?.body_html?.replace(/<[^>]+>/g, "").slice(0, 1000),
+              vendor: p?.vendor,
+              status: p?.status,
+              variants: (p?.variants || []).map((v) => ({
                 id: v.id,
                 title: v.title,
                 price: v.price,
@@ -202,15 +240,15 @@ export class ShopifyConnector implements NexusConnector {
         }
 
         case "shopify.list_orders": {
-          const limit = Math.min(input.limit || 15, 30);
+          const { limit, status } = listOrdersInput.parse(input);
           const res = await connectorFetch(
-            `${baseUrl}/orders.json?limit=${limit}&status=${input.status || "open"}`,
+            `${baseUrl}/orders.json?limit=${limit}&status=${status}`,
             { headers }
           );
           if (!res.ok) throw new ConnectorHttpError(res.status, "ORDERS_FAILED", "Failed to list orders.");
 
-          const data = (await res.json()) as any;
-          const orders = (data.orders || []).map((o: any) => ({
+          const data = (await res.json()) as { orders?: ShopifyOrder[] };
+          const orders = (data.orders || []).map((o) => ({
             id: o.id,
             name: o.name,
             totalPrice: o.total_price,
@@ -232,12 +270,12 @@ export class ShopifyConnector implements NexusConnector {
         }
 
         case "shopify.list_customers": {
-          const limit = Math.min(input.limit || 15, 30);
+          const { limit } = listCustomersInput.parse(input);
           const res = await connectorFetch(`${baseUrl}/customers.json?limit=${limit}`, { headers });
           if (!res.ok) throw new ConnectorHttpError(res.status, "CUSTOMERS_FAILED", "Failed to list customers.");
 
-          const data = (await res.json()) as any;
-          const customers = (data.customers || []).map((c: any) => ({
+          const data = (await res.json()) as { customers?: ShopifyCustomer[] };
+          const customers = (data.customers || []).map((c) => ({
             id: c.id,
             email: c.email,
             firstName: c.first_name,
@@ -265,14 +303,14 @@ export class ShopifyConnector implements NexusConnector {
             isLive: true,
           };
       }
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "FAILED",
         error: {
-          code: err.code || "CONNECTOR_ERROR",
-          message: err.message || "Shopify error.",
-          retryAfterMs: err.retryAfterMs,
+          code: errorString(err, "code") || "CONNECTOR_ERROR",
+          message: errorMessage(err, "Shopify error."),
+          retryAfterMs: errorNumber(err, "retryAfterMs"),
         },
         fetchedAt: new Date().toISOString(),
         isLive: true,

@@ -1,6 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
-import crypto from "node:crypto";
 
 const dbPath = path.resolve(process.cwd(), "prisma/nexus.db");
 const db = new DatabaseSync(dbPath);

@@ -1,43 +1,31 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { startPageRequest } from "@/components/nexus/start-page-request";
+
+import { errorMessage } from "@/lib/error-message";
+import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import {
   Activity,
-  AlertTriangle,
-  Bot,
-  BrainCircuit,
-  Check,
-  ChevronDown,
   ChevronRight,
   Cpu,
   Database,
-  ExternalLink,
-  Flame,
-  Globe,
-  HelpCircle,
-  Key,
-  Layers,
-  Lock,
   Plus,
   RefreshCw,
-  RotateCcw,
   Save,
   Search,
   Server,
-  ShieldCheck,
   Sparkles,
   Trash2,
-  Zap,
 } from "lucide-react";
 import type { WorkspaceViewModel } from "@/lib/workspaces/types";
 import type { ClientAISettingsViewModel } from "@/lib/ai/store";
+import type { ConnectionTestResult, ModelDescriptor } from "@/lib/ai/types";
 import type { SafeConnectionViewModel } from "@/lib/ai/connection.service";
 import WorkspaceSubpageHeader from "@/components/nexus/WorkspaceSubpageHeader";
 import {
   NexusButton,
   NexusInput,
-  NexusSlider,
   NexusDialog,
   NexusConfirmDialog,
   useNexusToast,
@@ -72,8 +60,6 @@ const PROVIDER_TYPES = [
 
 export default function WorkspaceAIClient({
   workspace,
-  initialSettings,
-  currentUserId,
 }: WorkspaceAIClientProps) {
   const { addToast } = useNexusToast();
 
@@ -113,53 +99,54 @@ export default function WorkspaceAIClient({
   // Memory Explorer
   const [memories, setMemories] = useState<StoredMemoryViewModel[]>([]);
   const [memoryQuery, setMemoryQuery] = useState("");
-  const [loadingMemories, setLoadingMemories] = useState(false);
+  const [loadingMemories, setLoadingMemories] = useState(true);
   const [newMemoryContent, setNewMemoryContent] = useState("");
-  const [newMemoryType, setNewMemoryType] = useState("BUSINESS_CONTEXT");
+  const newMemoryType = "BUSINESS_CONTEXT";
   const [savingMemory, setSavingMemory] = useState(false);
 
-  // Quick / Legacy Settings
-  const [settings, setSettings] = useState<ClientAISettingsViewModel>(initialSettings);
+
 
   // Fetch connections on load
-  const loadConnections = async () => {
-    setLoadingConnections(true);
+  const loadConnections = useCallback(async (signal?: AbortSignal) => {
+    if (!signal) setLoadingConnections(true);
     try {
-      const res = await fetch(`/api/workspaces/${workspace.id}/ai/providers`);
-      const data = (await res.json()) as any;
-      if (res.ok && data.connections) {
+      const res = await fetch(`/api/workspaces/${workspace.id}/ai/providers`, { signal });
+      const data: { connections?: SafeConnectionViewModel[] } = await res.json();
+      if (!signal?.aborted && res.ok && data.connections) {
         setConnections(data.connections);
       }
     } catch (err) {
-      console.error("Failed to load providers:", err);
+      if (!signal?.aborted) console.error("Failed to load providers:", err);
     } finally {
-      setLoadingConnections(false);
+      if (!signal?.aborted) setLoadingConnections(false);
     }
-  };
+  }, [workspace.id]);
 
   // Fetch memories on load
-  const loadMemories = async (query = "") => {
-    setLoadingMemories(true);
+  const loadMemories = useCallback(async (query = "", signal?: AbortSignal) => {
+    if (!signal) setLoadingMemories(true);
     try {
       const url = query
         ? `/api/workspaces/${workspace.id}/ai/memory?q=${encodeURIComponent(query)}`
         : `/api/workspaces/${workspace.id}/ai/memory`;
-      const res = await fetch(url);
-      const data = (await res.json()) as any;
-      if (res.ok && data.memories) {
+      const res = await fetch(url, { signal });
+      const data: { memories?: StoredMemoryViewModel[] } = await res.json();
+      if (!signal?.aborted && res.ok && data.memories) {
         setMemories(data.memories);
       }
     } catch (err) {
-      console.error("Failed to load memories:", err);
+      if (!signal?.aborted) console.error("Failed to load memories:", err);
     } finally {
-      setLoadingMemories(false);
+      if (!signal?.aborted) setLoadingMemories(false);
     }
-  };
+  }, [workspace.id]);
 
   useEffect(() => {
-    loadConnections();
-    loadMemories();
-  }, [workspace.id]);
+    return startPageRequest(signal => {
+      void loadConnections(signal);
+      void loadMemories("", signal);
+    });
+  }, [loadConnections, loadMemories]);
 
   const handleOpenAddDialog = () => {
     setConnName("");
@@ -201,7 +188,7 @@ export default function WorkspaceAIClient({
           defaultModel: connModel.trim() || undefined,
         }),
       });
-      const data = (await res.json()) as any;
+      const data: { result?: ConnectionTestResult; error?: string } = await res.json();
       if (res.ok && data.result) {
         setDialogTestResult({
           success: data.result.success,
@@ -212,8 +199,8 @@ export default function WorkspaceAIClient({
       } else {
         setDialogTestResult({ success: false, message: data.error || "Connection test failed." });
       }
-    } catch (err: any) {
-      setDialogTestResult({ success: false, message: err.message || "Network test failed." });
+    } catch (err) {
+      setDialogTestResult({ success: false, message: errorMessage(err, "Network test failed.") });
     } finally {
       setTestingInDialog(false);
     }
@@ -231,7 +218,7 @@ export default function WorkspaceAIClient({
           baseUrl: connBaseUrl.trim() || undefined,
         }),
       });
-      const data = (await res.json()) as any;
+      const data: { models?: ModelDescriptor[] } = await res.json();
       if (res.ok && data.models && data.models.length > 0) {
         setDiscoveredModels(data.models);
         setConnModel(data.models[0].id);
@@ -247,8 +234,8 @@ export default function WorkspaceAIClient({
           description: "No dynamic models returned. You can enter the Model ID manually.",
         });
       }
-    } catch (err: any) {
-      addToast({ type: "error", title: "Discovery Failed", description: err.message });
+    } catch (err) {
+      addToast({ type: "error", title: "Discovery Failed", description: errorMessage(err) });
     } finally {
       setDiscoveringModels(false);
     }
@@ -273,7 +260,7 @@ export default function WorkspaceAIClient({
           isDefault: connIsDefault,
         }),
       });
-      const data = (await res.json()) as any;
+      const data: { error?: string } = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to save provider.");
 
       addToast({
@@ -283,8 +270,8 @@ export default function WorkspaceAIClient({
       });
       setDialogOpen(false);
       loadConnections();
-    } catch (err: any) {
-      addToast({ type: "error", title: "Save Failed", description: err.message });
+    } catch (err) {
+      addToast({ type: "error", title: "Save Failed", description: errorMessage(err) });
     } finally {
       setSavingConn(false);
     }
@@ -302,8 +289,8 @@ export default function WorkspaceAIClient({
       addToast({ type: "info", title: "Provider Removed", description: `${deleteTarget.name} has been removed from this workspace.` });
       setDeleteTarget(null);
       loadConnections();
-    } catch (err: any) {
-      addToast({ type: "error", title: "Delete Failed", description: err.message });
+    } catch (err) {
+      addToast({ type: "error", title: "Delete Failed", description: errorMessage(err) });
     } finally {
       setDeletingConnection(false);
     }
@@ -316,7 +303,7 @@ export default function WorkspaceAIClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ connectionId: id }),
       });
-      const data = (await res.json()) as any;
+      const data: { result?: ConnectionTestResult; error?: string } = await res.json();
       if (res.ok && data.result) {
         if (data.result.success) {
           addToast({
@@ -333,8 +320,8 @@ export default function WorkspaceAIClient({
         }
         loadConnections();
       }
-    } catch (err: any) {
-      addToast({ type: "error", title: "Test Failed", description: err.message });
+    } catch (err) {
+      addToast({ type: "error", title: "Test Failed", description: errorMessage(err) });
     }
   };
 
@@ -351,7 +338,7 @@ export default function WorkspaceAIClient({
           baseUrl: localEndpoint,
         }),
       });
-      const data = (await res.json()) as any;
+      const data: { result?: ConnectionTestResult; error?: string } = await res.json();
 
       // Also discover models
       const modelsRes = await fetch(`/api/workspaces/${workspace.id}/ai/providers/models`, {
@@ -362,7 +349,7 @@ export default function WorkspaceAIClient({
           baseUrl: localEndpoint,
         }),
       });
-      const modelsData = (await modelsRes.json()) as any;
+      const modelsData: { models?: ModelDescriptor[] } = await modelsRes.json();
 
       if (res.ok && data.result) {
         setLocalStatus({
@@ -374,8 +361,8 @@ export default function WorkspaceAIClient({
       } else {
         setLocalStatus({ connected: false, error: data.error || "Ollama unreachable." });
       }
-    } catch (err: any) {
-      setLocalStatus({ connected: false, error: err.message || "Failed to reach local endpoint." });
+    } catch (err) {
+      setLocalStatus({ connected: false, error: errorMessage(err, "Failed to reach local endpoint.") });
     } finally {
       setLocalChecking(false);
     }
@@ -396,7 +383,7 @@ export default function WorkspaceAIClient({
           scope: "WORKSPACE",
         }),
       });
-      const data = (await res.json()) as any;
+      const data: { error?: string } = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to save memory.");
 
       addToast({
@@ -406,8 +393,8 @@ export default function WorkspaceAIClient({
       });
       setNewMemoryContent("");
       loadMemories(memoryQuery);
-    } catch (err: any) {
-      addToast({ type: "error", title: "Memory Save Failed", description: err.message });
+    } catch (err) {
+      addToast({ type: "error", title: "Memory Save Failed", description: errorMessage(err) });
     } finally {
       setSavingMemory(false);
     }
@@ -423,8 +410,8 @@ export default function WorkspaceAIClient({
         addToast({ type: "info", title: "Memory Removed", description: "Record removed." });
         loadMemories(memoryQuery);
       }
-    } catch (err: any) {
-      addToast({ type: "error", title: "Delete Failed", description: err.message });
+    } catch (err) {
+      addToast({ type: "error", title: "Delete Failed", description: errorMessage(err) });
     }
   };
 
@@ -469,11 +456,11 @@ export default function WorkspaceAIClient({
             <div>
               <div className="hero-eyebrow">
                 <span className="hero-eyebrow-dot" />
-                <span>UNIVERSAL INTELLIGENCE ENGINE & LOCAL MEMORY</span>
+                <span>AI Setup</span>
               </div>
               <h1 className="hero-title">AI Providers & Memory</h1>
               <p className="hero-subtitle">
-                Configure OpenAI, Anthropic, OpenRouter, NVIDIA, Local Ollama, and private memory in <strong>{workspace.name}</strong>.
+                Connect a model, test its response and manage memory for <strong>{workspace.name}</strong>.
               </p>
             </div>
 
@@ -491,7 +478,7 @@ export default function WorkspaceAIClient({
         </div>
 
         {/* Navigation Tabs */}
-        <div
+        <div className="provider-switcher" role="group" aria-label="AI settings"
           style={{
             display: "flex",
             alignItems: "center",
@@ -502,6 +489,7 @@ export default function WorkspaceAIClient({
           }}
         >
           <button
+            aria-pressed={activeTab === "providers"}
             onClick={() => setActiveTab("providers")}
             style={{
               display: "flex",
@@ -518,10 +506,11 @@ export default function WorkspaceAIClient({
             }}
           >
             <Server size={14} />
-            Configured Providers ({connections.length})
+            Providers ({connections.length})
           </button>
 
           <button
+            aria-pressed={activeTab === "local"}
             onClick={() => setActiveTab("local")}
             style={{
               display: "flex",
@@ -538,10 +527,11 @@ export default function WorkspaceAIClient({
             }}
           >
             <Cpu size={14} />
-            Local AI / Ollama
+            Ollama
           </button>
 
           <button
+            aria-pressed={activeTab === "memory"}
             onClick={() => setActiveTab("memory")}
             style={{
               display: "flex",
@@ -558,7 +548,7 @@ export default function WorkspaceAIClient({
             }}
           >
             <Database size={14} />
-            Local Memory ({memories.length})
+            Memory ({memories.length})
           </button>
         </div>
 
@@ -826,7 +816,7 @@ export default function WorkspaceAIClient({
               <p style={{ fontSize: "12px", color: "rgba(255, 255, 255, 0.6)", lineHeight: "1.6" }}>
                 1. Download Ollama from <strong>ollama.com</strong>.<br />
                 2. Run <code>ollama pull llama3.1</code> (recommended for native tool calling).<br />
-                3. Click "Detect Local AI" above or add it as a provider to route commands locally.
+                3. Click &quot;Detect Local AI&quot; above or add it as a provider to route commands locally.
               </p>
             </div>
           </div>

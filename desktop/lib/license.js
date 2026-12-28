@@ -83,7 +83,13 @@ class LicenseManager {
   }
 
   save() {
-    fs.writeFileSync(this.file, JSON.stringify(this.state, null, 2), { mode: 0o600 });
+    const temp = this.file + "." + crypto.randomUUID() + ".tmp";
+    try {
+      fs.writeFileSync(temp, JSON.stringify(this.state, null, 2), { mode: 0o600, flag: "wx" });
+      fs.renameSync(temp, this.file);
+    } finally {
+      fs.rmSync(temp, { force: true });
+    }
   }
 
   resolveDeviceId() {
@@ -114,7 +120,8 @@ class LicenseManager {
       });
       let json = {};
       try {
-        json = await res.json();
+        const body = await res.json();
+        if (body && typeof body === "object" && !Array.isArray(body)) json = body;
       } catch {}
       return { status: res.status, body: json, online: true };
     } catch (error) {
@@ -149,14 +156,14 @@ class LicenseManager {
       const tokenOk = readToken(this.state.licenseToken, this.deviceId, "license");
       if (due || !tokenOk) {
         const res = await this.post("/api/license/verify", { key: this.state.licenseKey, deviceId: this.deviceId });
-        if (res.online && res.status === 200 && res.body.token) {
+        if (res.online && res.status === 200 && readToken(res.body.token, this.deviceId, "license")) {
           this.state.licenseToken = res.body.token;
           this.state.lastVerifiedAt = Date.now();
           this.state.licenseStatus = res.body.status;
           this.state.currentPeriodEnd = res.body.currentPeriodEnd;
           this.save();
         } else if (res.online && [402, 403, 404].includes(res.status)) {
-          this.log.warn(`license: server rejected key (${res.body.error || res.status})`);
+          this.log.warn(`license: server rejected key (HTTP ${res.status})`);
           this.state.licenseToken = null;
           this.state.licenseRejected = res.body.message || res.body.error || "License is no longer valid.";
           this.save();
@@ -211,8 +218,8 @@ class LicenseManager {
     const key = String(rawKey || "").trim().toUpperCase().replace(/\s+/g, "");
     const res = await this.post("/api/license/activate", { key, deviceId: this.deviceId, deviceName: this.deviceName() });
     if (!res.online) return { ok: false, message: "Cannot reach nexusaios.space. Check your internet connection and try again." };
-    if (res.status !== 200 || !res.body.token) {
-      return { ok: false, message: res.body.message || "Activation failed." };
+    if (res.status !== 200 || !readToken(res.body.token, this.deviceId, "license")) {
+      return { ok: false, message: res.body.message || "The license could not be verified. Check the key and try again." };
     }
     this.state.licenseKey = key;
     this.state.licenseToken = res.body.token;
@@ -229,6 +236,9 @@ class LicenseManager {
     if (!this.state.licenseKey) return { ok: true };
     const res = await this.post("/api/license/deactivate", { key: this.state.licenseKey, deviceId: this.deviceId });
     if (!res.online) return { ok: false, message: "Cannot reach nexusaios.space to release this device." };
+    if (res.status < 200 || res.status >= 300 || res.body.error || res.body.ok === false || res.body.success === false) {
+      return { ok: false, message: "The seat could not be released. Your license is unchanged. Try again later." };
+    }
     this.state.licenseKey = null;
     this.state.licenseToken = null;
     this.state.lastVerifiedAt = null;
@@ -240,7 +250,14 @@ class LicenseManager {
   async portalUrl() {
     if (!this.state.licenseKey) return { ok: false, message: "No license key on this device." };
     const res = await this.post("/api/portal", { key: this.state.licenseKey });
-    if (res.online && res.status === 200 && res.body.url) return { ok: true, url: res.body.url };
+    if (res.online && res.status === 200 && typeof res.body.url === "string") {
+      try {
+        const url = new URL(res.body.url);
+        if (url.protocol === "https:" && !url.username && !url.password) return { ok: true, url: url.href };
+      } catch {
+        // Invalid responses must never reach the operating system's URL handler.
+      }
+    }
     return { ok: false, message: res.body.message || "Could not open the billing portal." };
   }
 
@@ -248,13 +265,18 @@ class LicenseManager {
     return `${LICENSE_SERVER}/api/checkout?src=desktop`;
   }
 
-  summary() {
+  summary(entitlement) {
+    // An offline first launch may have a valid provisional trial without a cached token.
+    const provisional = entitlement?.mode === "trial" && entitlement.provisional;
+    const msLeft = provisional ? Date.parse(entitlement.trialEndsAt) - Date.now() : 0;
     return {
+      ...(msLeft > 0
+        ? { mode: "trial", trialEndsAt: entitlement.trialEndsAt, msLeft, provisional: true }
+        : this.offlineStatus()),
       deviceName: this.deviceName(),
-      licenseKey: this.state.licenseKey ? `${this.state.licenseKey.slice(0, 10)}…${this.state.licenseKey.slice(-4)}` : null,
+      licenseKey: this.state.licenseKey ? `…${this.state.licenseKey.slice(-4)}` : null,
       licenseStatus: this.state.licenseStatus || null,
       currentPeriodEnd: this.state.currentPeriodEnd || null,
-      ...this.offlineStatus(),
     };
   }
 }

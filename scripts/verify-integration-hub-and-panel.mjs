@@ -1,4 +1,5 @@
 import "./lib/test-db.mjs"; // throwaway database and test-only secrets; must load first
+import { complaintsCommand, fixtureCalls, tempDirectory, tokenCommand, travelCommand } from "./lib/hub-panel-fixtures.mjs";
 import assert from "node:assert/strict";
 import { nexusDb } from "../lib/auth/db.ts";
 import { executeNexusCommand } from "../lib/nexus/orchestration/service.ts";
@@ -14,6 +15,7 @@ import { gatewayAuditService } from "../lib/nexus/gateway/audit.ts";
 process.env.NEXUS_DEMO_WORKFLOWS = "true";
 
 async function runAllVerificationTests() {
+  process.chdir(tempDirectory); // Keep generated artifacts beside the disposable database.
   console.log("\n=============================================================");
   console.log("NEXUS — FUTURISTIC NEXUSBOT EXECUTION PANEL & INTEGRATION HUB");
   console.log("=============================================================\n");
@@ -50,7 +52,7 @@ async function runAllVerificationTests() {
   await grantAgentEntitlement(personalWs.id, "travel_planning", user.id);
   const travelDep = await deployAgent(personalWs.id, "travel_planning", user.id, undefined, "Travel Specialist");
 
-  // Deploy Operations and WSH to Project WS
+  // Deploy Operations to Project WS
   await grantAgentEntitlement(projectWs.id, "operations", user.id);
   const opsDep = await deployAgent(projectWs.id, "operations", user.id);
 
@@ -63,9 +65,9 @@ async function runAllVerificationTests() {
   const emittedEvents = [];
   const res1 = await executeNexusCommand({
     userId: user.id,
-    workspaceId: personalWs.id,
+    workspaceId: projectWs.id,
     contextType: "WORKSPACE",
-    command: "Analyse this regional customer complaints dataset and prepare a management presentation.",
+    command: complaintsCommand,
     onEvent: (e) => emittedEvents.push(e),
   });
 
@@ -75,7 +77,7 @@ async function runAllVerificationTests() {
   const eventTypes = emittedEvents.map((e) => e.type);
   assert.ok(eventTypes.includes("command.received"), "Must emit command.received");
   assert.ok(eventTypes.includes("router.started"), "Must emit router.started");
-  assert.ok(eventTypes.includes("agent.selected"), "Must emit agent.selected");
+  assert.ok(emittedEvents.some((e) => e.type === "agent.selected" && e.agentDeploymentId === opsDep.id), "Operations must be selected");
   // The complaints workflow computes in-process and calls no tools, so it must not report any.
   assert.ok(!eventTypes.includes("tool.invoking"), "Data workflow must not report tool calls it never made");
   assert.ok(eventTypes.includes("verification.completed"), "Must emit verification.completed");
@@ -89,40 +91,38 @@ async function runAllVerificationTests() {
   const runs1 = await nexusDb.agentRun.findMany({ where: { commandId: res1.commandId } });
   assert.ok(runs1.length >= 1, "AgentRun record must be persisted in database");
   assert.equal(runs1[0].status, "COMPLETED");
-  console.log("  ✓ Test 1 passed: Real lifecycle events emitted, tools logged, and AgentRun persisted.");
+  console.log("  ✓ Test 1 passed: Lifecycle events emitted without invented tool calls and AgentRun persisted.");
 
   // =========================================================================
-  // TEST 2: Real Provider Response (Section 7.2)
+  // TEST 2: Provider Adapter Response (Section 7.2)
   // =========================================================================
   console.log("\n[TEST 2] Testing Provider Runtime with Required Token...");
   const res2 = await executeNexusCommand({
     userId: user.id,
     workspaceId: personalWs.id,
     contextType: "WORKSPACE",
-    command: "Reply with exactly: NEXUSBOT_PANEL_OK",
+    command: tokenCommand,
   });
 
   assert.equal(res2.status, "COMPLETED");
-  assert.ok(
-    res2.result.content.includes("NEXUSBOT_PANEL_OK") || res2.result.content.length > 0,
-    "Expected genuine provider execution response"
-  );
-  console.log("  ✓ Test 2 passed: Provider received request and returned genuine output through runtime.");
+  assert.equal(res2.result.content, "NEXUSBOT_PANEL_OK", "Runtime must return the exact provider reply");
+  console.log("  ✓ Test 2 passed: Runtime returned the exact fixture response.");
 
   // =========================================================================
   // TEST 3: Genuine Specialist & Tool Activity Route (Section 7.3)
   // =========================================================================
   console.log("\n[TEST 3] Testing Specialist & Tool Activity Route...");
-  // The travel workflow makes two real free connector calls (FX rate + DuckDuckGo search).
+  // Exercise both travel connectors with local HTTP responses.
   const travelEvents = [];
   const travelRes = await executeNexusCommand({
     userId: user.id,
     workspaceId: personalWs.id,
     contextType: "WORKSPACE",
-    command: "Plan a 6-day trip to Vienna and Hallstatt for me",
+    command: travelCommand,
     onEvent: (e) => travelEvents.push(e),
   });
   assert.equal(travelRes.status, "COMPLETED");
+  assert.ok(travelEvents.some((e) => e.type === "agent.selected" && e.agentDeploymentId === travelDep.id), "Travel specialist must be selected");
   const invoked = travelEvents.filter((e) => e.type === "tool.invoking").map((e) => e.toolKey);
   assert.deepEqual(invoked.sort(), ["browser.search", "fx.convert"], "Travel workflow reports exactly its real calls");
   for (const inv of travelEvents.filter((e) => e.type === "tool.invoking")) {
@@ -130,7 +130,7 @@ async function runAllVerificationTests() {
     const settled = travelEvents.find(
       (e) => (e.type === "tool.executed" || e.type === "tool.failed") && e.payload?.toolCallId === inv.payload?.toolCallId
     );
-    assert.ok(settled, `Call ${inv.toolKey} must settle as executed or failed`);
+    assert.equal(settled?.type, "tool.executed", `Call ${inv.toolKey} must complete successfully`);
     assert.equal(typeof settled.durationMs, "number", "Settled call carries its measured duration");
   }
   const resolved = travelEvents.find((e) => e.type === "agent.tools.resolved");
@@ -140,7 +140,7 @@ async function runAllVerificationTests() {
   // =========================================================================
   // TEST 4: Existing Integration Execution (Section 7.4)
   // =========================================================================
-  console.log("\n[TEST 4] Testing Existing Integration via Gateway (Live Weather/FX)...");
+  console.log("\n[TEST 4] Testing FX connector via Gateway (local fixture)...");
   const gwAction1 = await nexusIntegrationGateway.executeAction({
     action: "convert_currency",
     scope: "PERSONAL",
@@ -153,7 +153,9 @@ async function runAllVerificationTests() {
   assert.equal(gwAction1.status, "SUCCESS");
   assert.equal(gwAction1.connectorKey, "public_fx");
   assert.ok(gwAction1.durationMs >= 0);
-  console.log("  ✓ Test 4 passed: Live FX connector executed through Integration Gateway with audit log.");
+  assert.equal(gwAction1.data.convertedAmount, 150);
+  assert.equal(gwAction1.data.impliedRate, 1.5);
+  console.log("  ✓ Test 4 passed: FX connector returned the expected conversion through the gateway.");
 
   // =========================================================================
   // TEST 5: Capability Registry & Handoff Connectors (Section 7.5)
@@ -221,7 +223,7 @@ async function runAllVerificationTests() {
     accountIdentifier: "finance@nexus-corp.com",
   });
 
-  // Re-execute with confirmed approval ticket ID -> Must succeed and disburse
+  // Re-execute with the confirmed ticket. Approval alone cannot complete a payment.
   const approvedPay = await nexusIntegrationGateway.executeAction({
     action: "record_supplier_payment",
     scope: "ORGANIZATION",
@@ -447,6 +449,10 @@ async function runAllVerificationTests() {
   console.log("  ✓ Test 10 passed: Audit log records the approval and no invented receipt.");
 
   console.log("\n=============================================================");
+  assert.deepEqual(fixtureCalls, [
+    "route:operations", "narrative", "route:direct", "direct",
+    "route:travel_planning", "fx:1", "search", "fx:100",
+  ], "Every expected HTTP request must reach its fixture and no other requests are allowed");
   console.log("ALL 10 PANEL & INTEGRATION HUB TEST SUITES PASSED (10/10)!");
   console.log("=============================================================\n");
 }

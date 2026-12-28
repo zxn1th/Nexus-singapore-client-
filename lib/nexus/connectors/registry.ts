@@ -1,8 +1,9 @@
-import { NexusConnector, ConnectorToolDefinition } from "./core/types";
+import type { ConnectorAuthType, ConnectorCategory, NexusConnector, ConnectorToolDefinition } from "./core/types";
 import { GoogleGmailConnector } from "./adapters/google/gmail.connector";
 import { GoogleCalendarConnector } from "./adapters/google/calendar.connector";
 import { GoogleDriveConnector } from "./adapters/google/drive.connector";
 import { GitHubConnector } from "./adapters/github/github.connector";
+import { McpConnector } from "./adapters/mcp/mcp.connector";
 import { SlackConnector } from "./adapters/slack/slack.connector";
 import { NotionConnector } from "./adapters/notion/notion.connector";
 import { XeroConnector } from "./adapters/xero/xero.connector";
@@ -39,6 +40,7 @@ import { prisma } from "../../prisma";
 
 export class ConnectorRegistry {
   private adapters = new Map<string, NexusConnector>();
+  private definitionsReady: Promise<void> | undefined;
 
   constructor() {
     this.registerBuiltIns();
@@ -52,6 +54,7 @@ export class ConnectorRegistry {
 
     // 2. Developer & Team Operations
     this.register(new GitHubConnector());
+    this.register(new McpConnector());
     this.register(new SlackConnector());
     this.register(new NotionConnector());
 
@@ -100,7 +103,10 @@ export class ConnectorRegistry {
   }
 
   register(adapter: NexusConnector): void {
-    if (connectorAvailable(adapter.key)) this.adapters.set(adapter.key, adapter);
+    if (connectorAvailable(adapter.key)) {
+      this.adapters.set(adapter.key, adapter);
+      this.definitionsReady = undefined;
+    }
   }
 
   get(connectorKey: string): NexusConnector | undefined {
@@ -130,15 +136,20 @@ export class ConnectorRegistry {
     return adapter ? adapter.listTools() : [];
   }
 
+  /** The catalogue is stable for this process. Share the initial seed across requests. */
+  ensureDefinitions(): Promise<void> {
+    this.definitionsReady ??= this.seedDefinitions().catch((error) => {
+      this.definitionsReady = undefined;
+      throw error;
+    });
+    return this.definitionsReady;
+  }
+
   /**
    * Idempotently seeds ConnectorDefinition records in SQLite database
    */
   async seedDefinitions(): Promise<void> {
     for (const connector of this.list()) {
-      const existing = await prisma.connectorDefinition.findUnique({
-        where: { key: connector.key },
-      });
-
       const data = {
         name: connector.name,
         description: connector.description,
@@ -150,19 +161,11 @@ export class ConnectorRegistry {
         supportsWebhooks: connector.supportsWebhooks ?? false,
       };
 
-      if (!existing) {
-        await prisma.connectorDefinition.create({
-          data: {
-            key: connector.key,
-            ...data,
-          },
-        });
-      } else {
-        await prisma.connectorDefinition.update({
-          where: { key: connector.key },
-          data,
-        });
-      }
+      await prisma.connectorDefinition.upsert({
+        where: { key: connector.key },
+        create: { key: connector.key, ...data },
+        update: data,
+      });
     }
 
     // Also seed all authoritative Gateway integrations (Client Spec Sections 1, 2, 3)
@@ -173,7 +176,7 @@ export class ConnectorRegistry {
           where: { key: gi.key },
         });
 
-        const categoryMap: Record<string, any> = {
+        const categoryMap: Partial<Record<string, ConnectorCategory>> = {
           PRODUCTIVITY: "PRODUCTIVITY",
           TRAVEL: "TRAVEL",
           FINANCE: "FINANCE",
@@ -185,7 +188,7 @@ export class ConnectorRegistry {
           DEVELOPER: "DEVELOPMENT",
         };
 
-        const authMap: Record<string, any> = {
+        const authMap: Partial<Record<string, ConnectorAuthType>> = {
           OAUTH: "OAUTH2",
           API_CREDENTIALS: "API_KEY",
           ENTERPRISE: "CUSTOM",

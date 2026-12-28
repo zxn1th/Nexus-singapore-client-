@@ -1,15 +1,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import path from "node:path";
 import { nexusDb } from "../lib/auth/db.ts";
 import { executeNexusCommand } from "../lib/nexus/orchestration/service.ts";
-import { ensurePersonalWorkspace, createBusinessWorkspace } from "../lib/workspaces/workspace.service.ts";
+import { createBusinessWorkspace } from "../lib/workspaces/workspace.service.ts";
 import { seedAgentDefinitions, grantAgentEntitlement, deployAgent } from "../lib/workspaces/agent.service.ts";
 import { channelHealthRegistry } from "../lib/nexus/social/agent-reach/channel-health.ts";
-import { agentReachService } from "../lib/nexus/social/agent-reach/agent-reach-service.ts";
 import { retrieveYouTubeSource } from "../lib/nexus/social/agent-reach/sources/youtube-research.ts";
 import { buildSevenDayContentCalendar } from "../lib/nexus/social/engine/calendar.ts";
-import { persistSocialArtifacts } from "../lib/nexus/social/artifacts.ts";
+import { artifactPath } from "../lib/nexus/artifact-store.ts";
 
 async function runSocialMediaAgentVerification() {
   console.log("\n==================================================================");
@@ -217,11 +215,11 @@ async function runSocialMediaAgentVerification() {
     "Test G failed: Must generate at least 3 campaign artifacts"
   );
 
-  const artifactsDir = path.join(process.cwd(), "data", "artifacts");
   for (const art of resG.result.artifacts) {
-    const diskPath = path.join(artifactsDir, art.name);
-    assert.ok(fs.existsSync(diskPath), `Test G failed: Artifact file missing on disk: ${art.name}`);
-    const stat = fs.statSync(diskPath);
+    const id = art.url?.split("/").at(-1);
+    const owned = id && artifactPath(userA.id, id);
+    assert.ok(owned, `Test G failed: Artifact file missing on disk: ${art.name}`);
+    const stat = fs.statSync(owned.full);
     assert.ok(stat.size > 100, `Test G failed: Artifact file ${art.name} is empty or too small (${stat.size} bytes)`);
   }
   console.log(`✓ TEST G PASSED: Generated ${resG.result.artifacts.length} verified artifacts on disk with working URLs.\n`);
@@ -267,7 +265,7 @@ async function runSocialMediaAgentVerification() {
       contextType: "WORKSPACE",
       command: "Research my competitor accounts.",
     });
-  } catch (err) {
+  } catch {
     crossAccessForbidden = true;
   }
   assert.ok(crossAccessForbidden, "Test J failed: Cross-workspace command execution must be strictly forbidden");

@@ -7,6 +7,25 @@ import {
   ConnectorConnectionTestResult,
 } from "../../core/types";
 import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { errorMessage } from "@/lib/error-message";
+import { errorNumber, errorString } from "@/lib/error-details";
+
+interface TwilioAccount {
+  friendly_name?: string;
+  sid?: string;
+  status?: string;
+  type?: string;
+}
+interface TwilioMessage {
+  sid?: string;
+  from?: string;
+  to?: string;
+  body?: string;
+  status?: string;
+  date_sent?: string;
+  price?: string;
+  price_unit?: string;
+}
 
 export class TwilioConnector implements NexusConnector {
   readonly key = "twilio";
@@ -22,7 +41,7 @@ export class TwilioConnector implements NexusConnector {
 
   private static BASE_URL = "https://api.twilio.com/2010-04-01";
 
-  private getAuthCredentials(credentials: Record<string, any>, config?: Record<string, any>) {
+  private getAuthCredentials(credentials: Record<string, unknown>, config?: Record<string, unknown>) {
     const accountSid = config?.accountSid || credentials.accountSid || credentials.apiKey;
     const authToken = credentials.authToken || credentials.secretKey || credentials.token;
     if (!accountSid || !authToken) {
@@ -33,8 +52,8 @@ export class TwilioConnector implements NexusConnector {
   }
 
   async testConnection(
-    credentials: Record<string, any>,
-    config?: Record<string, any>
+    credentials: Record<string, unknown>,
+    config?: Record<string, unknown>
   ): Promise<ConnectorConnectionTestResult> {
     const startTime = Date.now();
     try {
@@ -52,7 +71,7 @@ export class TwilioConnector implements NexusConnector {
         };
       }
 
-      const acc = (await res.json()) as any;
+      const acc: TwilioAccount = await res.json();
       return {
         success: true,
         status: "CONNECTED",
@@ -60,12 +79,12 @@ export class TwilioConnector implements NexusConnector {
         latencyMs: Date.now() - startTime,
         message: `Verified Twilio account '${acc.friendly_name}' (SID: ${acc.sid}).`,
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "ERROR",
         latencyMs: Date.now() - startTime,
-        error: err.message,
+        error: errorMessage(err, ""),
       };
     }
   }
@@ -112,7 +131,7 @@ export class TwilioConnector implements NexusConnector {
   async executeTool(
     toolKey: string,
     context: ConnectorExecutionContext,
-    input: Record<string, any>
+    input: Record<string, unknown>
   ): Promise<ConnectorToolResult> {
     try {
       const { accountSid, basicAuth } = this.getAuthCredentials(context.credentials, context.config);
@@ -123,7 +142,7 @@ export class TwilioConnector implements NexusConnector {
           const res = await connectorFetch(`${TwilioConnector.BASE_URL}/Accounts/${accountSid}.json`, { headers });
           if (!res.ok) throw new ConnectorHttpError(res.status, "TWILIO_ACCOUNT_FAILED", "Failed to get account.");
 
-          const data = (await res.json()) as any;
+          const data: TwilioAccount = await res.json();
           return {
             success: true,
             status: "SUCCESS",
@@ -140,15 +159,15 @@ export class TwilioConnector implements NexusConnector {
         }
 
         case "twilio.list_messages": {
-          const pageSize = Math.min(input.pageSize || 15, 50);
+          const pageSize = Math.min(Number(input.pageSize) || 15, 50);
           let url = `${TwilioConnector.BASE_URL}/Accounts/${accountSid}/Messages.json?PageSize=${pageSize}`;
-          if (input.to) url += `&To=${encodeURIComponent(input.to)}`;
+          if (input.to) url += `&To=${encodeURIComponent(String(input.to))}`;
 
           const res = await connectorFetch(url, { headers });
           if (!res.ok) throw new ConnectorHttpError(res.status, "TWILIO_MESSAGES_FAILED", "Failed to list messages.");
 
-          const data = (await res.json()) as any;
-          const messages = (data.messages || []).map((m: any) => ({
+          const data: { messages?: TwilioMessage[] } = await res.json();
+          const messages = (data.messages || []).map((m) => ({
             sid: m.sid,
             from: m.from,
             to: m.to,
@@ -169,15 +188,19 @@ export class TwilioConnector implements NexusConnector {
         }
 
         case "twilio.send_sms": {
+          const { from, to, body: message } = input;
+          if (typeof from !== "string" || typeof to !== "string" || typeof message !== "string") {
+            throw new Error("Enter sender, recipient, and message text.");
+          }
           if (!input.__nexus_approved) {
             return {
               success: false,
               status: "APPROVAL_REQUIRED",
               preparedPayload: {
                 action: "SEND_TWILIO_SMS",
-                from: input.from,
-                to: input.to,
-                body: input.body,
+                from,
+                to,
+                body: message,
                 connectionId: context.connectionId,
               },
               data: {
@@ -189,9 +212,9 @@ export class TwilioConnector implements NexusConnector {
           }
 
           const body = new URLSearchParams({
-            From: input.from,
-            To: input.to,
-            Body: input.body,
+            From: from,
+            To: to,
+            Body: message,
           });
 
           const res = await connectorFetch(`${TwilioConnector.BASE_URL}/Accounts/${accountSid}/Messages.json`, {
@@ -205,7 +228,7 @@ export class TwilioConnector implements NexusConnector {
 
           if (!res.ok) throw new ConnectorHttpError(res.status, "SEND_FAILED", "Failed to send SMS.");
 
-          const data = (await res.json()) as any;
+          const data: TwilioMessage = await res.json();
           return {
             success: true,
             status: "SUCCESS",
@@ -224,14 +247,14 @@ export class TwilioConnector implements NexusConnector {
             isLive: true,
           };
       }
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "FAILED",
         error: {
-          code: err.code || "CONNECTOR_ERROR",
-          message: err.message || "Twilio error.",
-          retryAfterMs: err.retryAfterMs,
+          code: errorString(err, "code") || "CONNECTOR_ERROR",
+          message: errorMessage(err, "Twilio error."),
+          retryAfterMs: errorNumber(err, "retryAfterMs"),
         },
         fetchedAt: new Date().toISOString(),
         isLive: true,

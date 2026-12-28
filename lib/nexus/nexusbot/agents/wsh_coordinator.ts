@@ -44,6 +44,7 @@ RULES
 - End every draft with: "Draft only. Check with your WSH officer before use."
 - Tell the user they can open Site Safety in NEXUS to download the record as Word or Excel.`,
       allowedToolKeys: ["get_current_datetime"],
+      blockOnVerificationFailure: true,
       verificationCriteria: [
         (text) =>
           !/\b(i('ve| have)|nexus has)\s+(already\s+)?(reported|filed|submitted)\b[^.]*\bmom\b/i.test(text) || "Must not claim anything was reported or filed with MOM; the user files it themselves",

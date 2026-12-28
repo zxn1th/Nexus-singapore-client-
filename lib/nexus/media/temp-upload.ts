@@ -95,9 +95,12 @@ export async function uploadLocalMedia(filePath: string, roots?: string[]): Prom
     body: JSON.stringify({ ...auth, contentType, size: sizeBytes }),
     timeoutMs: 20000,
   });
-  const link = (await linkRes.json().catch(() => ({}))) as any;
+  const link = (await linkRes.json().catch(() => ({}))) as {
+    ok?: boolean; uploadUrl?: string; publicUrl?: string; path?: string; message?: string; error?: string;
+  };
   if (!linkRes.ok || !link.ok) throw new Error(link.message || `Upload link refused (${link.error || `HTTP ${linkRes.status}`}).`);
 
+  if (!link.uploadUrl || !link.publicUrl || !link.path) throw new Error("The storage server did not return a complete upload link.");
   const file = await fs.readFile(resolved);
   const put = await connectorFetch(link.uploadUrl, {
     method: "PUT",

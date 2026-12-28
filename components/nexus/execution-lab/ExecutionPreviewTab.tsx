@@ -1,6 +1,9 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import { startPageRequest } from "@/components/nexus/start-page-request";
+
+import { errorMessage } from "@/lib/error-message";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   Globe,
   Play,
@@ -8,12 +11,6 @@ import {
   RefreshCw,
   ExternalLink,
   Search,
-  CheckCircle2,
-  AlertTriangle,
-  Server,
-  Layers,
-  ChevronDown,
-  Sparkles,
 } from "lucide-react";
 import type { DevServerState, BrowserInspectionResult } from "@/lib/nexus/execution-lab/types";
 
@@ -33,28 +30,30 @@ export default function ExecutionPreviewTab({ workspaceId, runId }: ExecutionPre
   const [isInspecting, setIsInspecting] = useState(false);
   const [iframeKey, setIframeKey] = useState(0);
 
-  const pollIntervalRef = useRef<NodeJS.Timeout | null>(null);
-
-  const fetchStatus = async () => {
+  const fetchStatus = useCallback(async (signal?: AbortSignal) => {
     try {
-      const res = await fetch(`/api/workspaces/${workspaceId}/execution-lab/preview?runId=${runId}`);
+      const res = await fetch(`/api/workspaces/${workspaceId}/execution-lab/preview?runId=${runId}`, { signal });
       if (!res.ok) return;
-      const data: any = await res.json();
-      setServerState(data.server || data.devServer || null);
-    } catch (e: any) {
-      console.error("Preview status fetch error:", e);
+      const data: { server?: DevServerState; devServer?: DevServerState } = await res.json();
+      if (!signal?.aborted) setServerState(data.server || data.devServer || null);
+    } catch (e) {
+      if (!signal?.aborted) console.error("Preview status fetch error:", e);
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
-  };
+  }, [workspaceId, runId]);
 
   useEffect(() => {
-    fetchStatus();
-    pollIntervalRef.current = setInterval(fetchStatus, 3000);
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const cancel = startPageRequest(signal => {
+      void fetchStatus(signal);
+      timer = setInterval(() => void fetchStatus(signal), 3000);
+    });
     return () => {
-      if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+      cancel();
+      clearInterval(timer);
     };
-  }, [workspaceId, runId]);
+  }, [fetchStatus]);
 
   const handleStartServer = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -71,13 +70,15 @@ export default function ExecutionPreviewTab({ workspaceId, runId }: ExecutionPre
           command: startCommand.trim() || undefined,
         }),
       });
-      const data: any = await res.json();
+      const data: { server?: DevServerState; devServer?: DevServerState; error?: string } = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to start server");
-      setServerState(data.server || data.devServer);
+      const nextServer = data.server || data.devServer;
+      if (!nextServer) throw new Error("The server did not return a preview status.");
+      setServerState(nextServer);
       setStatusMessage({ text: "Server started and verified ready!" });
       setIframeKey((prev) => prev + 1);
-    } catch (e: any) {
-      setStatusMessage({ text: e.message, error: true });
+    } catch (e) {
+      setStatusMessage({ text: errorMessage(e), error: true });
     } finally {
       setIsStarting(false);
     }
@@ -94,11 +95,14 @@ export default function ExecutionPreviewTab({ workspaceId, runId }: ExecutionPre
           action: "stop",
         }),
       });
-      const data: any = await res.json();
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || "Failed to stop server");
+      }
       setServerState(null);
       setStatusMessage({ text: "Dev server stopped." });
-    } catch (e: any) {
-      setStatusMessage({ text: e.message, error: true });
+    } catch (e) {
+      setStatusMessage({ text: errorMessage(e), error: true });
     } finally {
       setIsStopping(false);
     }
@@ -117,12 +121,12 @@ export default function ExecutionPreviewTab({ workspaceId, runId }: ExecutionPre
           action: "inspect",
         }),
       });
-      const data: any = await res.json();
-      if (!res.ok) throw new Error(data.error || "Browser inspection failed");
+      const data: { inspection?: BrowserInspectionResult; error?: string } = await res.json();
+      if (!res.ok || !data.inspection) throw new Error(data.error || "Browser inspection failed");
       setBrowserResult(data.inspection);
       setStatusMessage({ text: "Browser automation inspection complete!" });
-    } catch (e: any) {
-      setStatusMessage({ text: e.message, error: true });
+    } catch (e) {
+      setStatusMessage({ text: errorMessage(e), error: true });
     } finally {
       setIsInspecting(false);
     }
@@ -290,7 +294,7 @@ export default function ExecutionPreviewTab({ workspaceId, runId }: ExecutionPre
         >
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "6px" }}>
             <strong style={{ color: "#00E5FF" }}>
-              🔍 Browser Inspection Result: "{browserResult.title}" (HTTP {browserResult.status})
+              🔍 Browser Inspection Result: &quot;{browserResult.title}&quot; (HTTP {browserResult.status})
             </strong>
             <button
               onClick={() => setBrowserResult(null)}

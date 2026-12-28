@@ -20,7 +20,7 @@ async function requirePassword(userId: string, password: string) {
   const throttleKey = `app-pair:${userId}`;
   const wait = secondsUntilAllowed(throttleKey);
   if (wait > 0) throw new AppLinkError(`Too many wrong passwords. Try again in ${wait} seconds.`, 429);
-  const user = (await (prisma.user as any).findUnique({ where: { id: userId }, select: { passwordHash: true } })) as { passwordHash?: string | null } | null;
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { passwordHash: true } });
   if (!user?.passwordHash) throw new AppLinkError("Set a NEXUS password on this PC first, then pair your phone.", 400);
   if (!verifyPassword(password, user.passwordHash)) {
     recordFailure(throttleKey);

@@ -5,9 +5,70 @@ import {
   ConnectorExecutionContext,
   ConnectorToolResult,
   ConnectorConnectionTestResult,
-  OAuthTokenResult,
 } from "../../core/types";
 import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { errorMessage } from "@/lib/error-message";
+import { errorNumber, errorString } from "@/lib/error-details";
+
+type GitHubUser = { login: string; name?: string | null; public_repos?: number };
+
+interface GitHubRepository {
+  id: number;
+  name: string;
+  full_name: string;
+  private: boolean;
+  html_url: string;
+  description: string | null;
+  default_branch: string;
+  updated_at: string;
+  open_issues_count: number;
+}
+
+interface GitHubCodeSearch {
+  total_count: number;
+  items?: Array<{ name: string; path: string; repository?: { full_name: string }; html_url: string }>;
+}
+
+interface GitHubContent {
+  name: string;
+  path: string;
+  size: number;
+  html_url: string;
+  encoding?: string;
+  content?: string;
+}
+
+interface GitHubIssue {
+  number: number;
+  title: string;
+  state: string;
+  user?: { login: string } | null;
+  labels?: Array<string | { name: string }>;
+  comments: number;
+  created_at: string;
+  html_url: string;
+  pull_request?: unknown;
+  body?: string | null;
+}
+
+interface GitHubCommit {
+  sha: string;
+  commit?: { message: string; author?: { name: string; date: string } | null };
+  author?: { login: string } | null;
+  html_url: string;
+}
+
+interface GitHubPullRequest {
+  number: number;
+  title: string;
+  state: string;
+  user?: { login: string } | null;
+  head?: { ref: string };
+  base?: { ref: string };
+  html_url: string;
+  draft: boolean;
+  created_at: string;
+}
 
 export class GitHubConnector implements NexusConnector {
   readonly key = "github";
@@ -23,14 +84,14 @@ export class GitHubConnector implements NexusConnector {
 
   private static BASE_URL = "https://api.github.com";
 
-  private getAuthHeader(credentials: Record<string, any>): string {
+  private getAuthHeader(credentials: Record<string, unknown>): string {
     const token = credentials.apiKey || credentials.accessToken || credentials.token;
-    if (!token) throw new Error("No GitHub token or API key configured.");
+    if (typeof token !== "string" || !token) throw new Error("No GitHub token or API key configured.");
     return `Bearer ${token}`;
   }
 
   async testConnection(
-    credentials: Record<string, any>
+    credentials: Record<string, unknown>
   ): Promise<ConnectorConnectionTestResult> {
     const startTime = Date.now();
     try {
@@ -52,7 +113,8 @@ export class GitHubConnector implements NexusConnector {
         };
       }
 
-      const user = (await res.json()) as any;
+      const user = (await res.json()) as GitHubUser;
+      if (typeof user.login !== "string" || !user.login) throw new Error("GitHub did not return a user login.");
       return {
         success: true,
         status: "CONNECTED",
@@ -60,12 +122,12 @@ export class GitHubConnector implements NexusConnector {
         latencyMs: Date.now() - startTime,
         message: `Verified GitHub user @${user.login} (${user.name || user.login}, ${user.public_repos} repos).`,
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "ERROR",
         latencyMs: Date.now() - startTime,
-        error: err.message,
+        error: errorMessage(err, ""),
       };
     }
   }
@@ -189,7 +251,7 @@ export class GitHubConnector implements NexusConnector {
   async executeTool(
     toolKey: string,
     context: ConnectorExecutionContext,
-    input: Record<string, any>
+    input: Record<string, unknown>
   ): Promise<ConnectorToolResult> {
     try {
       const authHeader = this.getAuthHeader(context.credentials);
@@ -201,7 +263,7 @@ export class GitHubConnector implements NexusConnector {
 
       switch (toolKey) {
         case "github.list_repositories": {
-          const perPage = Math.min(input.perPage || 20, 50);
+          const perPage = Math.min(Number(input.perPage) || 20, 50);
           const url = `${GitHubConnector.BASE_URL}/user/repos?visibility=${input.visibility || "all"}&sort=${
             input.sort || "updated"
           }&per_page=${perPage}`;
@@ -211,7 +273,7 @@ export class GitHubConnector implements NexusConnector {
             throw new ConnectorHttpError(res.status, "GITHUB_REPOS_FAILED", "Failed to list repositories.");
           }
 
-          const repos = (await res.json()) as any[];
+          const repos = (await res.json()) as GitHubRepository[];
           const normalized = repos.map((r) => ({
             id: r.id,
             name: r.name,
@@ -235,8 +297,8 @@ export class GitHubConnector implements NexusConnector {
         }
 
         case "github.search_code": {
-          const q = encodeURIComponent(input.query || "");
-          const perPage = Math.min(input.perPage || 10, 30);
+          const q = encodeURIComponent(typeof input.query === "string" ? input.query : "");
+          const perPage = Math.min(Number(input.perPage) || 10, 30);
           const res = await connectorFetch(`${GitHubConnector.BASE_URL}/search/code?q=${q}&per_page=${perPage}`, {
             headers: defaultHeaders,
           });
@@ -245,8 +307,8 @@ export class GitHubConnector implements NexusConnector {
             throw new ConnectorHttpError(res.status, "GITHUB_SEARCH_FAILED", "Code search failed.");
           }
 
-          const data = (await res.json()) as any;
-          const items = (data.items || []).map((i: any) => ({
+          const data = (await res.json()) as GitHubCodeSearch;
+          const items = (data.items || []).map((i) => ({
             name: i.name,
             path: i.path,
             repository: i.repository?.full_name,
@@ -264,17 +326,15 @@ export class GitHubConnector implements NexusConnector {
         }
 
         case "github.get_file": {
-          let url = `${GitHubConnector.BASE_URL}/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(
-            input.repo
-          )}/contents/${input.path.replace(/^\/+/, "")}`;
-          if (input.ref) url += `?ref=${encodeURIComponent(input.ref)}`;
+          let url = `${GitHubConnector.BASE_URL}/repos/${encodeURIComponent(String(input.owner ?? ""))}/${encodeURIComponent(String(input.repo ?? ""))}/contents/${String(input.path ?? "").replace(/^\/+/, "")}`;
+          if (input.ref) url += `?ref=${encodeURIComponent(String(input.ref ?? ""))}`;
 
           const res = await connectorFetch(url, { headers: defaultHeaders });
           if (!res.ok) {
             throw new ConnectorHttpError(res.status, "NOT_FOUND", `File ${input.path} not found in ${input.owner}/${input.repo}.`);
           }
 
-          const fileData = (await res.json()) as any;
+          const fileData = (await res.json()) as GitHubContent;
           let content = "";
           if (fileData.encoding === "base64" && fileData.content) {
             content = Buffer.from(fileData.content, "base64").toString("utf8");
@@ -300,17 +360,15 @@ export class GitHubConnector implements NexusConnector {
         }
 
         case "github.list_issues": {
-          const perPage = Math.min(input.perPage || 15, 30);
-          const url = `${GitHubConnector.BASE_URL}/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(
-            input.repo
-          )}/issues?state=${input.state || "open"}&per_page=${perPage}`;
+          const perPage = Math.min(Number(input.perPage) || 15, 30);
+          const url = `${GitHubConnector.BASE_URL}/repos/${encodeURIComponent(String(input.owner ?? ""))}/${encodeURIComponent(String(input.repo ?? ""))}/issues?state=${input.state || "open"}&per_page=${perPage}`;
 
           const res = await connectorFetch(url, { headers: defaultHeaders });
           if (!res.ok) {
             throw new ConnectorHttpError(res.status, "GITHUB_ISSUES_FAILED", "Failed to list issues.");
           }
 
-          const issues = (await res.json()) as any[];
+          const issues = (await res.json()) as GitHubIssue[];
           const normalized = issues
             .filter((i) => !i.pull_request) // Issues only, not PRs
             .map((i) => ({
@@ -318,7 +376,7 @@ export class GitHubConnector implements NexusConnector {
               title: i.title,
               state: i.state,
               author: i.user?.login,
-              labels: (i.labels || []).map((l: any) => l.name),
+              labels: (i.labels || []).map((label) => typeof label === "string" ? label : label.name),
               commentsCount: i.comments,
               createdAt: i.created_at,
               htmlUrl: i.html_url,
@@ -335,16 +393,14 @@ export class GitHubConnector implements NexusConnector {
         }
 
         case "github.get_issue": {
-          const url = `${GitHubConnector.BASE_URL}/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(
-            input.repo
-          )}/issues/${encodeURIComponent(input.issueNumber)}`;
+          const url = `${GitHubConnector.BASE_URL}/repos/${encodeURIComponent(String(input.owner ?? ""))}/${encodeURIComponent(String(input.repo ?? ""))}/issues/${encodeURIComponent(String(input.issueNumber ?? ""))}`;
 
           const res = await connectorFetch(url, { headers: defaultHeaders });
           if (!res.ok) {
             throw new ConnectorHttpError(res.status, "NOT_FOUND", `Issue #${input.issueNumber} not found.`);
           }
 
-          const issue = (await res.json()) as any;
+          const issue = (await res.json()) as GitHubIssue;
           return {
             success: true,
             status: "SUCCESS",
@@ -354,7 +410,7 @@ export class GitHubConnector implements NexusConnector {
               body: (issue.body || "").slice(0, 10000),
               state: issue.state,
               author: issue.user?.login,
-              labels: (issue.labels || []).map((l: any) => l.name),
+              labels: (issue.labels || []).map((label) => typeof label === "string" ? label : label.name),
               htmlUrl: issue.html_url,
               createdAt: issue.created_at,
               isUntrustedExternalData: true,
@@ -386,9 +442,7 @@ export class GitHubConnector implements NexusConnector {
           }
 
           const res = await connectorFetch(
-            `${GitHubConnector.BASE_URL}/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(
-              input.repo
-            )}/issues`,
+            `${GitHubConnector.BASE_URL}/repos/${encodeURIComponent(String(input.owner ?? ""))}/${encodeURIComponent(String(input.repo ?? ""))}/issues`,
             {
               method: "POST",
               headers: defaultHeaders,
@@ -404,7 +458,7 @@ export class GitHubConnector implements NexusConnector {
             throw new ConnectorHttpError(res.status, "CREATE_ISSUE_FAILED", "Failed to create issue.");
           }
 
-          const created = (await res.json()) as any;
+          const created = (await res.json()) as Pick<GitHubIssue, "number" | "title" | "html_url">;
           return {
             success: true,
             status: "SUCCESS",
@@ -420,19 +474,17 @@ export class GitHubConnector implements NexusConnector {
         }
 
         case "github.list_commits": {
-          const perPage = Math.min(input.perPage || 10, 30);
+          const perPage = Math.min(Number(input.perPage) || 10, 30);
           const params = new URLSearchParams({ per_page: String(perPage) });
           if (input.branch) params.set("sha", String(input.branch));
-          const url = `${GitHubConnector.BASE_URL}/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(
-            input.repo
-          )}/commits?${params.toString()}`;
+          const url = `${GitHubConnector.BASE_URL}/repos/${encodeURIComponent(String(input.owner ?? ""))}/${encodeURIComponent(String(input.repo ?? ""))}/commits?${params.toString()}`;
 
           const res = await connectorFetch(url, { headers: defaultHeaders });
           if (!res.ok) {
             throw new ConnectorHttpError(res.status, "GITHUB_COMMITS_FAILED", "Failed to list commits.");
           }
 
-          const commits = (await res.json()) as any[];
+          const commits = (await res.json()) as GitHubCommit[];
           const normalized = commits.map((c) => ({
             sha: c.sha,
             shortSha: typeof c.sha === "string" ? c.sha.slice(0, 7) : c.sha,
@@ -454,17 +506,15 @@ export class GitHubConnector implements NexusConnector {
         }
 
         case "github.list_pull_requests": {
-          const perPage = Math.min(input.perPage || 15, 30);
-          const url = `${GitHubConnector.BASE_URL}/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(
-            input.repo
-          )}/pulls?state=${input.state || "open"}&per_page=${perPage}`;
+          const perPage = Math.min(Number(input.perPage) || 15, 30);
+          const url = `${GitHubConnector.BASE_URL}/repos/${encodeURIComponent(String(input.owner ?? ""))}/${encodeURIComponent(String(input.repo ?? ""))}/pulls?state=${input.state || "open"}&per_page=${perPage}`;
 
           const res = await connectorFetch(url, { headers: defaultHeaders });
           if (!res.ok) {
             throw new ConnectorHttpError(res.status, "GITHUB_PRS_FAILED", "Failed to list PRs.");
           }
 
-          const prs = (await res.json()) as any[];
+          const prs = (await res.json()) as GitHubPullRequest[];
           const normalized = prs.map((p) => ({
             number: p.number,
             title: p.title,
@@ -496,14 +546,14 @@ export class GitHubConnector implements NexusConnector {
             isLive: true,
           };
       }
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "FAILED",
         error: {
-          code: err.code || "CONNECTOR_ERROR",
-          message: err.message || "GitHub error.",
-          retryAfterMs: err.retryAfterMs,
+          code: errorString(err, "code") || "CONNECTOR_ERROR",
+          message: errorMessage(err, "GitHub error."),
+          retryAfterMs: errorNumber(err, "retryAfterMs"),
         },
         fetchedAt: new Date().toISOString(),
         isLive: true,

@@ -8,6 +8,87 @@ import {
   OAuthTokenResult,
 } from "../../core/types";
 import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { errorMessage } from "@/lib/error-message";
+import { errorNumber, errorString } from "@/lib/error-details";
+
+const listInvoicesInput = z.object({
+  statuses: z.array(z.string()).optional().describe("Invoice statuses e.g. ['AUTHORISED', 'PAID']"),
+  type: z.enum(["ACCREC", "ACCPAY"]).optional().describe("ACCREC for sales invoices, ACCPAY for bills"),
+  page: z.number().int().min(1).default(1),
+});
+const getInvoiceInput = z.object({
+  invoiceId: z.string().describe("Xero Invoice UUID or Invoice Number"),
+});
+const listContactsInput = z.object({
+  page: z.number().int().min(1).default(1),
+});
+const recordPaymentInput = z.object({
+  recipient: z.string().describe("Supplier or vendor recipient"),
+  amount: z.number().positive().describe("Payment disbursement amount in SGD"),
+});
+
+interface XeroToken {
+  access_token: string;
+  refresh_token?: string;
+  expires_in?: number;
+  scope?: string;
+}
+
+interface XeroTenant {
+  tenantId: string;
+  tenantName?: string;
+}
+
+interface XeroOrganization {
+  Name?: string;
+  LegalName?: string;
+  BaseCurrency?: string;
+  CountryCode?: string;
+  TaxNumber?: string;
+  FinancialYearEndDay?: number;
+  FinancialYearEndMonth?: number;
+}
+
+interface XeroInvoice {
+  InvoiceID: string;
+  InvoiceNumber?: string;
+  Type?: string;
+  Contact?: { Name?: string; ContactID?: string };
+  Status?: string;
+  DateString?: string;
+  DueDateString?: string;
+  SubTotal?: number;
+  TotalTax?: number;
+  Total?: number;
+  AmountDue?: number;
+  AmountPaid?: number;
+  CurrencyCode?: string;
+  LineItems?: {
+    Description?: string;
+    Quantity?: number;
+    UnitAmount?: number;
+    LineAmount?: number;
+    TaxType?: string;
+  }[];
+}
+
+interface XeroAccount {
+  AccountID: string;
+  Code?: string;
+  Name?: string;
+  Type?: string;
+  Status?: string;
+  CurrencyCode?: string;
+}
+
+interface XeroContact {
+  ContactID: string;
+  Name?: string;
+  EmailAddress?: string;
+  Phones?: { PhoneNumber?: string }[];
+  IsCustomer?: boolean;
+  IsSupplier?: boolean;
+}
 
 export class XeroConnector implements NexusConnector {
   readonly key = "xero";
@@ -88,7 +169,7 @@ export class XeroConnector implements NexusConnector {
       throw new Error(`Xero token exchange failed (HTTP ${res.status}): ${err}`);
     }
 
-    const data = (await res.json()) as any;
+    const data = (await res.json()) as XeroToken;
 
     // Discover tenants / organization
     let accountIdentifier = "Xero Organization";
@@ -98,7 +179,7 @@ export class XeroConnector implements NexusConnector {
         headers: { Authorization: `Bearer ${data.access_token}` },
       });
       if (connRes.ok) {
-        const tenants = (await connRes.json()) as any[];
+        const tenants = (await connRes.json()) as XeroTenant[];
         if (tenants.length > 0) {
           tenantId = tenants[0].tenantId;
           accountIdentifier = tenants[0].tenantName || tenants[0].tenantId;
@@ -118,10 +199,10 @@ export class XeroConnector implements NexusConnector {
     };
   }
 
-  async refreshCredentials(credentials: Record<string, any>): Promise<OAuthTokenResult> {
+  async refreshCredentials(credentials: Record<string, unknown>): Promise<OAuthTokenResult> {
     const clientId = XeroConnector.getClientId();
     const clientSecret = XeroConnector.getClientSecret();
-    if (!credentials.refreshToken) throw new Error("No refresh token available for Xero.");
+    if (typeof credentials.refreshToken !== "string" || !credentials.refreshToken) throw new Error("No refresh token available for Xero.");
 
     const body = new URLSearchParams({
       grant_type: "refresh_token",
@@ -140,7 +221,7 @@ export class XeroConnector implements NexusConnector {
 
     if (!res.ok) throw new Error(`Xero token refresh failed: HTTP ${res.status}`);
 
-    const data = (await res.json()) as any;
+    const data = (await res.json()) as XeroToken;
     return {
       accessToken: data.access_token,
       refreshToken: data.refresh_token,
@@ -149,8 +230,8 @@ export class XeroConnector implements NexusConnector {
   }
 
   async testConnection(
-    credentials: Record<string, any>,
-    config?: Record<string, any>
+    credentials: Record<string, unknown>,
+    config?: Record<string, unknown>
   ): Promise<ConnectorConnectionTestResult> {
     const startTime = Date.now();
     try {
@@ -167,7 +248,7 @@ export class XeroConnector implements NexusConnector {
         };
       }
 
-      const tenants = (await res.json()) as any[];
+      const tenants = (await res.json()) as XeroTenant[];
       if (tenants.length === 0) {
         return {
           success: false,
@@ -187,12 +268,12 @@ export class XeroConnector implements NexusConnector {
         latencyMs: Date.now() - startTime,
         message: `Verified Xero organization '${selectedTenant.tenantName}' (Tenant ID: ${selectedTenant.tenantId}).`,
       };
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "ERROR",
         latencyMs: Date.now() - startTime,
-        error: err.message,
+        error: errorMessage(err, ""),
       };
     }
   }
@@ -215,11 +296,7 @@ export class XeroConnector implements NexusConnector {
         actionClass: "FINANCIAL_READ",
         riskLevel: "LOW",
         requiredScopes: ["accounting.transactions.read"],
-        inputSchema: z.object({
-          statuses: z.array(z.string()).optional().describe("Invoice statuses e.g. ['AUTHORISED', 'PAID']"),
-          type: z.enum(["ACCREC", "ACCPAY"]).optional().describe("ACCREC for sales invoices, ACCPAY for bills"),
-          page: z.number().int().min(1).default(1),
-        }),
+        inputSchema: listInvoicesInput,
       },
       {
         key: "xero.get_invoice",
@@ -228,9 +305,7 @@ export class XeroConnector implements NexusConnector {
         actionClass: "FINANCIAL_READ",
         riskLevel: "LOW",
         requiredScopes: ["accounting.transactions.read"],
-        inputSchema: z.object({
-          invoiceId: z.string().describe("Xero Invoice UUID or Invoice Number"),
-        }),
+        inputSchema: getInvoiceInput,
       },
       {
         key: "xero.list_accounts",
@@ -248,9 +323,7 @@ export class XeroConnector implements NexusConnector {
         actionClass: "FINANCIAL_READ",
         riskLevel: "LOW",
         requiredScopes: ["accounting.contacts.read"],
-        inputSchema: z.object({
-          page: z.number().int().min(1).default(1),
-        }),
+        inputSchema: listContactsInput,
       },
       {
         key: "record_supplier_payment",
@@ -259,32 +332,29 @@ export class XeroConnector implements NexusConnector {
         actionClass: "FINANCIAL_WRITE",
         riskLevel: "HIGH",
         requiredScopes: ["accounting.transactions"],
-        inputSchema: z.object({
-          recipient: z.string().describe("Supplier or vendor recipient"),
-          amount: z.number().positive().describe("Payment disbursement amount in SGD"),
-        }),
+        inputSchema: recordPaymentInput,
       },
     ];
   }
 
   private getTenantId(context: ConnectorExecutionContext): string {
-    return (
-      context.config?.tenantId ||
-      context.credentials.metadata?.tenantId ||
-      context.credentials.tenantId ||
-      ""
-    );
+    const metadata = context.credentials.metadata;
+    const metadataTenantId = metadata && typeof metadata === "object" && "tenantId" in metadata
+      ? metadata.tenantId
+      : undefined;
+    const tenantId = context.config?.tenantId || metadataTenantId || context.credentials.tenantId;
+    return typeof tenantId === "string" ? tenantId : "";
   }
 
   async executeTool(
     toolKey: string,
     context: ConnectorExecutionContext,
-    input: Record<string, any>
+    input: Record<string, unknown>
   ): Promise<ConnectorToolResult> {
     const token = context.credentials.accessToken || context.credentials.apiKey;
     const tenantId = this.getTenantId(context);
 
-    if (!token) {
+    if (typeof token !== "string" || !token) {
       return {
         success: false,
         status: "FAILED",
@@ -316,7 +386,7 @@ export class XeroConnector implements NexusConnector {
           const res = await connectorFetch(`${XeroConnector.BASE_URL}/Organisation`, { headers });
           if (!res.ok) throw new ConnectorHttpError(res.status, "XERO_API_FAILED", "Failed to get organisation.");
 
-          const data = (await res.json()) as any;
+          const data = (await res.json()) as { Organisations?: XeroOrganization[] };
           const org = data.Organisations?.[0] || {};
           return {
             success: true,
@@ -337,20 +407,21 @@ export class XeroConnector implements NexusConnector {
         }
 
         case "xero.list_invoices": {
-          let url = `${XeroConnector.BASE_URL}/Invoices?page=${input.page || 1}`;
-          if (input.statuses && input.statuses.length > 0) {
-            const statusFilter = input.statuses.map((s: string) => `Status=="${s}"`).join(" OR ");
+          const { page, statuses, type } = listInvoicesInput.parse(input);
+          let url = `${XeroConnector.BASE_URL}/Invoices?page=${page}`;
+          if (statuses?.length) {
+            const statusFilter = statuses.map((s) => `Status=="${s}"`).join(" OR ");
             url += `&where=${encodeURIComponent(statusFilter)}`;
           }
-          if (input.type) {
-            url += `&where=${encodeURIComponent(`Type=="${input.type}"`)}`;
+          if (type) {
+            url += `&where=${encodeURIComponent(`Type=="${type}"`)}`;
           }
 
           const res = await connectorFetch(url, { headers });
           if (!res.ok) throw new ConnectorHttpError(res.status, "XERO_API_FAILED", "Failed to list invoices.");
 
-          const data = (await res.json()) as any;
-          const invoices = (data.Invoices || []).map((inv: any) => ({
+          const data = (await res.json()) as { Invoices?: XeroInvoice[] };
+          const invoices = (data.Invoices || []).map((inv) => ({
             id: inv.InvoiceID,
             invoiceNumber: inv.InvoiceNumber,
             type: inv.Type,
@@ -375,13 +446,15 @@ export class XeroConnector implements NexusConnector {
         }
 
         case "xero.get_invoice": {
-          const res = await connectorFetch(`${XeroConnector.BASE_URL}/Invoices/${encodeURIComponent(input.invoiceId)}`, {
+          const { invoiceId } = getInvoiceInput.parse(input);
+          const res = await connectorFetch(`${XeroConnector.BASE_URL}/Invoices/${encodeURIComponent(invoiceId)}`, {
             headers,
           });
-          if (!res.ok) throw new ConnectorHttpError(res.status, "NOT_FOUND", `Invoice ${input.invoiceId} not found.`);
+          if (!res.ok) throw new ConnectorHttpError(res.status, "NOT_FOUND", `Invoice ${invoiceId} not found.`);
 
-          const data = (await res.json()) as any;
+          const data = (await res.json()) as { Invoices?: XeroInvoice[] };
           const inv = data.Invoices?.[0];
+          if (!inv) throw new ConnectorHttpError(404, "NOT_FOUND", `Invoice ${invoiceId} not found.`);
           return {
             success: true,
             status: "SUCCESS",
@@ -398,7 +471,7 @@ export class XeroConnector implements NexusConnector {
               total: inv.Total,
               amountDue: inv.AmountDue,
               currencyCode: inv.CurrencyCode,
-              lineItems: (inv.LineItems || []).map((l: any) => ({
+              lineItems: (inv.LineItems || []).map((l) => ({
                 description: l.Description,
                 quantity: l.Quantity,
                 unitAmount: l.UnitAmount,
@@ -416,8 +489,8 @@ export class XeroConnector implements NexusConnector {
           const res = await connectorFetch(`${XeroConnector.BASE_URL}/Accounts`, { headers });
           if (!res.ok) throw new ConnectorHttpError(res.status, "XERO_API_FAILED", "Failed to list accounts.");
 
-          const data = (await res.json()) as any;
-          const accounts = (data.Accounts || []).map((a: any) => ({
+          const data = (await res.json()) as { Accounts?: XeroAccount[] };
+          const accounts = (data.Accounts || []).map((a) => ({
             id: a.AccountID,
             code: a.Code,
             name: a.Name,
@@ -437,15 +510,16 @@ export class XeroConnector implements NexusConnector {
         }
 
         case "xero.list_contacts": {
-          const res = await connectorFetch(`${XeroConnector.BASE_URL}/Contacts?page=${input.page || 1}`, { headers });
+          const { page } = listContactsInput.parse(input);
+          const res = await connectorFetch(`${XeroConnector.BASE_URL}/Contacts?page=${page}`, { headers });
           if (!res.ok) throw new ConnectorHttpError(res.status, "XERO_API_FAILED", "Failed to list contacts.");
 
-          const data = (await res.json()) as any;
-          const contacts = (data.Contacts || []).map((c: any) => ({
+          const data = (await res.json()) as { Contacts?: XeroContact[] };
+          const contacts = (data.Contacts || []).map((c) => ({
             id: c.ContactID,
             name: c.Name,
             emailAddress: c.EmailAddress,
-            phones: (c.Phones || []).map((p: any) => p.PhoneNumber).filter(Boolean),
+            phones: (c.Phones || []).map((p) => p.PhoneNumber).filter(Boolean),
             isCustomer: c.IsCustomer,
             isSupplier: c.IsSupplier,
             isUntrustedExternalData: true,
@@ -461,11 +535,12 @@ export class XeroConnector implements NexusConnector {
         }
 
         case "record_supplier_payment": {
+          const { recipient, amount } = recordPaymentInput.parse(input);
           // FINANCIAL_WRITE requires explicit human approval before anything happens.
           const preparedPayload = {
             action: "RECORD_SUPPLIER_PAYMENT",
-            recipient: input.recipient,
-            amount: input.amount,
+            recipient,
+            amount,
             currency: "SGD",
             connectionId: context.connectionId,
           };
@@ -477,7 +552,7 @@ export class XeroConnector implements NexusConnector {
               preparedPayload,
               data: {
                 message: "Recording a supplier payment requires explicit owner approval.",
-                preparedSummary: `Supplier payment of SGD ${input.amount} to ${input.recipient}.`,
+                preparedSummary: `Supplier payment of SGD ${amount} to ${recipient}.`,
               },
               fetchedAt: new Date().toISOString(),
               isLive: true,
@@ -507,14 +582,14 @@ export class XeroConnector implements NexusConnector {
             isLive: true,
           };
       }
-    } catch (err: any) {
+    } catch (err) {
       return {
         success: false,
         status: "FAILED",
         error: {
-          code: err.code || "CONNECTOR_ERROR",
-          message: err.message || "Xero error.",
-          retryAfterMs: err.retryAfterMs,
+          code: errorString(err, "code") || "CONNECTOR_ERROR",
+          message: errorMessage(err, "Xero error."),
+          retryAfterMs: errorNumber(err, "retryAfterMs"),
         },
         fetchedAt: new Date().toISOString(),
         isLive: true,

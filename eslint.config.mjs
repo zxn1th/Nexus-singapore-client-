@@ -17,6 +17,14 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
   ]),
   {
+    files: ["desktop/lib/**/*.{js,cjs}", "desktop/scripts/**/*.cjs", "desktop/main.js", "desktop/preload*.js"],
+    languageOptions: { sourceType: "commonjs" },
+    rules: {
+      // Electron loads these entry points and their dependencies as CommonJS.
+      "@typescript-eslint/no-require-imports": "off",
+    },
+  },
+  {
     files: ["components/ui/**/*.{ts,tsx}", "hooks/use-mobile.ts"],
     rules: {
       // These files are vendored verbatim from shadcn@4.17.0. Keep the

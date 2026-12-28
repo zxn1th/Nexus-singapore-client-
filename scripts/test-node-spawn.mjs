@@ -1,5 +1,4 @@
 import { spawnSync } from "child_process";
-import fs from "fs";
 
 console.log("Node version:", process.version);
 const nodeTest = spawnSync(process.execPath, ["-e", "console.log('Node Execution OK:', 1 + 1)"], { encoding: "utf8" });
@@ -20,7 +19,7 @@ for (const py of pyCandidates) {
       console.log(`Python found at '${py}', output:`, res.stdout?.trim());
       break;
     }
-  } catch (e) {
+  } catch {
     // try next
   }
 }

@@ -23,6 +23,12 @@ const APP_NAME = "NEXUS AI OS";
 const ENTRY_PATH = "/app";
 const SMOKE = process.argv.includes("--smoke-test") || process.env.NEXUS_DESKTOP_SMOKE === "1";
 
+if (SMOKE && !require("./lib/smoke-profile").isSmokeProfile(process.env.NEXUS_DESKTOP_USER_DATA)) {
+  console.error("Smoke tests require a disposable profile. Use npm run desktop:smoke.");
+  process.exit(2);
+}
+if (SMOKE) delete process.env.NEXUS_DESKTOP_RUN_IN_PLACE;
+
 app.setName(APP_NAME);
 if (process.env.NEXUS_DESKTOP_USER_DATA) {
   app.setPath("userData", path.resolve(process.env.NEXUS_DESKTOP_USER_DATA));
@@ -32,6 +38,8 @@ if (process.env.NEXUS_DESKTOP_USER_DATA) {
 
 const state = {
   server: null,
+  stopping: null,
+  starting: null,
   db: null,
   mainWindow: null,
   splash: null,
@@ -58,17 +66,24 @@ function fail(title, error) {
   app.exit(1);
 }
 
-function shutdown() {
+function stopServer() {
   if (state.server) {
-    state.server.stop();
+    const server = state.server;
     state.server = null;
+    state.stopping = server.stop().finally(() => { state.stopping = null; });
   }
+  return state.stopping;
+}
+
+function shutdown() {
+  const stopped = stopServer();
   if (state.db) {
     try {
       state.db.close();
     } catch {}
     state.db = null;
   }
+  return stopped;
 }
 
 /** Files the packaged bundle must never contain; checked at every launch and reported in smoke runs. */
@@ -124,7 +139,7 @@ async function maybeShowTrialNudge() {
       cancelId: 1,
       noLink: true,
     });
-    if (response === 0 && state.license) shell.openExternal(state.license.checkoutUrl());
+    if (response === 0 && state.license) await shell.openExternal(state.license.checkoutUrl());
   } catch (error) {
     log.warn(`trial note: not shown (${error.message})`);
   }
@@ -135,8 +150,10 @@ function openLicenseWindow() {
     state.licenseWindow.focus();
     return;
   }
-  state.licenseWindow = windows.createLicenseWindow();
-  state.licenseWindow.on("closed", () => {
+  const licenseWindow = windows.createLicenseWindow();
+  state.licenseWindow = licenseWindow;
+  licenseWindow.on("closed", () => {
+    if (state.licenseWindow !== licenseWindow) return;
     state.licenseWindow = null;
     // Closing the lock screen without a license quits the app.
     if (!state.server && !state.mainWindow) app.quit();
@@ -145,13 +162,13 @@ function openLicenseWindow() {
 
 function lockApp(reason) {
   log.warn(`license: locking app (${reason})`);
-  if (state.mainWindow && !state.mainWindow.isDestroyed()) state.mainWindow.close();
-  state.mainWindow = null;
-  if (state.server) {
-    state.server.stop();
-    state.server = null;
-  }
+  // Create the lock screen first. Closing the last window would otherwise quit.
   openLicenseWindow();
+  stopServer();
+  // Normal close handlers hide the workspace and chat in the tray. A locked
+  // session must remove every workspace window, including open upload popups.
+  windows.closeWorkspaceWindows(state.licenseWindow);
+  state.mainWindow = state.chatWindow = state.firstRun = null;
 }
 
 async function recheckLicense() {
@@ -169,22 +186,29 @@ async function recheckLicense() {
 }
 
 function registerLicenseIpc() {
-  ipcMain.handle("license:status", () => state.license.summary());
-  ipcMain.handle("license:buy", () => {
-    shell.openExternal(state.license.checkoutUrl());
+  const handle = (channel, fn) => ipcMain.handle(channel, (event, ...args) => {
+    if (!state.licenseWindow || state.licenseWindow.isDestroyed() ||
+        event.sender !== state.licenseWindow.webContents || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error("The license window is unavailable.");
+    }
+    return fn(event, ...args);
+  });
+  handle("license:status", () => state.license.summary(state.entitlement));
+  handle("license:buy", async () => {
+    await shell.openExternal(state.license.checkoutUrl());
     return { ok: true };
   });
-  ipcMain.handle("license:portal", async () => {
+  handle("license:portal", async () => {
     const r = await state.license.portalUrl();
-    if (r.ok) shell.openExternal(r.url);
-    return r;
+    if (r.ok) await shell.openExternal(r.url);
+    return r.ok ? { ok: true } : r;
   });
-  ipcMain.handle("license:deactivate", async () => {
+  handle("license:deactivate", async () => {
     const r = await state.license.deactivate();
     if (r.ok) await recheckLicense();
     return r;
   });
-  ipcMain.handle("license:activate", async (_event, key) => {
+  handle("license:activate", async (_event, key) => {
     const r = await state.license.activate(key);
     if (!r.ok) return r;
     state.entitlement = r.status;
@@ -194,9 +218,9 @@ function registerLicenseIpc() {
       }, 800);
     }
     if (state.mainWindow && !state.mainWindow.isDestroyed()) state.mainWindow.setTitle(APP_NAME);
-    return r;
+    return { ok: true, status: state.license.summary(state.entitlement) };
   });
-  ipcMain.handle("license:close", () => {
+  handle("license:close", () => {
     if (state.licenseWindow && !state.licenseWindow.isDestroyed()) state.licenseWindow.close();
     return { ok: true };
   });
@@ -238,6 +262,12 @@ function showMainWindow() {
     if (state.mainWindow.isMinimized()) state.mainWindow.restore();
     state.mainWindow.show();
     state.mainWindow.focus();
+  } else if (state.licenseWindow && !state.licenseWindow.isDestroyed()) {
+    state.licenseWindow.show();
+    state.licenseWindow.focus();
+  } else if (state.firstRun && !state.firstRun.isDestroyed()) {
+    state.firstRun.show();
+    state.firstRun.focus();
   } else if (state.server) {
     openMainWindow();
   }
@@ -264,12 +294,14 @@ const CHAT_SHORTCUT = "CommandOrControl+Shift+Space";
 
 /** Ctrl+Shift+Space anywhere: show the quick chat pop-up, or hide it if it is already in front. */
 function toggleChatWindow() {
-  if (!state.server) return;
+  if (!state.server || app.isQuitting) return;
   if (!state.chatWindow || state.chatWindow.isDestroyed()) {
     state.chatWindow = windows.createChatWindow(`${state.server.url}/app/chat`, state.server.url);
-    state.chatWindow.once("ready-to-show", () => {
-      state.chatWindow.show();
-      state.chatWindow.focus();
+    const chat = state.chatWindow;
+    chat.once("ready-to-show", () => {
+      if (chat.isDestroyed() || state.chatWindow !== chat) return;
+      chat.show();
+      chat.focus();
     });
     return;
   }
@@ -292,13 +324,14 @@ function registerChatShortcut() {
 }
 
 function openMainWindow({ hidden = false } = {}) {
+  if (!state.server || app.isQuitting || state.entitlement?.mode === "locked") return;
   if (state.mainWindow && !state.mainWindow.isDestroyed()) {
     showMainWindow();
     return;
   }
   ensureTray();
   registerChatShortcut();
-  state.mainWindow = windows.createMainWindow(`${state.server.url}${ENTRY_PATH}`, state.server.url, { show: !hidden });
+  state.mainWindow = windows.createMainWindow(`${state.server.url}${ENTRY_PATH}`, state.server.url, { show: !hidden || !state.tray });
   // With a tray, closing the window keeps NEXUS running so scheduled reels still post.
   state.mainWindow.on("close", (event) => {
     if (app.isQuitting || !state.tray) return;
@@ -364,7 +397,11 @@ async function signInNewOwner(username, password) {
 }
 
 function registerFirstRunIpc() {
-  ipcMain.handle("first-run:info", () => ({ appName: APP_NAME, dataDir: state.paths.userData }));
+  ipcMain.handle("first-run:info", (event) => {
+    if (!state.firstRun || state.firstRun.isDestroyed() || event.sender !== state.firstRun.webContents ||
+        event.senderFrame !== event.sender.mainFrame) throw new Error("Initial setup is unavailable.");
+    return { appName: APP_NAME, dataDir: state.paths.userData };
+  });
   ipcMain.handle("first-run:create-account", async (event, payload) => {
     if (!state.firstRun || state.firstRun.isDestroyed() || event.sender !== state.firstRun.webContents ||
         event.senderFrame !== event.sender.mainFrame || countUsers(state.db) !== 0) {
@@ -383,9 +420,9 @@ function registerFirstRunIpc() {
         log.warn(`first-run: could not save the usage-steps answer (${error.message})`);
       }
       // Sign the new person in straight away so they never have to type the password a second time.
-      await signInNewOwner(user.username, payload && payload.password);
+      const signedIn = await signInNewOwner(user.username, payload && payload.password);
       setTimeout(openMainWindow, 600);
-      return { ok: true, username: user.username, usageConsentSaved };
+      return { ok: true, username: user.username, signedIn, usageConsentSaved };
     } catch (error) {
       log.warn(`first-run: rejected account (${error.message})`);
       return { ok: false, error: error.message };
@@ -433,7 +470,16 @@ async function boot() {
   const secretsMode = loaded.mode;
   log.info(`secrets: ${loaded.created ? "created" : "loaded"} (${secretsMode})`);
   if (secretsMode === "plain") log.warn("secrets: OS keychain unavailable, secrets.enc is stored without encryption (file permissions only)");
-  secrets = await importConnectorEnv(paths, secrets);
+  if (secretsMode === "plain" && fs.existsSync(paths.connectorEnvPath)) {
+    log.warn("connectors.env: import deferred until the OS keychain is available");
+    if (!SMOKE) dialog.showMessageBoxSync({
+      type: "warning",
+      message: "Connector credentials have not been imported.",
+      detail: "The OS keychain is unavailable. Your original connectors.env is unchanged. Unlock the keychain and restart NEXUS to finish setup.",
+    });
+  } else {
+    secrets = await importConnectorEnv(paths, secrets);
+  }
   const activeConnectorKeys = CONNECTOR_KEYS.filter((key) => Boolean(secrets[key]));
   log.info(`connectors: ${activeConnectorKeys.length ? `${activeConnectorKeys.join(", ")} configured` : "no OAuth client credentials configured"}`);
 
@@ -468,7 +514,13 @@ async function boot() {
   }
 
   state.startApp = async () => {
-    await startAppServer({ paths, runtime, secrets, config, buildInfo, migrations, schemaFix, bundleLeaks, secretsMode, setStatus });
+    if (state.stopping) await state.stopping;
+    if (state.server || app.isQuitting || state.entitlement?.mode === "locked") return;
+    if (!state.starting) {
+      state.starting = startAppServer({ paths, runtime, secrets, config, buildInfo, migrations, schemaFix, bundleLeaks, secretsMode, setStatus })
+        .finally(() => { state.starting = null; });
+    }
+    await state.starting;
   };
 
   if (!SMOKE && state.entitlement && state.entitlement.mode === "locked") {
@@ -502,6 +554,10 @@ async function startAppServer({ paths, runtime, secrets, config, buildInfo, migr
     logFile: path.join(paths.logsDir, "server.log"),
     log,
   });
+  if (app.isQuitting || state.entitlement?.mode === "locked") {
+    await stopServer();
+    return;
+  }
   const serverForExit = state.server;
   serverForExit.child.on("exit", () => {
     if (!app.isQuitting && !SMOKE && state.server === serverForExit) {
@@ -515,7 +571,7 @@ async function startAppServer({ paths, runtime, secrets, config, buildInfo, migr
   if (SMOKE) {
     const { runSmokeTest } = require("./lib/smoke");
     const result = await runSmokeTest({ createIntakeWindow: windows.createIntakeWindow, db: state.db, server: state.server, paths, log, buildInfo, runtime, secretsMode, migrations, schemaFix, bundleLeaks });
-    shutdown();
+    await shutdown();
     app.exit(result.ok ? 0 : 1);
     return;
   }
@@ -573,10 +629,19 @@ if (!app.requestSingleInstanceLock()) {
       // Already gone.
     }
   });
-  app.on("before-quit", () => {
+  if (!SMOKE) app.on("activate", showMainWindow);
+  app.on("before-quit", (event) => {
     app.isQuitting = true;
     if (state.updates) state.updates.stop();
-    shutdown();
+    // Keep the single-instance lock until the local server has drained.
+    const stopped = shutdown();
+    if (stopped) {
+      event.preventDefault();
+      if (!state.quitPending) {
+        state.quitPending = true;
+        stopped.then(() => app.quit());
+      }
+    }
   });
   process.on("exit", shutdown);
   process.on("uncaughtException", (error) => fail(`${APP_NAME} hit an unexpected error`, error));

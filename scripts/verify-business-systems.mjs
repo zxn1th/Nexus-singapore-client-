@@ -506,6 +506,8 @@ try {
   });
 
   await check("Monday brief: 9 of 24 routine items, up to 3 idle parts, and no item text", async () => {
+    // Standard setup uses the database clock. Keep the historical brief fixture on its own timeline.
+    await prisma.businessSystem.updateMany({ where: { workspaceId: ws.id }, data: { createdAt: NOW } });
     // ws already has s1 and f1 ticked last week (30 Nov to 6 Dec). Tick 7 more.
     for (const [systemKey, itemId] of [["sales", "s2"], ["sales", "s3"], ["finance", "f2"], ["marketing", "m1"], ["operations", "o1"], ["operations", "o2"], ["product", "p1"]]) {
       await service.setCheck(member.id, ws.id, { systemKey, itemId, list: "week", done: true }, NOW);

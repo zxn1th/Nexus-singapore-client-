@@ -19,19 +19,10 @@ export const calculatorTool: NexusTool<CalculatorInput> = {
   requiredPermissions: ["READ_LOCAL"],
 
   async execute(_context: NexusToolContext, input: CalculatorInput) {
-    try {
-      const result = evaluateSafeMath(input.expression);
-      return {
-        expression: input.expression,
-        result,
-        success: true,
-      };
-    } catch (err: any) {
-      return {
-        expression: input.expression,
-        error: err.message || "Failed to evaluate mathematical expression.",
-        success: false,
-      };
-    }
+    return {
+      expression: input.expression,
+      result: evaluateSafeMath(input.expression),
+      success: true,
+    };
   },
 };

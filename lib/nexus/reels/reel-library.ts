@@ -3,6 +3,7 @@ import path from "node:path";
 import { prisma } from "../../prisma";
 import { reelsRoot, streamVideoFile } from "./library";
 import { brandFromPath, mayPost, resolveBrand } from "./brand-routing";
+import { errorString } from "@/lib/error-details";
 
 /**
  * The Second Brain reels library: every video the user uploads, in one place.
@@ -72,9 +73,9 @@ export async function addLibraryItem(item: NewLibraryItem): Promise<{ id: string
       },
     });
     return { id: row.id, duplicate: false };
-  } catch (err: any) {
+  } catch (err) {
     await fsp.rm(saved.filePath, { force: true });
-    if (err?.code === "P2002") {
+    if (errorString(err, "code") === "P2002") {
       const again = await findDuplicate(item.workspaceId, item.originalName, item.expectedSize);
       if (again) return { id: again.id, duplicate: true };
     }

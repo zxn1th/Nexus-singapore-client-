@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/server";
 import { gatewayAuditService } from "@/lib/nexus/gateway/audit";
 import { requireWorkspaceRole } from "@/lib/workspaces/authorization";
+import { errorMessage } from "@/lib/error-message";
+import { errorNumber } from "@/lib/error-details";
 
 export const runtime = "nodejs";
 
@@ -33,7 +35,7 @@ export async function GET(req: NextRequest) {
       logs,
       count: logs.length,
     });
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message || "Failed to retrieve audit log" }, { status: error.status || 500 });
+  } catch (error) {
+    return NextResponse.json({ error: errorMessage(error, "Failed to retrieve audit log") }, { status: errorNumber(error, "status") || 500 });
   }
 }
