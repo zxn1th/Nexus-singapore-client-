@@ -94,7 +94,7 @@ const hiddenWindow = { isDestroyed: () => false, isVisible: () => false };
 
 // 1. The feed: HTTPS only.
 ok(u.isFeedSafe(u.FEED), "the release feed is accepted");
-eq(u.FEED, { provider: "github", owner: "karthikpandiyan10-ai", repo: "nexus-ai-os-releases" }, "feed is the public releases repo");
+eq(u.FEED, { provider: "github", owner: "zxn1th", repo: "Nexus-singapore-client-" }, "feed is the public releases repo");
 ok(u.isFeedSafe({ provider: "generic", url: "https://example.com/updates/" }), "https generic feed accepted");
 ok(!u.isFeedSafe({ provider: "generic", url: "http://example.com/updates/" }), "plain http to the internet refused");
 ok(u.isFeedSafe({ provider: "generic", url: "http://127.0.0.1:8765/" }), "loopback http (local test feed) accepted");
@@ -103,7 +103,15 @@ ok(!u.isFeedSafe({ provider: "s3", bucket: "x" }), "other providers refused");
 ok(!u.isFeedSafe(null), "no feed refused");
 
 // 2. Which copies update.
-eq(u.updateBlocker({ isPackaged: true, platform: "win32", env: {} }), null, "installed Windows app updates");
+const signed = { ...u.FEED, publisherName: ["Sample Publisher"] };
+for (const config of [undefined, u.FEED, signed]) {
+  ok(u.updateBlocker({ isPackaged: true, platform: "win32", env: {}, config }), "no download without an approved publisher");
+}
+ok(u.trustedRelease(signed, "Sample Publisher"), "single matching pinned publisher");
+for (const config of [null, u.FEED, { ...signed, owner: "other" }, { ...signed, host: "other.invalid" },
+  { ...signed, publisherName: ["Sample Publisher", "other"] }, { ...signed, publisherName: "other" }]) {
+  ok(!u.trustedRelease(config, "Sample Publisher"), "reject untrusted release configuration");
+}
 ok(/portable/.test(u.updateBlocker({ isPackaged: true, platform: "win32", env: { PORTABLE_EXECUTABLE_DIR: "D:\\" } })), "portable copy does not update");
 ok(u.updateBlocker({ isPackaged: false, platform: "win32", env: {} }), "development run does not update");
 ok(u.updateBlocker({ isPackaged: true, platform: "win32", env: {}, smoke: true }), "smoke test does not update");
@@ -116,7 +124,7 @@ ok(u.updateBlocker({ isPackaged: true, platform: "darwin", env: {} }), "Mac not 
   const log = fakeLog();
   const c = u.createUpdateController({ updater, dialog: fakeDialog(), log, getWindow: () => visibleWindow, currentVersion: "0.1.34", timers });
   c.start();
-  eq(updater.calls.setFeedURL, [{ provider: "github", owner: "karthikpandiyan10-ai", repo: "nexus-ai-os-releases" }], "feed set to the releases repo");
+  eq(updater.calls.setFeedURL, [{ provider: "github", owner: "zxn1th", repo: "Nexus-singapore-client-" }], "feed set to the releases repo");
   ok(updater.autoDownload === true, "downloads in the background");
   ok(updater.autoInstallOnAppQuit === true, "after Later, installs when NEXUS is quit");
   ok(updater.allowPrerelease === false && updater.allowDowngrade === false, "no pre-releases, no downgrades");

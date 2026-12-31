@@ -27,8 +27,7 @@ The desktop app is the full NEXUS web application running locally:
 
 1. Run `NEXUS-AI-OS-Setup-<version>-win-x64.exe`. It installs per user (no administrator rights),
    lets you choose the folder, and adds a Start Menu and desktop shortcut.
-2. Windows SmartScreen will warn that the publisher is unknown, because the build is **not
-   code-signed** (signing needs a paid certificate). Click **More info**, then **Run anyway**.
+2. Check the publisher signature. Stop if Windows cannot verify the expected publisher.
 3. The portable `.exe` needs no installation but unpacks itself into a temporary folder on every
    start, so it launches more slowly. Your data is kept in the same place either way.
 
@@ -38,12 +37,7 @@ Uninstall from Windows Settings → Apps. Your data folder (below) is kept.
 
 1. Open the `.dmg` that matches your Mac (`arm64` for Apple Silicon, `x64` for Intel) and drag
    **NEXUS AI OS** to Applications.
-2. The app is **not notarized**. On first start macOS will refuse to open it. Either right-click
-   the app and choose **Open**, then **Open** again, or run once in Terminal:
-
-   ```bash
-   xattr -dr com.apple.quarantine "/Applications/NEXUS AI OS.app"
-   ```
+2. Verify the publisher and notarization before distribution. Keep Gatekeeper enabled.
 
 ### Linux
 
@@ -138,12 +132,8 @@ close. Back in the app, reload the Integrations page (View → Reload) to see th
 - **Firebase service account** is not shipped, so Firebase server-side features that need it
   (email verification policies, admin lookups) are inactive. Username/password sign-in does not
   need them.
-- **Updates** (Windows installer, from 0.1.34): NEXUS checks the public release page about a minute
-  after it starts and every 4 hours, downloads a new version in the background, and asks
-  "NEXUS 0.1.x is ready. Restart to update." (Restart now / Later). After Later it installs when you
-  quit NEXUS. Help > "Check for updates…" checks straight away. The portable copy, Mac and Linux
-  update by hand: install the new package, your data folder is reused. Release steps:
-  `desktop/docs/RELEASE-STEPS.md`.
+- **Updates** are manual for these builds. Obtain an approved signed package from your
+  administrator. See [release checks](RELEASE-STEPS.md).
 - Closing the last window quits the app (and its server) on every platform, including macOS.
 
 ## Rebuilding from source

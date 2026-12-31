@@ -38,10 +38,8 @@ NEXUS AI OS.exe / .app / AppImage
   only when the copy matches. An unfinished copy is completed in place, never deleted, and user
   content (`data/`, `public/artifacts`, AI settings, databases) is never removed or overwritten.
   Bundles without the list (before 0.1.27) start the old way. `npm run test:runtime-repair` covers it.
-- Automatic updates (Windows installer only): `lib/updater.js` uses `electron-updater` (pinned in
-  `desktop/package.json`) with the GitHub feed in `electron-builder.yml`. The build writes `latest.yml`,
-  the `.blockmap` and `resources/app-update.yml`; it never uploads. `npm run test:auto-update` covers
-  the logic; `desktop/docs/RELEASE-STEPS.md` lists the files every release must upload.
+- Automatic downloads are disabled until a Windows signing identity is pinned. Build commands
+  use `--publish never`. See [release checks](docs/RELEASE-STEPS.md) and run `npm run test:auto-update`.
 - `prisma/schema.prisma` lists `binaryTargets` for Windows, macOS (x64, arm64) and Debian/Ubuntu
   (x64, arm64) so the generated client works on each platform. CI builds each platform natively
   (sharp and other optional native packages are platform-specific).

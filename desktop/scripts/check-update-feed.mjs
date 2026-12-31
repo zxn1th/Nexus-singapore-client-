@@ -4,6 +4,8 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import yaml from "js-yaml";
+import updates from "../lib/updater.js";
 
 const [dir, version, provider = "github"] = process.argv.slice(2);
 if (!dir || !version) {
@@ -62,13 +64,10 @@ if (fs.existsSync(setupPath) && fs.existsSync(latestPath)) {
 if (!fs.existsSync(appUpdatePath)) {
   problems.push("win-unpacked/resources/app-update.yml is missing (the installed app could not update)");
 } else {
-  const cfg = readSimpleYaml(appUpdatePath);
-  if (cfg.provider !== provider) problems.push(`app-update.yml provider is ${cfg.provider}, expected ${provider}`);
-  if (provider === "github" && (cfg.owner !== "karthikpandiyan10-ai" || cfg.repo !== "nexus-ai-os-releases")) {
-    problems.push(`app-update.yml points at ${cfg.owner}/${cfg.repo}, expected karthikpandiyan10-ai/nexus-ai-os-releases`);
+  const cfg = yaml.load(fs.readFileSync(appUpdatePath, "utf8"));
+  if (provider !== updates.FEED.provider || !updates.trustedRelease(cfg, updates.TRUSTED_PUBLISHER)) {
+    problems.push("Release blocked. Verify the GitHub feed and pin the Windows signing publisher before publishing.");
   }
-  if (cfg.publisherName) problems.push("app-update.yml has a publisherName: unsigned installers would be refused");
-  if (problems.length === 0) console.log(`app-update.yml: provider ${cfg.provider}${cfg.owner ? ` ${cfg.owner}/${cfg.repo}` : ""}, cache ${cfg.updaterCacheDirName}, no publisherName`);
 }
 
 if (problems.length) {

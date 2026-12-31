@@ -10,17 +10,17 @@
 // A failed check (offline, GitHub busy, rate limit) is written to main.log and nothing else
 // happens; NEXUS tries again at the next check.
 //
-// The installer is not code-signed yet, so there is no publisher name in app-update.yml and
-// electron-updater skips its Windows signature check (it only runs that check when a publisher
-// name is configured). The sha512 check from latest.yml still applies to every download.
-//
+// Release engineering must pin a verified signing identity here and in the
+// builder config. Unsigned builds never instantiate the network updater.
+const TRUSTED_PUBLISHER = null;
+
 // The decision logic takes its updater, dialog and timers as arguments so it can be tested in
 // Node without Electron (npm run test:auto-update).
 
 const os = require("node:os");
 
 /** Where updates come from: the public release repository. The GitHub provider only uses HTTPS. */
-const FEED = Object.freeze({ provider: "github", owner: "karthikpandiyan10-ai", repo: "nexus-ai-os-releases" });
+const FEED = Object.freeze({ provider: "github", owner: "zxn1th", repo: "Nexus-singapore-client-" });
 /** First check a little after start, so opening NEXUS is not slowed down. */
 const FIRST_CHECK_DELAY_MS = 45 * 1000;
 /** Then every 4 hours while NEXUS runs. */
@@ -225,7 +225,7 @@ function createUpdateController({ updater, disabledReason = null, dialog, log, g
 
   async function check({ manual = false } = {}) {
     if (!state.enabled) {
-      if (manual) void info("Automatic updates are off in this copy of NEXUS.", disabledReason || "Download the latest NEXUS from nexusaios.space.");
+      if (manual) void info("Automatic updates are off in this copy of NEXUS.", disabledReason || "Contact your administrator for the latest verified release.");
       return;
     }
     if (state.readyVersion) {
@@ -252,7 +252,7 @@ function createUpdateController({ updater, disabledReason = null, dialog, log, g
         state.checking = false;
         if (state.manual) {
           state.manual = false;
-          void info("Automatic updates are off in this copy of NEXUS.", "Download the latest NEXUS from nexusaios.space.");
+          void info("Automatic updates are off in this copy of NEXUS.", "Contact your administrator for the latest verified release.");
         }
       }
     } catch (error) {
@@ -316,20 +316,30 @@ function createUpdateController({ updater, disabledReason = null, dialog, log, g
   };
 }
 
+function trustedRelease(config, publisher) {
+  if (!publisher?.trim() || config?.provider !== FEED.provider || config.owner !== FEED.owner ||
+      config.repo !== FEED.repo || config.host) return false;
+  const names = Array.isArray(config.publisherName) ? config.publisherName : [config.publisherName];
+  return names.length === 1 && names[0] === publisher;
+}
+
 /**
  * Why updates are off for this copy, or null when they can run. Updates need the installed app:
  * a portable copy or a development run has nothing to update in place.
  */
-function updateBlocker({ isPackaged, platform = process.platform, env = process.env, smoke = false }) {
+function updateBlocker({ isPackaged, platform = process.platform, env = process.env, smoke = false, config }) {
   if (smoke) return "smoke test";
   if (!isPackaged) return "development run";
   if (platform !== "win32") return "automatic updates are only set up for Windows so far";
-  if (env.PORTABLE_EXECUTABLE_DIR || env.PORTABLE_EXECUTABLE_FILE) return "this is the portable copy of NEXUS; download the latest from nexusaios.space";
+  if (env.PORTABLE_EXECUTABLE_DIR || env.PORTABLE_EXECUTABLE_FILE) return "this is the portable copy of NEXUS";
+  if (!trustedRelease(config, TRUSTED_PUBLISHER)) return "A verified Windows update publisher is required. Contact your administrator.";
   return null;
 }
 
 module.exports = {
   FEED,
+  TRUSTED_PUBLISHER,
+  trustedRelease,
   FIRST_CHECK_DELAY_MS,
   CHECK_INTERVAL_MS,
   isFeedSafe,

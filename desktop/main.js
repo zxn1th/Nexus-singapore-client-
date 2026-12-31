@@ -232,7 +232,16 @@ function registerLicenseIpc() {
  */
 function startUpdates() {
   if (state.updates) return;
-  const blocker = updateBlocker({ isPackaged: app.isPackaged, smoke: SMOKE });
+  let config;
+  if (app.isPackaged && !SMOKE && process.platform === "win32") {
+    try {
+      const file = path.join(process.resourcesPath, "app-update.yml");
+      config = require("js-yaml").load(fs.readFileSync(file, "utf8"));
+    } catch {
+      log.warn("update: packaged release configuration missing or unreadable");
+    }
+  }
+  const blocker = updateBlocker({ isPackaged: app.isPackaged, smoke: SMOKE, config });
   let updater = null;
   let reason = blocker;
   if (!blocker) {

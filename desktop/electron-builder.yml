@@ -21,8 +21,8 @@ compression: normal
 # to the installer: see desktop/docs/RELEASE-STEPS.md.
 publish:
   provider: github
-  owner: karthikpandiyan10-ai
-  repo: nexus-ai-os-releases
+  owner: zxn1th
+  repo: Nexus-singapore-client-
   releaseType: release
 
 directories:
