@@ -65,9 +65,14 @@ jobs:
         run: npm run test:customer-work
       - name: Build and exercise the specialist workspace in Chrome
         if: matrix.profile != 'core' && matrix.profile != 'legacy'
+        env:
+          NEXT_PUBLIC_APP_URL: https://workforce.synthetic.sg
+          NEXT_PUBLIC_FIREBASE_PROJECT_ID: synthetic-id
+          NEXT_PUBLIC_FIREBASE_API_KEY: synthetic-client-setting
         run: |
           npm run build
           npm run desktop:prepare
+          node scripts/verify-hosted-start.mjs
           npm run test:worker-browser -- wizard customerWork specialist
       - if: matrix.profile == 'core'
         run: |
