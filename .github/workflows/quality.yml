@@ -141,6 +141,8 @@ jobs:
       - run: npm ci
       - run: npm ci --prefix desktop
       - run: npm run db:generate
+      - run: npm audit --audit-level=high
+      - run: npm audit --prefix desktop --audit-level=high
       - run: npm run typecheck
       - if: ${{ !cancelled() }}
         run: npm run lint
