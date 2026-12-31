@@ -78,17 +78,18 @@ try {
   const resources = path.join(temp, "resources");
   write("resources/nexus-app/server.js", '"use strict";');
   write("shell/main.js", '"use strict";');
+  write("shell/node_modules/argparse/LICENSE", "fixture license");
   const create = async () => {
     const filename = path.join(resources, "app.asar");
     fs.rmSync(filename, { force: true });
     await asar.createPackage(path.join(temp, "shell"), filename);
   };
   await create();
-  assert.equal(auditDesktop(resources, [marker]), 2);
+  assert.equal(auditDesktop(resources, [marker]), 3);
   const asset = write("resources/nexus-app/sample.png", Buffer.concat([Buffer.alloc(2 ** 20 - 8), Buffer.from(marker)]));
   assert.throws(() => auditDesktop(resources, [marker]), /Private data/);
   fs.rmSync(asset);
-  write("shell/main.js", marker);
+  write("shell/node_modules/argparse/LICENSE", marker);
   await create();
   assert.throws(() => auditDesktop(resources, [marker]), /Private data/);
   console.log("PASS  Packaged ASAR and binary assets reject synthetic private data");

@@ -174,10 +174,12 @@ export function auditDesktop(resources, secrets) {
   asar.uncache(archive);
   for (const member of asar.listPackage(archive)) {
     const name = normalize(member).replace(/^\//, "");
-    const stat = asar.statFile(archive, name, false);
+    // ASAR splits nested lookup keys on the host OS separator.
+    const lookup = name.replaceAll("/", path.sep);
+    const stat = asar.statFile(archive, lookup, false);
     if (stat.files) continue;
     if (stat.link || stat.size > 64 * 1024 * 1024) throw new Error("Unexpected packaged shell entry.");
-    checkBytes(name, asar.extractFile(archive, name, false), secrets);
+    checkBytes(name, asar.extractFile(archive, lookup, false), secrets);
     count++;
   }
   return count;
