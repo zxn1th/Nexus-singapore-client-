@@ -4,7 +4,7 @@ This pilot prepares a consultant's review pack for an individual Employment Pass
 
 ## Start locally
 
-Use Node 22.13+ and the two lockfiles. From the repository root on a fresh machine run
+Use Node 24.15+ on the 24.x line, npm 11+ and the two lockfiles. From the repository root on a fresh machine run
 
 ```sh
 npm run install:ci

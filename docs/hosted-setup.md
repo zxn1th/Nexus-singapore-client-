@@ -40,7 +40,7 @@ Existing entitlement and pack activation requirements still apply. The legacy al
 
 ## Hosted setup
 
-Use Node 24 and install both dependency trees from their lockfiles. Run a single application process on a persistent volume. Serve the loopback listener through a reverse proxy with HTTPS, the intended host, body limits and rate limits. Inject settings into the service environment. The examples in .env.example are development defaults. Keep administrator secrets outside the release and never use public variables for them.
+Use Node 24.15+ on the 24.x line with npm 11+ and install both dependency trees from their lockfiles. Run a single application process on a persistent volume. Serve the loopback listener through a reverse proxy with HTTPS, the intended host, body limits and rate limits. Inject settings into the service environment. The examples in .env.example are development defaults. Keep administrator secrets outside the release and never use public variables for them.
 
 1. Set NEXT_PUBLIC_NEXUS_PRODUCT_PROFILE explicitly. Build with the desired public Firebase web app configuration and NEXT_PUBLIC_APP_URL. Use that same public configuration for startup. Set APP_ORIGIN and APP_URL to the same bare HTTPS origin.
 2. Supply matching FIREBASE_PROJECT_ID and a private FIREBASE_SERVICE_ACCOUNT_PATH or the client email and private key pair. Disable emulators, synthetic modes, execution lab and immigration for hosted use. Supply distinct random SESSION_SECRET and NEXUS_CREDENTIAL_ENCRYPTION_KEY values. Preserve them across releases.

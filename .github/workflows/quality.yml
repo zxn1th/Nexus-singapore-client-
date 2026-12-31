@@ -27,7 +27,7 @@ jobs:
       matrix:
         include:
           - profile: core
-            node: 22
+            node: 24
           - profile: legacy
             node: 24
           - profile: property

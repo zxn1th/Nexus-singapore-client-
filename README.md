@@ -14,7 +14,7 @@ To reproduce the evaluation, first complete the optimized build and `desktop:pre
 
 ## Run the synthetic immigration demo
 
-Use Node.js 22.13 or newer and npm in this directory. Start with a fresh development checkout, without a production environment file.
+Use Node.js 24.15+ on the 24.x line and npm 11 or newer in this directory. Start with a fresh development checkout, without a production environment file.
 
 ```sh
 npm run install:ci
