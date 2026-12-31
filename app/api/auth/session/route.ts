@@ -1,13 +1,13 @@
 import { cookies } from "next/headers";
 import { adminAuth } from "@/lib/auth/admin";
-import { AuthFailure, SESSION_COOKIE, SESSION_MS, endSessionsOnSignOut, localSessionMs, sessionCookieOptions, syncIdentity, signServerSession } from "@/lib/auth/server";
+import { AuthFailure, SESSION_COOKIE, SESSION_MS, endSessionsOnSignOut, isDesktopApp, sessionCookieOptions, syncIdentity } from "@/lib/auth/server";
 import { assertOrigin, failure, json, readJson } from "@/lib/auth/http";
 import { sessionSchema } from "@/lib/auth/validation";
 export const runtime = "nodejs";
 export async function POST(request: Request) {
   try {
     assertOrigin(request);
-    if (process.env.NEXUS_CASE_DEMO === "1") throw new AuthFailure(403, "Online sign-in is disabled in demo mode.");
+    if (isDesktopApp() || process.env.NEXUS_CASE_DEMO === "1") throw new AuthFailure(403, "Online sign-in is disabled on this installation.");
     const { idToken } = sessionSchema.parse(await readJson(request));
     let claims;
     try {
@@ -19,17 +19,19 @@ export async function POST(request: Request) {
         code?.startsWith("auth/") ? "Sign in again to establish a secure session." : "Authentication service is temporarily unavailable."
       );
     }
-    if (Math.abs(Date.now() / 1000 - claims.auth_time) > 300) throw new AuthFailure(401, "Sign in again to establish a secure session.");
-    const user = await syncIdentity(claims);
+    if (!Number.isFinite(claims.auth_time) || Math.abs(Date.now() / 1000 - claims.auth_time) > 300) {
+      throw new AuthFailure(401, "Sign in again to establish a secure session.");
+    }
+    // Only Firebase can issue an online session. A locally issued replacement
+    // would keep working after the provider disables the account or resets its password.
     let cookie: string;
     try {
       cookie = await adminAuth().createSessionCookie(idToken, { expiresIn: SESSION_MS });
     } catch {
-      cookie = signServerSession(claims);
+      throw new AuthFailure(503, "Authentication service is temporarily unavailable. Please try again.");
     }
-    // An online (Firebase) session keeps its 5 days; a NEXUS-signed one lasts as long as its token.
-    const maxAgeMs = cookie.startsWith("nx_") ? localSessionMs() : SESSION_MS;
-    (await cookies()).set(SESSION_COOKIE, cookie, { ...sessionCookieOptions, maxAge: maxAgeMs / 1000 });
+    const user = await syncIdentity(claims);
+    (await cookies()).set(SESSION_COOKIE, cookie, { ...sessionCookieOptions, maxAge: SESSION_MS / 1000 });
     return json({ user });
   } catch (error) { return failure(error); }
 }

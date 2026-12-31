@@ -10,7 +10,7 @@ import {
 } from "./core/types";
 import { stripInternalKeys, toolNeedsAgentGrant, toolRequiresApproval } from "./approval-policy";
 import { isPhoneOrigin, phoneBlocksTool, phoneNeedsApproval, PHONE_REFUSAL } from "../app-chat/phone-rules";
-import { pendingActions } from "./pending-actions";
+import { isUnconfirmedAction, pendingActions } from "./pending-actions";
 import { classifyProviderError, plainConnectionMessage, RATE_LIMITED_CODE } from "./connection-health";
 import { parseAllowedToolKeys } from "./permission-keys";
 
@@ -506,20 +506,33 @@ export class ConnectorService {
       return failed("PHONE_NOT_ALLOWED", PHONE_REFUSAL);
     }
 
-    // An approved run is tied to its PendingAction: the approver and the command it came from go in the audit row.
-    const approved = params.approvedActionId
-      ? await pendingActions.getApprovedForExecution(params.approvedActionId, params.workspaceId)
-      : null;
+    // Check and consume the decision before refreshing credentials or calling
+    // the adapter. The stored payload, actor, deployment and command must all match.
+    const approved = params.approvedActionId ? await pendingActions.claimForExecution({
+      id: params.approvedActionId,
+      workspaceId: params.workspaceId,
+      connectionId: params.connectionId,
+      connectorKey: conn.connectorDefinition.key,
+      toolKey: params.toolKey,
+      userId: params.userId,
+      inputJson: JSON.stringify(input),
+      commandId: params.commandId,
+      agentDeploymentId: params.agentDeploymentId,
+      verifiedSince: toolDef.requiresAgentGrant ? conn.lastVerifiedAt : undefined,
+    }) : false;
+    if (params.approvedActionId && !approved) {
+      return failed("APPROVAL_INVALID", "The approval does not match this action, has expired or was already used.");
+    }
     const audit: ExecutionAudit = {
       startTime,
       input,
-      approvedActionId: approved?.id ?? params.approvedActionId,
-      approvedByUserId: approved?.decidedByUserId ?? undefined,
-      correlationId: params.commandId || approved?.commandId || approved?.id || undefined,
+      approvedActionId: params.approvedActionId,
+      approvedByUserId: approved ? params.userId : undefined,
+      correlationId: params.commandId || params.approvedActionId,
     };
 
     // 3. If called by agent, check agent permissions.
-    const denial = await this.checkAgentPermission(params, toolDef, input, Boolean(approved), connectorName);
+    const denial = await this.checkAgentPermission(params, toolDef, input, approved, connectorName);
     if (denial) {
       await this.recordExecution(params, audit, denial, "PERMISSION_DENIED");
       return denial;
@@ -561,24 +574,23 @@ export class ConnectorService {
     // 6. Execute, or queue for the user's approval. Sends, deletes, payments and
     // high-risk tools never run without an approved PendingAction for this exact call.
     let result: ConnectorToolResult;
-    if (params.approvedActionId) {
-      const matches =
-        approved && approved.connectionId === params.connectionId && approved.toolKey === params.toolKey &&
-        (!toolDef.requiresAgentGrant || (
-          approved.agentDeploymentId === (params.agentDeploymentId ?? null) &&
-          approved.inputJson === JSON.stringify(input) &&
-          approved.decidedByUserId === params.userId &&
-          (!conn.lastVerifiedAt || approved.createdAt >= conn.lastVerifiedAt)
-        ));
-      result = matches
-        ? await adapter.executeTool(params.toolKey, context, { ...input, __nexus_approved: true })
-        : failed("APPROVAL_INVALID", "The approval does not match this action.");
+    if (approved) {
+      result = await adapter.executeTool(params.toolKey, context, { ...input, __nexus_approved: true });
     } else if (toolRequiresApproval(toolDef, input) || (isPhoneOrigin() && phoneNeedsApproval(toolDef))) {
       // Include the verified server in the review details even when the agent had only one choice.
       const approvalInput = validatedInput?.success
         ? { ...validatedInput.data, account: conn.accountIdentifier ?? conn.displayName }
         : input;
-      result = await this.queueForApproval(params, conn.connectorDefinition.key, toolDef, approvalInput);
+      if (toolDef.prepareApproval) {
+        try {
+          const terms = await toolDef.prepareApproval(context, approvalInput);
+          result = await this.queueForApproval(params, conn.connectorDefinition.key, toolDef, terms.input, terms.summary);
+        } catch {
+          result = failed("PREPARATION_FAILED", "Could not verify the current terms. Check the offer and passenger details before requesting approval.");
+        }
+      } else {
+        result = await this.queueForApproval(params, conn.connectorDefinition.key, toolDef, approvalInput);
+      }
     } else {
       result = await adapter.executeTool(params.toolKey, context, input);
       // Adapters that gate a call themselves (e.g. Notion page creation) also go to the queue.
@@ -599,7 +611,8 @@ export class ConnectorService {
     await this.recordExecution(
       params,
       queuedId ? { ...audit, approvedActionId: queuedId, correlationId: audit.correlationId || queuedId } : audit,
-      result
+      result,
+      approved && isUnconfirmedAction(result) ? "REVIEW_REQUIRED" : "FAILED"
     );
 
     return result;

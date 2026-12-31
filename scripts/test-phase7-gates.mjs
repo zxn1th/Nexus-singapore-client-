@@ -117,7 +117,7 @@ async function runGateTests() {
     const hasWorkspaceMention = contentB.toLowerCase().includes(workspace.name.toLowerCase()) || contentB.includes(workspace.id);
     const hasTimeMention = contentB.includes("2026") || contentB.toLowerCase().includes("singapore") || contentB.toLowerCase().includes("time");
 
-    if (toolsExecuted.length > 0 && hasTimeMention) {
+    if (toolsExecuted.length > 0 && hasWorkspaceMention && hasTimeMention) {
       results.testB = {
         status: "PASS",
         evidence: `Executed ${toolsExecuted.length} tools (${toolsExecuted.map((t) => t.toolKey).join(", ")}). Answered with live data in ${latencyB}ms.`,

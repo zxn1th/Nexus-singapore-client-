@@ -145,7 +145,7 @@ export default function ExecutionPreviewTab({ workspaceId, runId }: ExecutionPre
             <span>Live Sandbox Preview</span>
           </div>
 
-          {/* Status Indicator Pill */}
+          {loading && !serverState && <span role="status">Checking preview…</span>}
           {isServerReady && (
             <span className="lab-preview-status-pill live">
               <span className="lab-preview-pulse-dot pulse" />
@@ -158,7 +158,7 @@ export default function ExecutionPreviewTab({ workspaceId, runId }: ExecutionPre
               <span>STARTING SERVER...</span>
             </span>
           )}
-          {!isServerReady && serverState?.status !== "STARTING" && (
+          {!loading && !isServerReady && serverState?.status !== "STARTING" && (
             <span className="lab-preview-status-pill inactive">
               <span className="lab-preview-pulse-dot" />
               <span>SERVER INACTIVE</span>

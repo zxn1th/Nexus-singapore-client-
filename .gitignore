@@ -86,3 +86,9 @@ next-env.d.ts
 
 # Separate local Git repository
 /nexus/
+
+# Local authoring tools and generated media
+/brag-output/
+/skills-lock.json
+/.claude/
+/CLAUDE.md

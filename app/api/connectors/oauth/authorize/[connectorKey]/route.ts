@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { GoogleOAuthSetupError } from "@/lib/nexus/connectors/adapters/google/google-auth";
 import { apiUser, failure, json } from "@/lib/auth/http";
 import { requireWorkspaceRole } from "@/lib/workspaces/authorization";
 import { connectorRegistry } from "@/lib/nexus/connectors/registry";
@@ -59,6 +60,9 @@ export async function GET(
 
     return NextResponse.redirect(authUrl);
   } catch (error) {
+    if (error instanceof GoogleOAuthSetupError) {
+      return json({ error: error.message, code: "GOOGLE_OAUTH_UNAVAILABLE" }, 503);
+    }
     return failure(error);
   }
 }

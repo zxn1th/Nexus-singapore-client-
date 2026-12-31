@@ -40,6 +40,8 @@ export interface NexusBotAgentOutput {
 }
 
 export interface NexusBotExecuteInput {
+  usage?: import("../execution/run-usage").RunUsage;
+  agentRunId?: string;
   userId: string;
   workspaceId: string;
   /** Deployed agent identity, used to resolve connector tool access and audit tool runs */

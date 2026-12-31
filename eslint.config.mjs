@@ -14,13 +14,14 @@ const eslintConfig = defineConfig([
     ".next-auth-test/**",
     "out/**",
     "build/**",
+    "brag-output/**", // Generated video compositions and bundled third-party scripts.
     "next-env.d.ts",
   ]),
   {
-    files: ["desktop/lib/**/*.{js,cjs}", "desktop/scripts/**/*.cjs", "desktop/main.js", "desktop/preload*.js"],
+    files: ["desktop/lib/**/*.{js,cjs}", "desktop/scripts/**/*.cjs", "scripts/**/*.cjs", "lib/production/*.cjs", "desktop/main.js", "desktop/preload*.js"],
     languageOptions: { sourceType: "commonjs" },
     rules: {
-      // Electron loads these entry points and their dependencies as CommonJS.
+      // Electron, Next config and the test server load these entry points as CommonJS.
       "@typescript-eslint/no-require-imports": "off",
     },
   },

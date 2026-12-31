@@ -13,7 +13,8 @@ import shared from "../connections.module.css";
 
 const docs = Object.values(CONNECTOR_DOCS).filter((doc) => connectorAvailable(doc.key));
 
-export default function ConnectorDocsClient({ workspace, initialKey }: {
+export default function ConnectorDocsClient({ workspace, initialKey, callbacks }: {
+  callbacks: Record<string, string>;
   workspace: WorkspaceViewModel;
   initialKey?: string;
 }) {
@@ -26,6 +27,7 @@ export default function ConnectorDocsClient({ workspace, initialKey }: {
   const query = search.trim().toLowerCase();
   const matching = docs.filter((doc) => `${doc.name} ${doc.key} ${doc.category}`.toLowerCase().includes(query));
   const activeDoc = matching.find((doc) => doc.key === selectedKey) ?? matching[0];
+  const callback = activeDoc && callbacks[activeDoc.key];
 
   useEffect(() => () => {
     if (copyTimer.current !== null) clearTimeout(copyTimer.current);
@@ -91,12 +93,12 @@ export default function ConnectorDocsClient({ workspace, initialKey }: {
                 )}
               </header>
               {copyError && <p className={shared.feedback} role="alert">Could not copy. Select and copy the text directly.</p>}
-              {activeDoc.redirectUriProd && (
+              {callback && (
                 <section aria-label="OAuth callback">
                   <h3>OAuth callback URL</h3>
                   <div className={styles.codeRow}>
-                    <code>{activeDoc.redirectUriProd}</code>
-                    <NexusButton size="sm" variant="ghost" onClick={() => void copyText(activeDoc.redirectUriProd!, "callback")}>
+                    <code>{callback}</code>
+                    <NexusButton size="sm" variant="ghost" onClick={() => void copyText(callback, "callback")}>
                       {copiedField === "callback" ? <><Check size={14} /> Copied</> : <><Copy size={14} /> Copy</>}
                     </NexusButton>
                   </div>
@@ -105,16 +107,10 @@ export default function ConnectorDocsClient({ workspace, initialKey }: {
               {activeDoc.quickSteps.length > 0 && <section>
                 <h3>Setup steps</h3>
                 <ol className={styles.steps}>
-                  {activeDoc.quickSteps.map((step, index) => (
+                  {activeDoc.quickSteps.map((step) => (
                     <li key={step.title}>
                       <h4>{step.title}</h4>
                       <p>{step.description}</p>
-                      {step.codeSnippet && <div className={styles.codeRow}>
-                        <pre>{step.codeSnippet}</pre>
-                        <NexusButton size="sm" variant="ghost" onClick={() => void copyText(step.codeSnippet!, `step-${index}`)}>
-                          {copiedField === `step-${index}` ? <><Check size={14} /> Copied</> : <><Copy size={14} /> Copy</>}
-                        </NexusButton>
-                      </div>}
                     </li>
                   ))}
                 </ol>

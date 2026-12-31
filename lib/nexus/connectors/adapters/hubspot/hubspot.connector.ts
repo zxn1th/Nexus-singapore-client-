@@ -6,7 +6,7 @@ import {
   ConnectorToolResult,
   ConnectorConnectionTestResult,
 } from "../../core/types";
-import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { confirmedReceipt, connectorFetch, ConnectorHttpError } from "../../core/http-client";
 import { errorMessage } from "@/lib/error-message";
 import { errorNumber, errorString } from "@/lib/error-details";
 
@@ -313,11 +313,11 @@ export class HubSpotConnector implements NexusConnector {
 
           if (!res.ok) throw new ConnectorHttpError(res.status, "NOTE_CREATE_FAILED", "Failed to create note.");
 
-          const created = hubspotRecord.safeParse(await res.json().catch(() => null)).data;
+          const created = await confirmedReceipt(res, z.object({ id: z.string().trim().min(1) }), "HubSpot");
           return {
             success: true,
             status: "SUCCESS",
-            data: { id: created?.id, status: "NOTE_CREATED" },
+            data: { id: created.id, status: "NOTE_CREATED" },
             fetchedAt: new Date().toISOString(),
             isLive: true,
           };

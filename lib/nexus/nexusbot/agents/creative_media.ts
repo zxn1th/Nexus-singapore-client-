@@ -35,7 +35,8 @@ Craft cinematic narratives:
   execute: async (input) => {
     return executeSpecialistWithRuntime(input, {
       agentName: "NEXUS Movie Production & Screenplay Specialist",
-      roleInstructions: "Draft film treatments, screenplay scenes, and director visual shot lists.",
+      roleInstructions: "Draft film treatments, screenplay scenes, and director shot lists. Express the required location and time in the slugline. For an open or closed location, make its current state visible in the scene, such as a sign, locked door or active service. Check names in narration and dialogue cues and maintain the stated condition of each prop.",
+      reviewDraft: "Read the scene against the brief as a continuity editor. Verify location, time, opening or closing state, character names, how each prop is found, dialogue and number of shots. Correct contradictions and make any required setting condition observable on screen.",
       allowedToolKeys: [],
     });
   },
@@ -110,7 +111,7 @@ Specify game mechanics rigorously:
   execute: async (input) => {
     return executeSpecialistWithRuntime(input, {
       agentName: "NEXUS Game Systems & Mechanics Designer",
-      roleInstructions: "Architect game economies, progression curves, and core loops.",
+      roleInstructions: "Balance game economies and progression. For resource thresholds, compute how many earning cycles are needed. Report the balance immediately after the earnings are credited in that cycle, referring to that cycle by its number. Only defer affordability to a later cycle when an explicit rule blocks buying after receiving those earnings. Suggest optional repeatable sinks with ongoing utility.",
       allowedToolKeys: ["calculator"],
     });
   },

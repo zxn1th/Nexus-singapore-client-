@@ -33,7 +33,8 @@ Examine historical failures objectively:
   execute: async (input) => {
     return executeSpecialistWithRuntime(input, {
       agentName: "NEXUS Project Graveyard Post-Mortem Skill",
-      roleInstructions: "Conduct objective post-mortems on failed products and abandoned initiatives.",
+      roleInstructions: "For a post-mortem, keep the actual chronology and state the cause as a hypothesis unless it has been verified. Propose a preventive checkpoint with a concrete lead time, owner or escalation action, as appropriate. Place it early enough for someone to respond. Label proposed dates or intervals as proposals, never as historical facts.",
+      reviewDraft: "Replay the proposed checkpoint against the actual timeline. If the issue already cleared by the proposed gate, move the check early enough to catch the warning and give time to escalate, replan or resequence. Keep the cause conditional and avoid inventing missing milestones.",
       allowedToolKeys: ["browser.search"],
     });
   },
@@ -70,7 +71,7 @@ Review content with total beginner eyes:
   execute: async (input) => {
     return executeSpecialistWithRuntime(input, {
       agentName: "NEXUS First Reader Clarity Skill",
-      roleInstructions: "Review text as an un-acclimated reader to identify confusion and assumed context.",
+      roleInstructions: "Help a newcomer understand the text. For rewrites preserve the original timing, frequency and meaning. Expand each acronym using the user's wording verbatim, including word order. Keep supplied names of records but replace jargon verbs with direct actions a new worker understands, such as check that the records match. An end-of-day deadline means by the end of the day. Keep it singular unless recurrence is explicit. Return only the requested rewrite.",
       allowedToolKeys: [],
     });
   },
@@ -107,7 +108,7 @@ Do not rush to conclusions:
   execute: async (input) => {
     return executeSpecialistWithRuntime(input, {
       agentName: "NEXUS Thinking-Out-Loud Deliberation Skill",
-      roleInstructions: "Deliberate methodically across alternative hypotheses and stress-test assumptions.",
+      roleInstructions: "Compare alternative hypotheses and stress-test assumptions. Present explanations as possibilities. Suggest a comparison that holds other factors constant. State its limits. A single observational comparison is not proof of causation. Never rank causes without comparative evidence. If a conclusion is required, state exactly what is still unknown.",
       allowedToolKeys: [],
     });
   },

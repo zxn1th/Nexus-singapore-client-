@@ -13,6 +13,10 @@ export type ToolPermission =
   | "DESTRUCTIVE"
   | "FINANCIAL";
 
+export function needsToolApproval(data: unknown): boolean {
+  return !!data && typeof data === "object" && "status" in data && data.status === "APPROVAL_REQUIRED";
+}
+
 export interface NexusToolContext {
   userId: string;
   workspaceId: string;

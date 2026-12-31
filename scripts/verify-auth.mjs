@@ -54,6 +54,7 @@ try {
   const stamp = Date.now(); const one = await identity(`one-${stamp}@nexus.invalid`), two = await identity(`two-${stamp}@nexus.invalid`);
   const first = await session(one.idToken), second = await session(two.idToken);
   assert.ok(first.flags.includes("HttpOnly") && first.flags.includes("SameSite=lax") && first.flags.includes("Path=/"));
+  assert.ok(!first.cookie.startsWith("nexus_session=nx_"), "Firebase issues the provider session");
   await session(one.idToken);
   assert.equal(await db.user.count(), 2); assert.equal(await db.userSettings.count(), 2);
   assert.equal(first.user.settings.timezone, "Asia/Singapore"); assert.equal(first.user.settings.currency, "SGD"); assert.equal(first.user.displayName, null);
@@ -84,6 +85,7 @@ try {
   const localLogin = async () => {
     const res = await call("/api/auth/login", { method: "POST", data: local });
     assert.equal(res.status, 200);
+    assert.equal(res.headers.get("cache-control"), "no-store");
     assert.equal((await res.json()).user.hasActiveSubscription, true);
     return res.headers.get("set-cookie").split(";")[0];
   };
@@ -91,6 +93,14 @@ try {
   const workspace = await call("/api/workspaces", { cookie: localCookie, method: "POST", data: { name: "Synthetic Business" } });
   assert.equal(workspace.status, 201);
   const workspaceId = (await workspace.json()).workspace.id;
+  const workspacePath = "/api/workspaces/" + workspaceId;
+  assert.equal((await call(workspacePath + "/archive", { cookie: localCookie, method: "POST" })).status, 200);
+  assert.equal((await call(workspacePath, { cookie: localCookie })).status, 200, "archive metadata remains readable");
+  assert.equal((await call(workspacePath, { cookie: localCookie, method: "PATCH", data: { name: "Archived" } })).status, 409);
+  assert.equal((await call(workspacePath + "/restore", { cookie: second.cookie, method: "POST" })).status, 403);
+  assert.equal((await call(workspacePath + "/restore", { cookie: localCookie, method: "POST" })).status, 200);
+  console.log("PASS · archived workspace rejects edits and only its owner restores it");
+
   const signout = await call("/api/auth/session", { cookie: localCookie, method: "DELETE" });
   assert.equal(signout.status, 200);
   assert.ok(signout.headers.get("set-cookie").includes("Max-Age=0"));
@@ -99,6 +109,13 @@ try {
   const { workspaces } = await (await call("/api/workspaces", { cookie: relogin })).json();
   assert.equal(workspaces.filter(w => w.type === "PERSONAL").length, 1);
   assert.ok(workspaces.some(w => w.id === workspaceId && w.type === "BUSINESS"));
+  for (const identifier of [local.identifier, "account@fixture.invalid", "local_fixture_uid", local.identifier, local.identifier]) {
+    const response = await call("/api/auth/login", { method: "POST", data: { identifier, password: "synthetic-wrong" } });
+    assert.equal(response.status, 401);
+  }
+  const paused = await call("/api/auth/login", { method: "POST", data: local });
+  assert.equal(paused.status, 429, "all local aliases share the login pause");
+  assert.ok(Number(paused.headers.get("retry-after")) > 0);
   console.log("PASS · local password, personal and business workspaces, sign-out, restart and sign-in");
 
   assert.equal((await (await call("/api/me", { cookie: first.cookie })).json()).user.displayName, "Asha");

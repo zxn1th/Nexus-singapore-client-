@@ -6,7 +6,7 @@ import {
   ConnectorToolResult,
   ConnectorConnectionTestResult,
 } from "../../core/types";
-import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { confirmedReceipt, connectorFetch, ConnectorHttpError } from "../../core/http-client";
 import { errorMessage } from "@/lib/error-message";
 import { errorNumber, errorString } from "@/lib/error-details";
 
@@ -458,7 +458,9 @@ export class GitHubConnector implements NexusConnector {
             throw new ConnectorHttpError(res.status, "CREATE_ISSUE_FAILED", "Failed to create issue.");
           }
 
-          const created = (await res.json()) as Pick<GitHubIssue, "number" | "title" | "html_url">;
+          const created = await confirmedReceipt(res, z.object({
+            number: z.number().int().positive(), title: z.string().optional(), html_url: z.string().optional(),
+          }), "GitHub");
           return {
             success: true,
             status: "SUCCESS",

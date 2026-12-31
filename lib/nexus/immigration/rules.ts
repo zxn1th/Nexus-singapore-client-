@@ -1,3 +1,5 @@
+import { expired, singaporeDay } from "./dates";
+import { profileSchema } from "./profile";
 import type { Prisma } from "@prisma/client";
 import type {
   CaseSummary,
@@ -56,7 +58,7 @@ export const loadSummary = {
     ...loadCase.items,
     include: {
       ...loadCase.items.include,
-      documents: { select: { id: true, verifiedAt: true } },
+      documents: { select: { id: true, verifiedAt: true, expiresOn: true } },
     },
   },
   findings: { select: { resolvedAt: true, sources: true } },
@@ -112,20 +114,34 @@ function state(
   item: ListData["items"][number],
 ): ChecklistItem["status"] {
   const doc = item.documents.find((d) => d.id === item.currentId);
-  if (item.uploads.length || (doc && isAffected(c, doc.id)))
+  if (item.uploads.length || expired(doc?.expiresOn) || (doc && isAffected(c, doc.id)))
     return "Needs review";
   if (!doc) return "Missing";
   return doc.verifiedAt ? "Verified" : "Received";
 }
-export function summary(c: ListData): CaseSummary {
+type SummaryData = ListData & { reminders?: { status: string; createdAt: Date }[] };
+function followUp(c: SummaryData): string | null {
+  const last = c.reminders?.[0];
+  if (last?.status === "DRAFT") return "Review reminder draft";
+  if (last?.status === "UNKNOWN" || last?.status === "FAILED") return "Check delivery";
+  if (last && ["DISPATCHING", "APPROVED"].includes(last.status)) return null;
+  if (c.followUpAt) return singaporeDay(c.followUpAt.getTime()) <= singaporeDay() ? "Scheduled today or overdue" : null;
+  if (last && ["ACCEPTED", "SENT", "DELIVERED"].includes(last.status)
+      && singaporeDay(last.createdAt.getTime()) === singaporeDay()) return null;
+  return "Outstanding documents";
+}
+
+export function summary(c: SummaryData): CaseSummary {
   const items = currentItems(c).filter((i) => i.applicable);
   const required = items.filter((i) => i.required);
   const verified = required.filter((i) => state(c, i) === "Verified").length;
-  const missing = outstanding(c).length;
+  const missingItems = outstanding(c).map(i => i.label);
+  const missing = missingItems.length;
+  const expiredItems = items.filter(i => expired(i.documents.find(d => d.id === i.currentId)?.expiresOn)).map(i => i.label);
   const confirmed = !!c.confirmedAt;
   const blocked =
     c.findings.some((f) => !f.resolvedAt) ||
-    items.some((i) => i.uploads.length);
+    expiredItems.length > 0 || items.some((i) => i.uploads.length);
   const ready =
     confirmed &&
     required.length > 0 &&
@@ -136,6 +152,7 @@ export function summary(c: ListData): CaseSummary {
     (!confirmed || blocked || required.some((i) => state(c, i) === "Received"));
   const nextAction = !confirmed
     ? "Confirm checklist"
+    : expiredItems.length ? "Request a current document"
     : blocked
       ? "Review flagged documents"
       : missing
@@ -154,6 +171,11 @@ export function summary(c: ListData): CaseSummary {
     verified,
     required: required.length,
     missing,
+    missingItems,
+    expiredItems,
+    profileReceived: !!c.intakeProfile,
+    followUpAt: c.followUpAt?.toISOString() ?? null,
+    followUp: confirmed && missing ? followUp(c) : null,
     needsReview,
     ready,
     nextAction,
@@ -165,6 +187,7 @@ export function detail(c: Full, a: Actor): CaseDetail {
   const base = summary(c);
   return {
     ...base,
+    profile: c.intakeProfile ? profileSchema.parse(c.intakeProfile) : null,
     channel: c.channel as CaseDetail["channel"],
     contact: c.contact,
     checklistVersion: c.checklistVersion,
@@ -189,6 +212,7 @@ export function detail(c: Full, a: Actor): CaseDetail {
         id: d.id,
         version: d.version,
         current: i.currentId === d.id,
+        expiresOn: d.expiresOn,
         createdAt: d.createdAt.toISOString(),
         mime: d.mime,
         pages: (d.pages as unknown[]).length,

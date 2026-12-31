@@ -337,7 +337,7 @@ await check("desktop: used every day, a session still ends 180 days after the pa
     assert.equal(claims.auth_time, authTime, "the original sign-in time never moves");
     token = sessions.renewServerSession(token, now) ?? token;
   }
-  assert.equal(signedOutOnDay, 181, "signed in through day 180, signed out after it");
+  assert.equal(signedOutOnDay, 180, "signed out at the absolute deadline");
   assert.equal(sessions.verifyServerSession(token, T0 + 180 * DAY + 2000), null);
   assert.equal(sessions.renewServerSession(token, T0 + 180 * DAY), null, "nothing is re-issued at the limit");
   // A copy of an early cookie, kept alive the same way, stops on the same day.
@@ -375,6 +375,13 @@ await check("a password change or Sign out ends the sessions issued before it, a
   assert.equal(ended({}, new Date(200_000)), true, "no issue time: refused");
   assert.equal(ended({ iat: "150" }, new Date(200_000)), true);
   assert.equal(ended({ iat: 100 }, new Date(Number.NaN)), false);
+
+  const recent = sessions.signServerSession(sessionClaims, T0 + 100);
+  const cutoff = new Date(T0 + 200);
+  assert.ok(ended(sessions.verifyServerSession(recent, T0 + 300), cutoff), "a sign-out in the same second still ends the session");
+  const raced = sessions.renewServerSession(recent, T0 + 2 * DAY);
+  assert.ok(ended(sessions.verifyServerSession(raced, T0 + 2 * DAY), cutoff), "automatic renewal cannot undo sign-out");
+  assert.equal(sessions.verifyServerSession(recent, T0 + 30 * DAY), null, "expiration is exclusive");
 
   // A copied cookie that was kept alive every day is still ended by the password change.
   const changedAt = new Date(T0 + 5 * DAY + 500);

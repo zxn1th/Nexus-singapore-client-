@@ -1,3 +1,4 @@
+import { sumStripeAmounts, type CurrencyTotals } from "../stripe/amounts.ts";
 import type { Prisma } from "@prisma/client";
 import { addDays } from "date-fns";
 import { db } from "./db.ts";
@@ -41,6 +42,7 @@ export interface AdminUserListItem {
   stripeCancelAtPeriodEnd?: boolean;
   stripeCurrentPeriodEnd?: string | null;
   totalPaidCents?: number;
+  paidByCurrency?: CurrencyTotals;
 }
 
 export interface AdminOverviewStats {
@@ -53,6 +55,7 @@ export interface AdminOverviewStats {
   activeTrials: number;
   expiredTrials: number;
   totalRevenueCents?: number;
+  revenueByCurrency?: CurrencyTotals;
   totalPaidInvoicesCount?: number;
   stripePayingUsersCount?: number;
 }
@@ -232,7 +235,8 @@ export async function getAdminOverview(): Promise<AdminOverviewStats> {
   });
 
   const [totalRevenueAgg, totalPaidInvoicesCount, stripePayingUsersCount] = await Promise.all([
-    db.subscriptionInvoice.aggregate({
+    db.subscriptionInvoice.groupBy({
+      by: ["currency"],
       where: { status: "paid" },
       _sum: { amountPaidCents: true },
     }),
@@ -249,7 +253,9 @@ export async function getAdminOverview(): Promise<AdminOverviewStats> {
     }),
   ]);
 
-  const totalRevenueCents = totalRevenueAgg._sum.amountPaidCents || 0;
+  const revenueByCurrency = sumStripeAmounts(totalRevenueAgg.map(row => ({
+    currency: row.currency, amountPaidCents: row._sum.amountPaidCents ?? 0,
+  })));
 
   return {
     totalUsers,
@@ -260,7 +266,8 @@ export async function getAdminOverview(): Promise<AdminOverviewStats> {
     restrictedUsers,
     activeTrials,
     expiredTrials,
-    totalRevenueCents,
+    totalRevenueCents: revenueByCurrency.USD ?? 0,
+    revenueByCurrency,
     totalPaidInvoicesCount,
     stripePayingUsersCount,
   };
@@ -381,7 +388,7 @@ export async function listUsersForAdmin(params: {
         stripeCurrentPeriodEnd: true,
         stripeInvoices: {
           where: { status: "paid" },
-          select: { amountPaidCents: true },
+          select: { amountPaidCents: true, currency: true },
         },
       },
     }),
@@ -389,10 +396,7 @@ export async function listUsersForAdmin(params: {
 
   const users: AdminUserListItem[] = rawUsers.map((u) => {
     const evaluation = evaluateSubscription(u);
-    const totalPaidCents = (u.stripeInvoices || []).reduce(
-      (sum: number, inv: { amountPaidCents: number }) => sum + (inv.amountPaidCents || 0),
-      0
-    );
+    const paidByCurrency = sumStripeAmounts(u.stripeInvoices);
     return {
       id: u.id,
       firebaseUid: u.firebaseUid,
@@ -421,7 +425,8 @@ export async function listUsersForAdmin(params: {
       stripeSubscriptionId: u.stripeSubscriptionId,
       stripeCancelAtPeriodEnd: u.stripeCancelAtPeriodEnd,
       stripeCurrentPeriodEnd: u.stripeCurrentPeriodEnd ? u.stripeCurrentPeriodEnd.toISOString() : null,
-      totalPaidCents,
+      totalPaidCents: paidByCurrency.USD ?? 0,
+      paidByCurrency,
     };
   });
 

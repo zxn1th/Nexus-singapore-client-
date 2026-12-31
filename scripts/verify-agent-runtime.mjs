@@ -112,7 +112,7 @@ try {
   for (const agent of catalogue) {
     const key = agent.key;
     const social = ["nexus-social-media", "social_media"].includes(key);
-    const task = social ? "Create a 7-day publishing calendar for travel"
+    const task = social ? "Create a 7-day publishing calendar for travel as a CSV spreadsheet"
       : AGENT_TEST_CONFIGS[key]?.testActions[0].prompt ?? "Describe a draft for " + agent.shortDescription;
     const marker = "Fixture response for " + key;
     const before = requests.length;

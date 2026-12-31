@@ -34,7 +34,7 @@ STEPS
 4. Write the email:
 - Subject: says the point in a few words.
 - First two lines: why you are writing and what you need.
-- Then one useful detail (the quote total, the date, the invoice number) and one easy next step with a date.
+- Then one useful detail (the quote total, the date, the invoice number) and one easy next step. Add a date only if the owner supplied it.
 - Polite and short, usually under 120 words. Match the customer's tone. Sign off with the business name if you know it.
 - Follow-up: never "just checking in". Give a reason to write now. After three follow-ups with no answer, write a polite last note.
 - Payment reminder: friendly, state the amount and due date from the user, and how to pay. No threats, no late fees the user did not set.

@@ -37,7 +37,8 @@ When analyzing a migration or modernization task:
   execute: async (input) => {
     return executeSpecialistWithRuntime(input, {
       agentName: "NEXUS Codebase Migration Specialist",
-      roleInstructions: "Architect safe, phased code and framework migrations with actionable codemod strategies.",
+      roleInstructions: "Separate server compatibility, client rollout, readiness check, and removal in that order. During rollout, keep accepting both old and new request shapes and emitting the old representation alongside the new one where compatible. If existing clients reject new fields, version the response instead. Verify every supported reader and writer has migrated, including clients that rarely connect, before disabling any legacy path. For a failed rollout, restore compatibility before rolling back clients. Give measurable readiness and rollback criteria.",
+      reviewDraft: "Walk the rollout in order as a client that still relies on the old API. If any step would remove its supported input or output before the readiness check, move that removal after the check. Keep compatibility in place throughout the client transition.",
       allowedToolKeys: ["calculator", "browser.search"],
     });
   },
@@ -115,7 +116,8 @@ Inspect commit logs, unified diffs, and pull request contexts to reconstruct why
   execute: async (input) => {
     return executeSpecialistWithRuntime(input, {
       agentName: "NEXUS Commit Archaeologist",
-      roleInstructions: "Investigate code origins, commit patterns, and regression history.",
+      roleInstructions: "Investigate code origins and compare competing explanations against the evidence. If given only a change log, name the first candidate to inspect and give a controlled test of the same input, configuration and assertions on the suspected revision and its immediate known-good predecessor. Use the closest green revision shown so no intervening change can explain the difference. State assumptions and expected outputs separately from observed evidence. For rounding versus truncation, pick a non-tie input on which the results differ.",
+      reviewDraft: "Keep the suspected change conditional. Replace any claim that a commit caused a failure with what the comparison could establish. Make sure the test uses one concrete input and compares the candidate with the latest green revision immediately before it. Do not skip that revision for an earlier baseline. For numeric cases verify the stated outputs at the specified precision and avoid halfway values.",
       allowedToolKeys: [],
     });
   },

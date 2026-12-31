@@ -55,7 +55,15 @@ const blankJpeg = "/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfG
 /** Every caller receives new buffers. The allowlist never accepts arbitrary generator input. */
 export function syntheticFixtures(): Record<string, Buffer> {
   return {
+    "expired-passport.pdf": samplePdf([[label, "Passport", `Name: ${name}`, "Date of expiry: 2020-01-01"]]),
+    "name-change.pdf": samplePdf([[label, "Name change record", `Name: ${name}`]]),
+    "previous-employment.pdf": samplePdf([[label, "Previous employment record", `Name: ${name}`]]),
+    "translation.pdf": samplePdf([[label, "Translated document", `Name: ${name}`]]),
     "passport.pdf": samplePdf([[label, "Passport details (illustrative)", `Name: ${name}`]]),
+    "profile-letter.pdf": samplePdf([
+      [label, "Employment letter", `Employee name: ${name}`, "Employer: Example Studio", "Job title: Designer"],
+      [label, "Salary schedule", ...salary("6,500.00")],
+    ]),
     "employment-letter.pdf": samplePdf([
       [label, "Employment letter", `Employee name: ${name}`, "Salary details follow on the second page."],
       [label, "Salary schedule", ...salary("6,500.00")],

@@ -1,4 +1,4 @@
-import type { PendingAction } from "@prisma/client";
+import type { PendingAction, Prisma } from "@prisma/client";
 import { prisma } from "../../prisma";
 import { LOCAL_APPROVAL_CONNECTION, type ConnectorToolDefinition, type ConnectorToolResult } from "./core/types";
 import { errorMessage } from "@/lib/error-message";
@@ -10,13 +10,26 @@ import { errorMessage } from "@/lib/error-message";
  */
 
 const APPROVAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const REVIEW_AFTER_MS = 10 * 60 * 1000;
+const REVIEW_MESSAGE = "The provider outcome is unknown. Verify the action in the connected service before recording the result. Do not send it again.";
 const MAX_SUMMARY_LENGTH = 600;
 const MAX_RESULT_LENGTH = 5000;
 
-export type PendingActionStatus = "PENDING" | "APPROVED" | "REJECTED" | "EXECUTED" | "FAILED" | "EXPIRED";
+const UNCERTAIN_ERRORS = new Set([
+  "EXECUTION_ERROR", "TIMEOUT", "NETWORK_ERROR", "RESPONSE_TOO_LARGE", "OUTCOME_UNKNOWN",
+  "MCP_TIMEOUT", "MCP_UNREACHABLE", "MCP_HTTP_ERROR", "MCP_ERROR",
+]);
+
+export function isUnconfirmedAction(result: ConnectorToolResult): boolean {
+  const code = result.error?.code;
+  return !result.success && !!code && (UNCERTAIN_ERRORS.has(code) || code.endsWith("_UNCONFIRMED"));
+}
+
+export type PendingActionStatus = "PENDING" | "APPROVED" | "EXECUTING" | "REVIEW_REQUIRED" | "REJECTED" | "EXECUTED" | "FAILED" | "EXPIRED";
 
 function isPendingActionStatus(status: string): status is PendingActionStatus {
-  return status === "PENDING" || status === "APPROVED" || status === "REJECTED" ||
+  return status === "PENDING" || status === "APPROVED" || status === "EXECUTING" ||
+    status === "REVIEW_REQUIRED" || status === "REJECTED" ||
     status === "EXECUTED" || status === "FAILED" || status === "EXPIRED";
 }
 
@@ -110,6 +123,27 @@ function toView(row: PendingAction): PendingActionView {
   };
 }
 
+// An approval can outlive the process on either side of a provider call.
+// Never replay one automatically. Scheduled posts own their own execution lifecycle.
+async function flagInterruptedApprovals(workspaceId: string) {
+  const cutoff = new Date(Date.now() - REVIEW_AFTER_MS);
+  const stale = {
+    workspaceId, status: { in: ["EXECUTING", "APPROVED"] },
+    OR: [{ decidedAt: { lte: cutoff } }, { decidedAt: null, updatedAt: { lte: cutoff } }],
+  };
+  const candidates = await prisma.pendingAction.findMany({ where: stale, select: { id: true } });
+  if (!candidates.length) return;
+  const scheduled = await prisma.scheduledPost.findMany({
+    where: { workspaceId, pendingActionId: { in: candidates.map((row) => row.id) } },
+    select: { pendingActionId: true },
+  });
+  const skip = new Set(scheduled.map((row) => row.pendingActionId));
+  await prisma.pendingAction.updateMany({
+    where: { ...stale, id: { in: candidates.map((row) => row.id).filter((id) => !skip.has(id)) } },
+    data: { status: "REVIEW_REQUIRED", errorMessage: REVIEW_MESSAGE },
+  });
+}
+
 export const pendingActions = {
   async create(params: {
     workspaceId: string;
@@ -121,8 +155,8 @@ export const pendingActions = {
     commandId?: string;
     agentDeploymentId?: string;
     adapterSummary?: unknown;
-  }): Promise<PendingActionView> {
-    const row = await prisma.pendingAction.create({
+  }, client: Pick<Prisma.TransactionClient, "pendingAction"> = prisma): Promise<PendingActionView> {
+    const row = await client.pendingAction.create({
       data: {
         workspaceId: params.workspaceId,
         requestedByUserId: params.userId,
@@ -145,21 +179,57 @@ export const pendingActions = {
       where: { workspaceId, status: "PENDING", expiresAt: { lte: new Date() } },
       data: { status: "EXPIRED" },
     });
+    await flagInterruptedApprovals(workspaceId);
+    const open = ["PENDING", "REVIEW_REQUIRED"];
     const rows = await prisma.pendingAction.findMany({
-      where: { workspaceId, ...(status ? { status } : {}) },
+      where: { workspaceId, status: status ?? { notIn: open } },
       orderBy: { createdAt: "desc" },
-      take: 100,
+      take: status && open.includes(status) ? undefined : 100,
     });
-    return rows.map(toView);
+    if (status) return rows.map(toView);
+    // Keep unresolved work visible even behind a long history of newer actions.
+    const unresolved = await prisma.pendingAction.findMany({
+      where: { workspaceId, status: { in: open } }, orderBy: { createdAt: "desc" },
+    });
+    return [...unresolved, ...rows].map(toView);
   },
 
   async countPending(workspaceId: string): Promise<number> {
     return prisma.pendingAction.count({ where: { workspaceId, status: "PENDING", expiresAt: { gt: new Date() } } });
   },
 
-  /** Loads an approved, not yet executed action for the trusted execution path. */
-  async getApprovedForExecution(id: string, workspaceId: string) {
-    return prisma.pendingAction.findFirst({ where: { id, workspaceId, status: "APPROVED" } });
+  /** Consume the exact decision once, including pre-approved scheduled actions. */
+  async claimForExecution(params: {
+    id: string; workspaceId: string; connectionId: string; connectorKey: string; toolKey: string;
+    userId: string; inputJson: string; commandId?: string | null; agentDeploymentId?: string | null;
+    verifiedSince?: Date | null;
+  }) {
+    const claimed = await prisma.pendingAction.updateMany({
+      where: {
+        id: params.id, workspaceId: params.workspaceId, connectionId: params.connectionId,
+        connectorKey: params.connectorKey, toolKey: params.toolKey, inputJson: params.inputJson,
+        decidedByUserId: params.userId, commandId: params.commandId ?? null,
+        agentDeploymentId: params.agentDeploymentId ?? null,
+        status: "APPROVED", expiresAt: { gt: new Date() },
+        createdAt: params.verifiedSince ? { gte: params.verifiedSince } : undefined,
+      },
+      data: { status: "EXECUTING" },
+    });
+    return claimed.count === 1;
+  },
+
+  /** Records a verified outcome without calling the provider or changing who originally approved it. */
+  async reconcile(params: { id: string; workspaceId: string; userId: string; outcome: "EXECUTED" | "FAILED" }): Promise<PendingActionView> {
+    const changed = await prisma.pendingAction.updateMany({
+      where: { id: params.id, workspaceId: params.workspaceId, status: "REVIEW_REQUIRED" },
+      data: {
+        status: params.outcome,
+        resultJson: JSON.stringify({ reviewedByUserId: params.userId, reviewedAt: new Date().toISOString(), outcome: params.outcome }),
+        errorMessage: params.outcome === "FAILED" ? "A reviewer confirmed the action did not complete." : null,
+      },
+    });
+    if (changed.count !== 1) throw new PendingActionError("This action is no longer awaiting review.", 409);
+    return toView(await prisma.pendingAction.findUniqueOrThrow({ where: { id: params.id } }));
   },
 
   async reject(params: { id: string; workspaceId: string; userId: string }): Promise<PendingActionView> {
@@ -174,8 +244,8 @@ export const pendingActions = {
   },
 
   /**
-   * Approves once and runs the stored input exactly. The status flip from PENDING
-   * to APPROVED is atomic, so a double click or replay cannot run it twice.
+   * Reserve the decision before dispatch. The separate atomic APPROVED to
+   * EXECUTING transition also protects scheduled jobs and concurrent callers.
    */
   async approveAndExecute(params: { id: string; workspaceId: string; userId: string }): Promise<PendingActionView> {
     const claimed = await prisma.pendingAction.updateMany({
@@ -193,23 +263,25 @@ export const pendingActions = {
         const { connectorRegistry } = await import("./registry");
         const adapter = connectorRegistry.get(row.connectorKey);
         if (!adapter?.executeApproved || adapter.authType !== "NO_AUTH") throw new Error(`${row.connectorKey} cannot run approved actions.`);
+        const ready = await this.claimForExecution({ ...row, userId: params.userId });
+        if (!ready) throw new PendingActionError("This action is no longer approved.", 409);
         result = await adapter.executeApproved(
           row.toolKey,
           { workspaceId: row.workspaceId, userId: params.userId, connectionId: row.connectionId, commandId: row.commandId || undefined, credentials: {} },
           JSON.parse(row.inputJson)
         );
       } else {
-      const { connectorService } = await import("./service");
-      result = await connectorService.executeTool({
-        workspaceId: row.workspaceId,
-        userId: params.userId,
-        connectionId: row.connectionId,
-        agentDeploymentId: row.agentDeploymentId || undefined,
-        toolKey: row.toolKey,
-        input: JSON.parse(row.inputJson),
-        commandId: row.commandId || undefined,
-        approvedActionId: row.id,
-      });
+        const { connectorService } = await import("./service");
+        result = await connectorService.executeTool({
+          workspaceId: row.workspaceId,
+          userId: params.userId,
+          connectionId: row.connectionId,
+          agentDeploymentId: row.agentDeploymentId || undefined,
+          toolKey: row.toolKey,
+          input: JSON.parse(row.inputJson),
+          commandId: row.commandId || undefined,
+          approvedActionId: row.id,
+        });
       }
     } catch (err) {
       result = {
@@ -221,15 +293,18 @@ export const pendingActions = {
       };
     }
 
-    const updated = await prisma.pendingAction.update({
-      where: { id: row.id },
+    // Adapters may return transport failures as values. A lost response or
+    // missing receipt cannot prove that a send did not happen.
+    const uncertain = isUnconfirmedAction(result);
+    await prisma.pendingAction.updateMany({
+      where: { id: row.id, status: { in: ["APPROVED", "EXECUTING", "REVIEW_REQUIRED"] } },
       data: {
-        status: result.success ? "EXECUTED" : "FAILED",
-        executedAt: new Date(),
+        status: uncertain ? "REVIEW_REQUIRED" : result.success ? "EXECUTED" : "FAILED",
+        executedAt: uncertain ? null : new Date(),
         resultJson: result.data !== undefined ? JSON.stringify(result.data).slice(0, MAX_RESULT_LENGTH) : null,
-        errorMessage: result.success ? null : result.error?.message || "The provider did not confirm the action.",
+        errorMessage: uncertain ? REVIEW_MESSAGE : result.success ? null : result.error?.message || "The provider did not confirm the action.",
       },
     });
-    return toView(updated);
+    return toView(await prisma.pendingAction.findUniqueOrThrow({ where: { id: row.id } }));
   },
 };

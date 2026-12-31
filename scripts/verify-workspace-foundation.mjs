@@ -70,7 +70,10 @@ async function runTests() {
   try {
     // 1. Personal Workspace Initialization & Uniqueness
     console.log("\n[TEST 1] Testing Personal Workspace Initialization & Uniqueness...");
-    const personalA = await ensurePersonalWorkspace(userA.id);
+    const concurrent = await Promise.all(Array.from({ length: 6 }, () => ensurePersonalWorkspace(userA.id)));
+    const personalA = concurrent[0];
+    assert.ok(concurrent.every(workspace => workspace.id === personalA.id));
+    assert.equal(await db.workspace.count({ where: { ownerId: userA.id, type: "PERSONAL" } }), 1);
     assert.equal(personalA.type, "PERSONAL");
     assert.equal(personalA.status, "ACTIVE");
     assert.equal(personalA.role, "OWNER");

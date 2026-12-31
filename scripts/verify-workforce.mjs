@@ -16,6 +16,7 @@ process.env.NEXUS_BRIEF_SCHEDULER = "off";
 
 const { nexusDb } = await import("../lib/auth/db.ts");
 const {
+  deployNewCatalogueAgents,
   seedAgentDefinitions,
   getAgentCatalogueForWorkspace,
   requestAgentAccess,
@@ -106,7 +107,7 @@ async function runTests() {
     // TEST 1: CATALOGUE SEED
     // ----------------------------------------------------
     console.log("\n[TEST 1] Testing Catalogue Seeding & Idempotency...");
-    await seedAgentDefinitions();
+    await Promise.all(Array.from({ length: 4 }, () => seedAgentDefinitions()));
     // Run second time to verify idempotency
     await seedAgentDefinitions();
 
@@ -414,7 +415,11 @@ async function runTests() {
     console.log(`  ✓ Deterministic spatial positioning verified for ${expectedKeys.length} agents`);
 
     console.log("\n=================================================");
-    console.log("ALL 17 WORKFORCE TEST SUITES PASSED SUCCESSFULLY!");
+    const additions = await Promise.all(Array.from({ length: 4 }, () => deployNewCatalogueAgents(personalWorkspace.id, userAId)));
+    assert.equal(additions.filter(n => n > 0).length, 1);
+    assert.equal(await nexusDb.agentDeployment.count({ where: { workspaceId: personalWorkspace.id } }), Math.max(...additions));
+    assert.equal(await deployNewCatalogueAgents(personalWorkspace.id, userAId), 0);
+    console.log("ALL 18 WORKFORCE TEST SUITES PASSED SUCCESSFULLY!");
     console.log("=================================================");
   } finally {
     // Cleanup test data

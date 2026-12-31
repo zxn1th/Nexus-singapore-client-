@@ -18,8 +18,14 @@ export function askWith(runtime: ResolvedProviderRuntime): Ask {
       return { ok: true, text };
     } catch (err) {
       console.warn("[NEXUS Boardroom] AI call failed:", (err as Error)?.name || "Error");
+      if (err && typeof err === "object" && "status" in err && err.status === 503) {
+        return { ok: false, retryable: true, error: "The AI service is temporarily unavailable (503). Try starting the council again in a few minutes." };
+      }
       const f = friendlyError(err, runtime.providerType);
-      return { ok: false, error: `${f.title} ${f.nextStep}`.trim() };
+      if (f.kind === "unknown" || f.kind === "network") {
+        return { ok: false, error: "The AI service could not finish this round. Try again or check the connection in AI Setup." };
+      }
+      return { ok: false, error: f.title + ". Check the connection in AI Setup." };
     }
   };
 }

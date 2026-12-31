@@ -36,6 +36,18 @@ jobs:
             node: 24
           - profile: commerce
             node: 24
+          - profile: interior-design
+            node: 24
+          - profile: renovation
+            node: 24
+          - profile: car-workshop
+            node: 24
+          - profile: car-dealer
+            node: 24
+          - profile: insurance
+            node: 24
+          - profile: barber
+            node: 24
     env:
       NEXT_PUBLIC_NEXUS_PRODUCT_PROFILE: ${{ matrix.profile }}
     steps:
@@ -49,6 +61,14 @@ jobs:
       - run: npm ci
       - run: npm ci --prefix desktop
       - run: npm run db:generate
+      - if: matrix.profile != 'legacy'
+        run: npm run test:customer-work
+      - name: Build and exercise the specialist workspace in Chrome
+        if: matrix.profile != 'core' && matrix.profile != 'legacy'
+        run: |
+          npm run build
+          npm run desktop:prepare
+          npm run test:worker-browser -- wizard customerWork specialist
       - if: matrix.profile == 'core'
         run: |
           node --import tsx scripts/verify-product-profile.mjs
@@ -60,6 +80,11 @@ jobs:
           npm run test:oauth-desktop
           npm run test:connector-security
           npm run test:stripe-events
+          npm run test:stripe-subscription
+          npm run test:stripe-amounts
+          npm run test:invoices
+          npm run test:production
+          npm run test:worker-rules
           npm run test:runtime-repair
           npm run test:workspace-boundaries
           npm run test:desktop-storage

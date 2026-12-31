@@ -5,7 +5,7 @@ import { cleanPromptTitle } from "../../ai/prompt-safety";
 import { listWatches, refreshWatches } from "../flats/watch";
 import { saleBriefLines } from "../flats/sale";
 import { reminderLine, shoppingBriefLines } from "../groceries/list";
-import { featureAvailable } from "../product-profile";
+import { productProfile, featureAvailable } from "../product-profile";
 import { getSafetySettings, safetyBriefLines } from "../safety/registers";
 import { chatBriefLines } from "../chat-reader/summary";
 import { weatherLines, type WeatherToday } from "./weather";
@@ -150,12 +150,20 @@ export async function approvalsSection(ctx: BriefContext): Promise<BriefSection>
     prisma.pendingAction.count({ where }),
     prisma.pendingAction.findMany({ where, orderBy: { createdAt: "desc" }, take: 3, select: { toolName: true, summary: true } }),
   ]);
-  if (count === 0) return section("approvals", { state: "empty", items: [], count: 0, note: "Nothing is waiting for you." });
+  // Briefs may be forwarded to Telegram. Keep customer names and message bodies private.
+  const [due, review] = await Promise.all([
+    prisma.customerTask.count({ where: { workspaceId: ctx.workspaceId, product: productProfile(), completedAt: null, dueOn: { lte: ctx.date } } }),
+    prisma.pendingAction.count({ where: { workspaceId: ctx.workspaceId, status: "REVIEW_REQUIRED" } }),
+  ]);
+  if (!count && !due && !review) return section("approvals", { state: "empty", items: [], count: 0, note: "Nothing is waiting for you." });
   return section("approvals", {
-    state: "ok",
-    count,
-    items: top.map((a) => oneLine(`${a.toolName}: ${a.summary}`, 140)),
-    note: count > top.length ? `And ${count - top.length} more in Approvals.` : undefined,
+    state: "ok", count: count + due + review,
+    items: [
+      ...(review ? [review + " uncertain actions. Check provider receipts in Approvals before retrying."] : []),
+      ...(due ? [due + " open tasks due. Review Customer work and record the next step."] : []),
+      ...top.map(a => oneLine(a.summary.startsWith("Customer work ·") ? a.toolName + " · Check Customer work" : a.toolName + ": " + a.summary, 140)),
+    ],
+    note: count > top.length ? "And " + (count - top.length) + " more in Approvals." : undefined,
   });
 }
 

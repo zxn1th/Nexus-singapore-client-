@@ -1,3 +1,4 @@
+import { expired } from "./dates";
 import { z } from "zod";
 import { prisma } from "../../prisma";
 import { evaluateSubscription } from "../../auth/subscription";
@@ -28,7 +29,9 @@ import {
   detail,
   summary,
 } from "./rules";
-import { issue, flagIssues } from "./intake";
+import { profileSchema, suggestedItems } from "./profile";
+import { localAIEnabled } from "./assistant-model";
+import { issue, flagIssues, checkSession } from "./intake";
 import { draft, decide } from "./delivery";
 import { createPack, original } from "./pack";
 import type { Dashboard, ActionResult, ChecklistInput } from "./types";
@@ -117,7 +120,10 @@ export async function dashboard(
     const cases = enabled
       ? await db.immigrationCase.findMany({
           where,
-          include: loadSummary,
+          include: { ...loadSummary, reminders: {
+            orderBy: { createdAt: "desc" }, take: 1,
+            select: { status: true, createdAt: true },
+          } },
           orderBy: { updatedAt: "desc" },
         })
       : [];
@@ -136,6 +142,7 @@ export async function dashboard(
       admin,
       enabled,
       local: localMode(),
+      localAI: localAIEnabled(),
       storage:
         storageMode() === "local"
           ? "Private local storage"
@@ -195,6 +202,10 @@ export async function command(a: Actor, input: unknown): Promise<ActionResult> {
         await db.caseUploadGrant.updateMany({
           where: { workspaceId, revokedAt: null },
           data: { revokedAt: new Date() },
+        });
+        await db.immigrationCase.updateMany({
+          where: { workspaceId, followUpAt: { not: null } },
+          data: { followUpAt: null, followUpBy: null },
         });
         await db.caseReminder.updateMany({
           where: {
@@ -342,6 +353,7 @@ export async function command(a: Actor, input: unknown): Promise<ActionResult> {
         }
         break;
       }
+      case "questionnaire":
       case "link": {
         ensure(actor.prepare);
         const { link } = await issue(
@@ -349,6 +361,7 @@ export async function command(a: Actor, input: unknown): Promise<ActionResult> {
           c,
           userId,
           z.array(id).min(1).max(18).optional().parse(data.itemIds),
+          action === "questionnaire",
         );
         return { ...result, link };
       }
@@ -399,7 +412,7 @@ export async function command(a: Actor, input: unknown): Promise<ActionResult> {
         await change();
         if (action === "verify") {
           ensure(
-            !doc.verifiedAt && !isAffected(c, documentId),
+            !doc.verifiedAt && !expired(doc.expiresOn) && !isAffected(c, documentId),
             "Resolve the flagged evidence before verification.",
             409,
           );
@@ -438,6 +451,18 @@ export async function command(a: Actor, input: unknown): Promise<ActionResult> {
         }
         break;
       }
+      case "schedule": {
+        ensure(actor.prepare && c.confirmedAt);
+        const hours = z.union([z.literal(0), z.literal(24), z.literal(48), z.literal(72)]).parse(data.hours);
+        ensure(!hours || summary(c).missing, "There are no outstanding documents.", 409);
+        const when = hours ? new Date(Date.now() + hours * 3600000) : null;
+        await db.immigrationCase.update({
+          where: { id: caseId },
+          data: { followUpAt: when, followUpBy: hours ? userId : null },
+        });
+        await log(when ? "Scheduled a reminder draft for " + when.toISOString() : "Cancelled the scheduled draft.");
+        break;
+      }
       case "draft":
         ensure(actor.prepare);
         return { ...result, link: await draft(db, scope, c, userId) };
@@ -467,5 +492,25 @@ export async function command(a: Actor, input: unknown): Promise<ActionResult> {
         ensure(false, "Unsupported case action.", 400);
     }
     return result;
+  });
+}
+
+// Applicant access is scoped to a single untouched proposal. Never replace staff edits.
+export async function submitProfile(cookie: string, input: unknown) {
+  const profile = profileSchema.parse(input);
+  return prisma.$transaction(async db => {
+    const { g, scope, questionnaire } = await checkSession(db, cookie);
+    ensure(questionnaire);
+    await changeContent(db, scope, g.record.revision);
+    await snapshot(db, scope, [...sampleList(), ...suggestedItems(profile)], 2);
+    await db.immigrationCase.update({
+      where: { id: scope.caseId },
+      data: { checklistVersion: 2, intakeProfile: profile },
+    });
+    await db.caseUploadGrant.updateMany({
+      where: { ...scope, revokedAt: null }, data: { revokedAt: new Date() },
+    });
+    await recordEvent(db, scope, "applicant", "Completed the questionnaire. Review the proposed checklist.");
+    return { ok: true };
   });
 }

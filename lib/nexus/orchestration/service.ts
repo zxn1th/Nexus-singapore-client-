@@ -1,7 +1,9 @@
 import { nexusDb } from "@/lib/auth/db";
 import { requireWorkspaceAccess, WorkspaceAccessError } from "@/lib/workspaces/authorization";
-import { getOperationalAgents } from "@/lib/workspaces/agent.service";
+import { getOperationalAgents, ensureDefaultStarterWorkforce } from "@/lib/workspaces/agent.service";
 import { routeCommand } from "../router/service";
+import { groundingTask } from "../execution/grounding";
+import { RunUsage } from "../execution/run-usage";
 import { runAgent } from "../execution/agent-runner";
 import { synthesizeAgentResults, AgentRunOutput } from "./synthesizer";
 import { NexusLifecycleEvent, NexusEventType } from "../events/types";
@@ -20,13 +22,14 @@ export interface ExecuteCommandParams {
   contextType: "GLOBAL" | "WORKSPACE";
   command: string;
   conversationId?: string;
+  signal?: AbortSignal;
   onEvent?: (event: NexusLifecycleEvent) => void;
 }
 
 export interface NexusCommandResult {
   commandId: string;
   conversationId: string;
-  status: "COMPLETED" | "FAILED" | "CANCELLED";
+  status: AgentResult["status"] | "CANCELLED";
   routing: RoutingPlan;
   result: {
     status: string;
@@ -49,7 +52,8 @@ export interface NexusCommandResult {
 export async function executeNexusCommand(
   params: ExecuteCommandParams
 ): Promise<NexusCommandResult> {
-  const { userId, contextType, command, onEvent } = params;
+  const { userId, contextType, command, onEvent, signal } = params;
+  signal?.throwIfAborted();
   const workspaceId = params.workspaceId;
 
   // Basic validation (Section 33)
@@ -60,9 +64,10 @@ export async function executeNexusCommand(
     throw new Error("Command exceeds maximum allowed length (2000 characters)");
   }
 
-  // Helper to emit events safely
+  let approvalRequested = false;
   const emit = (type: NexusEventType, extra: Partial<NexusLifecycleEvent> = {}) => {
-    if (onEvent) {
+    if (type === "approval.requested") approvalRequested = true;
+    if (onEvent && !signal?.aborted) {
       onEvent({
         type,
         commandId: extra.commandId || "pending",
@@ -121,6 +126,7 @@ export async function executeNexusCommand(
 
   // The message, conversation timestamp and command are one write. A failed
   // insert must not leave a dangling RECEIVED command or empty conversation.
+  signal?.throwIfAborted();
   const { cmd, userMsg } = await nexusDb.$transaction(async tx => {
     const conversation = conversationId
       ? await tx.conversation.update({
@@ -155,7 +161,7 @@ export async function executeNexusCommand(
 
   try {
     emit("command.received", { commandId: cmd.id, message: "Instruction received by NEXUS Core" });
-    const eligibleAgents = await getOperationalAgents(effectiveWorkspaceId);
+    signal?.throwIfAborted();
 
     // 5. Route Command (Sections 15-17)
     await nexusDb.nexusCommand.update({
@@ -185,9 +191,15 @@ export async function executeNexusCommand(
     const aiMissing = await connectionService
       .resolveActiveProvider(effectiveWorkspaceId, { userId })
       .then(() => false, (err) => isAiNotConfigured(err));
+    signal?.throwIfAborted();
     if (aiMissing) {
       await nexusDb.message.create({
-        data: { conversationId: conversationId!, role: "NEXUS", content: AI_NOT_CONFIGURED_MESSAGE },
+        data: {
+          conversationId: conversationId!,
+          role: "NEXUS",
+          content: AI_NOT_CONFIGURED_MESSAGE,
+          structuredData: JSON.stringify({ status: "AI_NOT_CONFIGURED", navigationRoute: aiSetupRoute }),
+        },
       });
       await nexusDb.nexusCommand.update({
         where: { id: cmd.id },
@@ -232,7 +244,21 @@ export async function executeNexusCommand(
       };
     }
 
+    // A new owner may go directly from setup to Chat, without opening Workforce.
+    // Only bootstrap an untouched team. A paused, retired or revoked team stays that way.
+    let eligibleAgents = await getOperationalAgents(effectiveWorkspaceId);
+    if (!eligibleAgents.length && (member.role === "OWNER" || member.role === "ADMIN")) {
+      const where = { workspaceId: effectiveWorkspaceId };
+      if (!await nexusDb.agentDeployment.findFirst({ where, select: { id: true } }) &&
+          !await nexusDb.agentEntitlement.findFirst({ where, select: { id: true } })) {
+        signal?.throwIfAborted();
+        await ensureDefaultStarterWorkforce(effectiveWorkspaceId, userId);
+        eligibleAgents = await getOperationalAgents(effectiveWorkspaceId);
+      }
+    }
+    signal?.throwIfAborted();
     const routingPlan = await routeCommand({
+      signal,
       userId,
       command: command.trim(),
       contextType,
@@ -246,6 +272,7 @@ export async function executeNexusCommand(
       recentHistory,
     });
 
+    signal?.throwIfAborted();
     emit("router.completed", {
       commandId: cmd.id,
       message: routingPlan.reason,
@@ -335,6 +362,7 @@ export async function executeNexusCommand(
           .join(", ");
         const explanation = `This task requires live external connectivity to **${connectorsList}**.\n\nYour active workspace does not currently have this connector authenticated. Please navigate to **Workspace -> Connections** to connect your account and enable live tool execution.`;
 
+        signal?.throwIfAborted();
         await nexusDb.message.create({
           data: {
             conversationId: conversationId!,
@@ -349,10 +377,10 @@ export async function executeNexusCommand(
 
         await nexusDb.nexusCommand.update({
           where: { id: cmd.id },
-          data: { status: "COMPLETED", completedAt: new Date() },
+          data: { status: "REQUIRES_CONNECTOR" },
         });
 
-        emit("command.completed", { commandId: cmd.id, message: "Connector configuration required" });
+        emit("command.waiting", { commandId: cmd.id, message: "Connector configuration required" });
 
         const handlerAgent =
           eligibleAgents.find((a) =>
@@ -365,7 +393,7 @@ export async function executeNexusCommand(
         return {
           commandId: cmd.id,
           conversationId: conversationId!,
-          status: "COMPLETED",
+          status: "REQUIRES_CONNECTOR",
           routing: routingPlan,
           result: {
             status: "REQUIRES_CONNECTOR",
@@ -392,13 +420,16 @@ export async function executeNexusCommand(
           ? `${routingPlan.reason.trim()} Could you tell me a bit more about what you want NEXUS to do?`
           : "Could you tell me a bit more about what you want NEXUS to do?";
       }
-      let finalStatus: "COMPLETED" | "FAILED" = "COMPLETED";
+      const unavailable = routingPlan.mode === "DIRECT_REPLY" && !routingPlan.canExecuteNow;
+      let finalStatus: AgentResult["status"] = routingPlan.mode === "CLARIFICATION" ? "NEEDS_INFORMATION"
+        : unavailable ? "FAILED" : "COMPLETED";
+      if (unavailable) replyContent ||= routingPlan.reason || "No eligible worker is available for this request.";
 
       if (!replyContent && routingPlan.navigationRoute) {
         replyContent = `Navigating to ${routingPlan.navigationRoute}`;
       }
 
-      if (!replyContent && routingPlan.mode === "DIRECT_REPLY") {
+      if (!unavailable && !replyContent && routingPlan.mode === "DIRECT_REPLY") {
         try {
           const { connectionService } = await import("@/lib/ai/connection.service");
           const runtime = await connectionService.resolveActiveProvider(effectiveWorkspaceId, { userId });
@@ -425,18 +456,20 @@ Respond truthfully, accurately, and directly. If tools are available and relevan
 
           const res = await runtime.adapter.generate(
             coreMessages,
-            { model: runtime.model, temperature: 0.2, timeoutMs: 45000 },
+            { signal, model: runtime.model, temperature: 0.2, timeoutMs: 45000 },
             runtime.config
           );
           replyContent = res.text?.trim();
           if (!replyContent) finalStatus = "FAILED";
         } catch (inferErr) {
+          signal?.throwIfAborted();
           console.error("[NEXUS Core] Direct inference failed:", inferErr);
           replyContent = `Execution failed: ${errorMessage(inferErr, "Failed to reach AI provider")}`;
           finalStatus = "FAILED";
         }
       }
 
+      signal?.throwIfAborted();
       replyContent = replyContent || "NEXUS could not complete the instruction.";
 
       await nexusDb.message.create({
@@ -446,6 +479,7 @@ Respond truthfully, accurately, and directly. If tools are available and relevan
           content: replyContent,
           structuredData: JSON.stringify({
             routing: routingPlan,
+            status: finalStatus,
             navigationRoute: routingPlan.navigationRoute,
           }),
         },
@@ -454,16 +488,16 @@ Respond truthfully, accurately, and directly. If tools are available and relevan
       await nexusDb.nexusCommand.update({
         where: { id: cmd.id },
         data: {
-          status: finalStatus === "FAILED" ? "FAILED" : "COMPLETED",
-          completedAt: finalStatus === "FAILED" ? undefined : new Date(),
+          status: finalStatus,
+          completedAt: finalStatus === "COMPLETED" ? new Date() : undefined,
           failedAt: finalStatus === "FAILED" ? new Date() : undefined,
           errorMessageSafe: finalStatus === "FAILED" ? replyContent : undefined,
         },
       });
 
-      emit(finalStatus === "FAILED" ? "command.failed" : "command.completed", {
+      emit(finalStatus === "FAILED" ? "command.failed" : finalStatus === "COMPLETED" ? "command.completed" : "command.waiting", {
         commandId: cmd.id,
-        message: finalStatus === "FAILED" ? replyContent : "Command completed successfully",
+        message: finalStatus === "COMPLETED" ? "Command completed successfully" : replyContent,
       });
 
       return {
@@ -515,7 +549,7 @@ Respond truthfully, accurately, and directly. If tools are available and relevan
       });
       await nexusDb.nexusCommand.update({
         where: { id: cmd.id },
-        data: { status: "FAILED", completedAt: new Date(), errorCode: "NO_ACTIVE_AGENT" },
+        data: { status: "FAILED", failedAt: new Date(), errorCode: "NO_ACTIVE_AGENT" },
       });
       emit("command.failed", { commandId: cmd.id, message: noAgentReply });
 
@@ -549,14 +583,15 @@ Respond truthfully, accurately, and directly. If tools are available and relevan
     }
 
     // Specialized Workflow Execution (Document & Data, Personal Planning, Content & Marketing)
-    const specializedKind = detectSpecializedWorkflow(command);
+    const specializedKind = groundingTask(command, recentHistory) ? null : detectSpecializedWorkflow(command);
     if (specializedKind && selectedDeployments.length > 0) {
+      const workflowUsage = new RunUsage();
       let activeProvider: Pick<AIProvider, "generate"> | undefined;
       try {
         const { connectionService } = await import("@/lib/ai/connection.service");
         const runtime = await connectionService.resolveActiveProvider(effectiveWorkspaceId, { userId });
         activeProvider = {
-          generate: (msgs) => runtime.adapter.generate(msgs, { model: runtime.model, timeoutMs: 60000 }, runtime.config),
+          generate: (msgs) => workflowUsage.track(runtime.adapter).generate(msgs, { signal, model: runtime.model, timeoutMs: 60000 }, runtime.config),
         };
       } catch {}
 
@@ -574,10 +609,13 @@ Respond truthfully, accurately, and directly. If tools are available and relevan
         workflowTools.onToolsResolved(["fx.convert", "browser.search"]);
       }
 
+      signal?.throwIfAborted();
       const workflowRes = await tryExecuteSpecializedWorkflow(command, {
+        signal,
         aiProvider: activeProvider,
         onToolEvent: workflowTools.onToolEvent,
       });
+      signal?.throwIfAborted();
       if (workflowRes) {
         // Emit verification events
         emit("verification.started", {
@@ -619,6 +657,7 @@ Respond truthfully, accurately, and directly. If tools are available and relevan
               agentDeploymentId: dep.deploymentId,
               status: "COMPLETED",
               inputSummary: command.trim().slice(0, 150),
+              ...(dep === workflowLead ? workflowUsage.fields() : {}),
               outputSummary: workflowRes.summary.slice(0, 255),
               outputData: JSON.stringify({
                 status: "COMPLETED",
@@ -680,6 +719,7 @@ Respond truthfully, accurately, and directly. If tools are available and relevan
     }
 
     // Execute Selected Agents in Parallel (Section 21)
+    signal?.throwIfAborted();
     const agentExecutionPromises = selectedDeployments.map(async (dep) => {
       const runRecord = await nexusDb.agentRun.create({
         data: {
@@ -707,8 +747,12 @@ Respond truthfully, accurately, and directly. If tools are available and relevan
         agentName: dep.name,
       });
 
+      const usage = new RunUsage();
       try {
         const agentResult = await runAgent({
+          usage,
+          signal,
+          agentRunId: runRecord.id,
           deploymentId: dep.deploymentId,
           agentKey: dep.agentKey,
           agentName: dep.name,
@@ -733,22 +777,24 @@ Respond truthfully, accurately, and directly. If tools are available and relevan
           onToolsResolved: toolActivity.onToolsResolved,
           onToolEvent: toolActivity.onToolEvent,
         });
+        signal?.throwIfAborted();
 
         await nexusDb.agentRun.update({
           where: { id: runRecord.id },
           data: {
-            status: agentResult.status === "FAILED" ? "FAILED" : "COMPLETED",
+            ...usage.fields(),
+            status: agentResult.status,
             outputSummary: agentResult.summary.slice(0, 255),
             outputData: JSON.stringify(agentResult),
-            completedAt: agentResult.status === "FAILED" ? undefined : new Date(),
+            completedAt: agentResult.status === "COMPLETED" ? new Date() : undefined,
             failedAt: agentResult.status === "FAILED" ? new Date() : undefined,
             errorCode: agentResult.status === "FAILED" ? "AGENT_RESPONSE_FAILED" : undefined,
           },
         });
 
-        if (agentResult.status !== "FAILED") trackUsage("first_task");
+        if (agentResult.status === "COMPLETED") trackUsage("first_task");
 
-        emit(agentResult.status === "FAILED" ? "agent.failed" : "agent.completed", {
+        emit(agentResult.status === "FAILED" ? "agent.failed" : agentResult.status === "COMPLETED" ? "agent.completed" : "agent.waiting", {
           commandId: cmd.id,
           agentDeploymentId: dep.deploymentId,
           agentKey: dep.agentKey,
@@ -766,9 +812,10 @@ Respond truthfully, accurately, and directly. If tools are available and relevan
         await nexusDb.agentRun.update({
           where: { id: runRecord.id },
           data: {
-            status: "FAILED",
-            errorCode: "AGENT_EXECUTION_ERROR",
-            failedAt: new Date(),
+            ...usage.fields(),
+            status: signal?.aborted ? "CANCELLED" : "FAILED",
+            errorCode: signal?.aborted ? "CANCELLED" : "AGENT_EXECUTION_ERROR",
+            failedAt: signal?.aborted ? undefined : new Date(),
           },
         });
 
@@ -799,13 +846,14 @@ Respond truthfully, accurately, and directly. If tools are available and relevan
     });
 
     const agentOutputs = await Promise.all(agentExecutionPromises);
+    signal?.throwIfAborted();
 
     // 6. Synthesis or Formatting
     let finalSummary = "";
     let finalContent = "";
     let finalQuestions: string[] = [];
     let needsInfo = false;
-    let finalStatus = "COMPLETED";
+    let finalStatus: AgentResult["status"] = "COMPLETED";
 
     const handledBy: string[] = [];
     for (const d of selectedDeployments) {
@@ -848,8 +896,10 @@ Respond truthfully, accurately, and directly. If tools are available and relevan
       const synthesis = await synthesizeAgentResults(
         command.trim(),
         synthesisInputs,
-        effectiveWorkspaceId
+        effectiveWorkspaceId,
+        signal
       );
+      signal?.throwIfAborted();
 
       finalSummary = synthesis.title;
       finalContent = synthesis.unifiedContent;
@@ -861,7 +911,12 @@ Respond truthfully, accurately, and directly. If tools are available and relevan
       }
     }
 
+    // A successful synthesis cannot turn an unfinished agent task into a completed one.
+    const unresolved = completedAgents.find(({ result }) => result.status !== "COMPLETED");
+    if (unresolved) finalStatus = unresolved.result.status;
+    if (approvalRequested) finalStatus = "PREPARED_ACTION";
     if (completedAgents.length > 0 && failedAgents.length > 0) {
+      if (finalStatus === "COMPLETED") finalStatus = "FAILED";
       const names = failedAgents.map((output) => output.agentName).join(", ");
       finalContent += `\n\nThe following agents could not complete their part of the request: ${names}.`;
     }
@@ -890,6 +945,7 @@ Respond truthfully, accurately, and directly. If tools are available and relevan
       });
     }
 
+    signal?.throwIfAborted();
     // Persist Assistant Message
     await nexusDb.message.create({
       data: {
@@ -902,13 +958,13 @@ Respond truthfully, accurately, and directly. If tools are available and relevan
           handledBy,
           needsMoreInformation: needsInfo,
           questions: finalQuestions,
-          requiresApproval: routingPlan.approvalLikelyRequired,
+          requiresApproval: approvalRequested,
           artifacts: collectedArtifacts.length > 0 ? collectedArtifacts : undefined,
         }),
       },
     });
 
-    const commandStatus = finalStatus === "FAILED" ? "FAILED" : "COMPLETED";
+    const commandStatus = finalStatus;
     await nexusDb.nexusCommand.update({
       where: { id: cmd.id },
       data: {
@@ -920,9 +976,9 @@ Respond truthfully, accurately, and directly. If tools are available and relevan
       },
     });
 
-    emit(commandStatus === "FAILED" ? "command.failed" : "command.completed", {
+    emit(commandStatus === "FAILED" ? "command.failed" : commandStatus === "COMPLETED" ? "command.completed" : "command.waiting", {
       commandId: cmd.id,
-      message: commandStatus === "FAILED" ? finalSummary : `Execution completed by ${handledBy.join(" + ")}`,
+      message: commandStatus === "COMPLETED" ? `Execution completed by ${handledBy.join(" + ")}` : finalSummary,
     });
 
     return {
@@ -937,13 +993,27 @@ Respond truthfully, accurately, and directly. If tools are available and relevan
         handledBy,
         needsMoreInformation: needsInfo,
         questions: finalQuestions,
-        requiresConnector: routingPlan.requiresExternalData,
+        requiresConnector: finalStatus === "REQUIRES_CONNECTOR",
         requiredConnectors: routingPlan.requiredConnectors,
-        requiresApproval: routingPlan.approvalLikelyRequired,
+        requiresApproval: approvalRequested,
         artifacts: collectedArtifacts.length > 0 ? collectedArtifacts : undefined,
       },
     };
   } catch (error) {
+    if (signal?.aborted) {
+      // Preserve completed runs if the receiver disconnected while committing the result.
+      await nexusDb.$transaction([
+        nexusDb.agentRun.updateMany({
+          where: { commandId: cmd.id, status: { in: ["QUEUED", "RUNNING"] } },
+          data: { status: "CANCELLED", errorCode: "CANCELLED" },
+        }),
+        nexusDb.nexusCommand.updateMany({
+          where: { id: cmd.id, status: { in: ["RECEIVED", "ROUTING", "RUNNING"] } },
+          data: { status: "CANCELLED", errorCode: "CANCELLED", errorMessageSafe: "The command was cancelled. Previously started actions may still complete." },
+        }),
+      ]);
+      signal.throwIfAborted();
+    }
     console.error("[NEXUS Orchestrator] Catastrophic command execution failure:", error);
 
     await nexusDb.nexusCommand.update({

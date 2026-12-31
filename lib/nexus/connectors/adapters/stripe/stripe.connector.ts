@@ -1,3 +1,4 @@
+import { stripeAmount } from "@/lib/stripe/amounts";
 import { z } from "zod";
 import {
   NexusConnector,
@@ -100,7 +101,7 @@ export class StripeConnector implements NexusConnector {
 
       const balance = stripeBalance.parse(await res.json());
       const availableCurrencies = (balance.available || [])
-        .map((a) => `${(a.amount / 100).toFixed(2)} ${a.currency.toUpperCase()}`)
+        .map((a) => `${(stripeAmount(a.amount, a.currency)).toFixed(2)} ${a.currency.toUpperCase()}`)
         .join(", ");
 
       return {
@@ -181,11 +182,11 @@ export class StripeConnector implements NexusConnector {
           const data = stripeBalance.parse(await res.json());
           const available = (data.available || []).map((a) => ({
             currency: a.currency.toUpperCase(),
-            amount: a.amount / 100,
+            amount: stripeAmount(a.amount, a.currency),
           }));
           const pending = (data.pending || []).map((p) => ({
             currency: p.currency.toUpperCase(),
-            amount: p.amount / 100,
+            amount: stripeAmount(p.amount, p.currency),
           }));
 
           return {
@@ -232,7 +233,7 @@ export class StripeConnector implements NexusConnector {
           const data = stripePayments.parse(await res.json());
           const payments = (data.data || []).map((p) => ({
             id: p.id,
-            amount: p.amount / 100,
+            amount: stripeAmount(p.amount, p.currency),
             currency: p.currency.toUpperCase(),
             status: p.status,
             customer: p.customer,
@@ -264,8 +265,8 @@ export class StripeConnector implements NexusConnector {
             customer: inv.customer,
             customerEmail: inv.customer_email,
             status: inv.status,
-            amountDue: inv.amount_due / 100,
-            amountPaid: inv.amount_paid / 100,
+            amountDue: stripeAmount(inv.amount_due, inv.currency),
+            amountPaid: stripeAmount(inv.amount_paid, inv.currency),
             currency: inv.currency.toUpperCase(),
             dueDate: inv.due_date ? new Date(inv.due_date * 1000).toISOString() : null,
             isUntrustedExternalData: true,

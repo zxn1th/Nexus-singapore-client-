@@ -337,7 +337,21 @@ try {
   await check("an out-of-date Gmail draft is flagged, and a paid customer's Gmail draft is flagged to delete", async () => {
     await inv.saveInvoiceSettings(pick.id, { businessName: "Pick Builders Pte Ltd", proxyType: "UEN", proxyValue: "201234567A" });
     let view = await chaser.runMoneyChaser(pick.id, { userId: user.id, now: MONDAY, persist: false });
-    assert.ok(view.customers.every((c) => c.gmailStale), "the reminder text changed after it was saved in Gmail");
+    assert.equal(view.customers.length, 2);
+    for (const customer of view.customers) {
+      assert.equal(customer.gmailStale, false, "changing settings must not rewrite an issued invoice");
+      assert.match(customer.body, /201234567A \(Pick Builders\)/);
+      assert.doesNotMatch(customer.body, /Pte Ltd/);
+    }
+    await inv.createInvoice(pick.id, user.id, {
+      customerName: "Wee Trading", customerContact: "boss@wee.test",
+      items: [{ description: "Extra tiling", unitPrice: 100 }],
+      issuedOn: "2026-11-18", dueOn: "2026-11-23",
+    }, LAST_MONDAY);
+    view = await chaser.runMoneyChaser(pick.id, { userId: user.id, now: MONDAY, persist: false });
+    assert.deepEqual(view.customers.filter(c => c.gmailStale).map(c => c.name), ["Wee Trading"],
+      "adding another overdue invoice makes only that customer's draft stale");
+    assert.match(view.customers.find(c => c.name === "Wee Trading").body, /each original invoice/);
     const koh = await prisma.invoice.findFirst({ where: { workspaceId: pick.id, customerName: "Koh Clinic" } });
     await inv.setInvoiceStatus(pick.id, koh.id, "PAID", "2026-11-30");
     view = await chaser.runMoneyChaser(pick.id, { userId: user.id, now: MONDAY, persist: false });

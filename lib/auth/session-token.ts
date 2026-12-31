@@ -40,6 +40,10 @@ function getSessionSecret(): string {
 }
 
 export function signServerSession(claims: DecodedIdToken, nowMs: number = Date.now()): string {
+  return issueSession(claims, nowMs, nowMs);
+}
+
+function issueSession(claims: DecodedIdToken, nowMs: number, sessionStartedMs: number): string {
   const now = Math.floor(nowMs / 1000);
   const authTime = typeof claims.auth_time === "number" && claims.auth_time > 0 ? claims.auth_time : now;
   const payload = {
@@ -52,6 +56,9 @@ export function signServerSession(claims: DecodedIdToken, nowMs: number = Date.n
     // Never past the hard limit, counted from the original sign-in.
     exp: Math.min(now + Math.floor(localSessionMs() / 1000), authTime + Math.floor(SESSION_ABSOLUTE_MS / 1000)),
     iat: now,
+    // Keep the initial credential check across automatic renewals, including
+    // a renewal that races with Sign out or a password change.
+    sessionStartedMs,
     firebase: claims.firebase || { sign_in_provider: "password" }
   };
   const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
@@ -71,7 +78,8 @@ export function verifyServerSession(token: string, nowMs: number = Date.now()): 
     const payload = JSON.parse(Buffer.from(body, "base64url").toString("utf-8"));
     // Every token NEXUS signs carries an expiry. One without it is refused, not treated as endless.
     if (!payload || typeof payload !== "object" || typeof payload.exp !== "number" || !Number.isFinite(payload.exp)) return null;
-    if (payload.exp < Math.floor(nowMs / 1000)) return null;
+    if (payload.exp <= Math.floor(nowMs / 1000)) return null;
+    if (typeof payload.uid !== "string" || !payload.uid || !Number.isFinite(payload.iat)) return null;
     return payload as DecodedIdToken;
   } catch {
     return null;
@@ -92,18 +100,20 @@ export function renewServerSession(token: string, nowMs: number = Date.now()): s
   if (typeof claims.auth_time !== "number" || claims.auth_time <= 0) return null;
   if (nowMs - claims.auth_time * 1000 >= SESSION_ABSOLUTE_MS) return null;
   if (nowMs - claims.iat * 1000 < SESSION_RENEW_AFTER_MS) return null;
-  return signServerSession(claims, nowMs);
+  const started = typeof claims.sessionStartedMs === "number" ? claims.sessionStartedMs : claims.iat * 1000;
+  return issueSession(claims, nowMs, started);
 }
 
 /**
  * True when the account ended its sessions (password changed, or Sign out pressed) after this token
  * was issued. `sessionsValidAfter` is the moment stored on the User row; empty means nothing was ever
  * ended, so sessions from before this check existed keep working until they expire.
- * Compared in whole seconds, the precision of `iat`.
+ * Use whole-second issue time only for older tokens without a precise start time.
  */
-export function sessionEndedByAccount(claims: { iat?: unknown }, sessionsValidAfter: Date | null | undefined): boolean {
+export function sessionEndedByAccount(claims: { iat?: unknown; sessionStartedMs?: unknown }, sessionsValidAfter: Date | null | undefined): boolean {
   if (!sessionsValidAfter) return false;
-  const cutoff = Math.floor(new Date(sessionsValidAfter).getTime() / 1000);
+  const cutoff = new Date(sessionsValidAfter).getTime();
   if (!Number.isFinite(cutoff)) return false;
-  return typeof claims.iat !== "number" || claims.iat < cutoff;
+  if (typeof claims.sessionStartedMs === "number") return claims.sessionStartedMs < cutoff;
+  return typeof claims.iat !== "number" || claims.iat < Math.floor(cutoff / 1000);
 }

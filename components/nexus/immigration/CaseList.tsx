@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ArrowRight, CheckCheck, ChevronRight, CircleDashed, ClipboardList, FileSearch, Plus, Search } from "lucide-react";
 import type { CaseSummary, Dashboard } from "@/lib/nexus/immigration/types";
 import type { Controls } from "./ImmigrationClient";
+import CaseAssistant from "./CaseAssistant";
 import { Alert, Dialog } from "./ui";
 import s from "./workspace.module.css";
 
@@ -57,6 +58,7 @@ export default function CaseList({data, ops, home}: Props & {home: boolean}) {
           <ArrowRight className={s.queueArrow} size={18}/>
         </button>)}
     </div>}
+    {home && data.cases.length > 0 && <CaseAssistant data={data} ops={ops}/>}
     <section className={s.surface}>
       <header className={s.tableHead}>
         <div className={s.inline}>

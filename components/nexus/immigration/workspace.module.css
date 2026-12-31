@@ -312,3 +312,18 @@
   .shell .empty { padding: 32px 18px; }
   .shell .portal { padding-top: 16px; gap: 12px; }
 }
+
+.ask { display: grid; gap: 8px; grid-template-columns: minmax(145px, 24%) 1fr auto; }
+.prompt {
+  color: var(--teal);
+  background: #eff8f6;
+  font-size: 13px;
+  padding: 6px 11px;
+  border-radius: 16px;
+  cursor: pointer;
+}
+.prompt:hover, .prompt[aria-pressed=true] { background: var(--teal); color: white; }
+@media (max-width: 640px) {
+  .ask { grid-template-columns: 1fr auto; }
+  .ask select { grid-column: 1 / -1; }
+}

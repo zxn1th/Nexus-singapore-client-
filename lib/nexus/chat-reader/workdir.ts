@@ -1,3 +1,4 @@
+import { dataRoot } from "@/lib/storage/data-root";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -11,7 +12,7 @@ const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const STALE_MS = 24 * 3600 * 1000;
 
 export function chatDataRoot(): string {
-  return process.env.NEXUS_CHAT_READER_DIR || path.join(process.cwd(), "data", "chat-reader");
+  return process.env.NEXUS_CHAT_READER_DIR || path.join(dataRoot(), "chat-reader");
 }
 
 function safeId(id: string): string {

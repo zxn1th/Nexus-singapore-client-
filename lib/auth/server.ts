@@ -153,7 +153,7 @@ export async function syncIdentity(claims: DecodedIdToken) {
         ...(isCandidateAdmin
           ? {
               isAdmin: true,
-              accessStatus: existing.accessStatus === "BANNED" || existing.accessStatus === "SUSPENDED" ? existing.accessStatus : "ACTIVE",
+              accessStatus: ["BANNED", "SUSPENDED", "REJECTED"].includes(existing.accessStatus) ? existing.accessStatus : "ACTIVE",
               subscriptionStatus: existing.subscriptionStatus === "REVOKED" ? existing.subscriptionStatus : "ACTIVE",
               subscriptionExpiresAt: existing.subscriptionExpiresAt && existing.subscriptionExpiresAt > now ? existing.subscriptionExpiresAt : adminExpiry,
             }
@@ -184,29 +184,27 @@ export async function syncIdentity(claims: DecodedIdToken) {
   }
 
   if (user.accountStatus !== "ACTIVE") throw new AuthFailure(403, "This account is unavailable.");
-  try { await ensurePersonalWorkspace(user.id); } catch (e) { console.error("[WORKSPACE] Initialization warning:", e); }
+  try {
+    await ensurePersonalWorkspace(user.id);
+  } catch {
+    throw new AuthFailure(503, "Your workspace could not be prepared. Please try again.");
+  }
   return serializeUser(user, claims);
 }
 export async function getCurrentUser(checkRevoked = true): Promise<NexusUser | null> {
   const cookie = (await cookies()).get(SESSION_COOKIE)?.value;
   if (!cookie) return null;
   let claims: DecodedIdToken | null = null;
-  // A session signed with this installation's own secret is trusted; an online (Firebase) session is
-  // only trusted for the exact account it belongs to when running as the desktop app.
-  let localSession = false;
-  if (cookie.startsWith("nx_")) {
+  const localSession = cookie.startsWith("nx_");
+  if (localSession) {
     claims = verifyServerSession(cookie);
-    if (!claims) return null;
-    localSession = true;
   } else {
-    if (process.env.NEXUS_CASE_DEMO === "1") return null;
+    if (isDesktopApp() || process.env.NEXUS_CASE_DEMO === "1") return null;
     try { claims = await adminAuth().verifySessionCookie(cookie, checkRevoked); }
     catch (error) {
       const code = (error as { code?: string }).code;
       if (code && ["auth/session-cookie-expired", "auth/session-cookie-revoked", "auth/argument-error", "auth/invalid-session-cookie", "auth/user-disabled", "auth/user-not-found"].includes(code)) return null;
-      claims = verifyServerSession(cookie);
-      if (!claims) return null;
-      localSession = true;
+      throw new AuthFailure(503, "Authentication service is temporarily unavailable. Please try again.");
     }
   }
   if (!claims) return null;
@@ -221,6 +219,8 @@ export async function getCurrentUser(checkRevoked = true): Promise<NexusUser | n
     throw new AuthFailure(503, "NEXUS could not load your profile.");
   }
   if (!user || user.accountStatus !== "ACTIVE") return null;
+  // Retire old locally signed fallback sessions issued for online-only users.
+  if (localSession && !user.passwordHash) return null;
   // The password was changed, or Sign out was pressed, after this session was issued.
   if (localSession && sessionEndedByAccount(claims, user.sessionsValidAfter)) return null;
   return serializeUser(user, claims);
@@ -228,6 +228,10 @@ export async function getCurrentUser(checkRevoked = true): Promise<NexusUser | n
 export const requireUser = cache(async function requireUser() {
   const user = await getCurrentUser();
   if (!user) redirect(`/login${(await cookies()).has(SESSION_COOKIE) ? "?expired=1" : ""}`);
-  try { await ensurePersonalWorkspace(user.id); } catch (e) { console.error("[WORKSPACE] Initialization warning:", e); }
+  try {
+    await ensurePersonalWorkspace(user.id);
+  } catch {
+    throw new AuthFailure(503, "Your workspace could not be prepared. Please try again.");
+  }
   return user;
 });

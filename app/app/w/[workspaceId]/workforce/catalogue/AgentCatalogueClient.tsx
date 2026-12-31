@@ -34,6 +34,7 @@ export default function AgentCatalogueClient({
   initialCatalogue: AgentCatalogueItemViewModel[];
   currentUserId: string;
 }) {
+  const canManage = workspace.role === "OWNER" || workspace.role === "ADMIN";
   const [query, setQuery] = useState("");
   const [catalogue, setCatalogue] = useState(initialCatalogue);
   const [categoryFilter, setCategoryFilter] = useState<"ESSENTIALS" | "ALL" | "BUSINESS" | "PERSONAL">(productProfile() === "core" && initialCatalogue.some(a => isCoreEssentialAgent(a.key)) ? "ESSENTIALS" : "ALL");
@@ -69,7 +70,7 @@ export default function AgentCatalogueClient({
 
   const handleRequestQuote = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedAgentForQuote) return;
+    if (!canManage || !selectedAgentForQuote) return;
     setLoading(true);
     setError("");
     try {
@@ -97,7 +98,7 @@ export default function AgentCatalogueClient({
 
   const handleDeployAgent = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedAgentForDeploy) return;
+    if (!canManage || !selectedAgentForDeploy) return;
     setLoading(true);
     setError("");
     try {
@@ -225,6 +226,7 @@ export default function AgentCatalogueClient({
         {/* Catalogue Responsive Grid */}
         <div className="subpage-cards-grid">
           {filteredCatalogue.map(agent => {
+            const workforceUrl = `/app/w/${workspace.id}/workforce?deploymentId=${encodeURIComponent(agent.access.deploymentId ?? "")}`;
             const isDeployed = agent.access.deploymentStatus === "DEPLOYED";
             const isPaused = agent.access.deploymentStatus === "PAUSED";
             const isEntitled = agent.access.entitlementStatus === "ACTIVE";
@@ -290,11 +292,11 @@ export default function AgentCatalogueClient({
                         <span>Deployed</span>
                       </span>
                       <Link
-                        href={`/app/w/${workspace.id}/workforce`}
+                        href={workforceUrl}
                         className="subpage-3d-button"
                         style={{ fontSize: "12px", padding: "4px 12px" }}
                       >
-                        <span>Manage</span>
+                        <span>{canManage ? "Manage" : "View"}</span>
                         <ChevronRight size={12} />
                       </Link>
                     </>
@@ -305,15 +307,17 @@ export default function AgentCatalogueClient({
                         <span>Paused</span>
                       </span>
                       <Link
-                        href={`/app/w/${workspace.id}/workforce`}
+                        href={workforceUrl}
                         className="subpage-3d-button"
                         style={{ fontSize: "12px", padding: "4px 12px" }}
                       >
-                        <span>Resume</span>
+                        <span>{canManage ? "Resume" : "View"}</span>
                         <ChevronRight size={12} />
                       </Link>
                     </>
-                  ) : isEntitled ? (
+                  ) : !canManage && !isRequested ? (
+                    <span className="body-copy">Ask an owner or admin to {isEntitled ? "deploy this agent" : "request a quote"}.</span>
+                  ) : canManage && isEntitled ? (
                     <>
                       <span style={{ fontSize: "12px", color: "#b4a2f5", display: "inline-flex", alignItems: "center", gap: "6px" }}>
                         <Sparkles size={14} />

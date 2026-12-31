@@ -1,4 +1,6 @@
 import { connectionService, AI_NOT_CONFIGURED_MESSAGE, type ResolvedProviderRuntime } from "@/lib/ai/connection.service";
+import { checkCalculatedHandover, groundingTask, operationalRules, workerRules } from "./grounding";
+import { runGroundedWork } from "./grounded-work";
 import { memoryService } from "@/lib/ai/memory/memory.service";
 import { incompleteToolResult, resolveRunPolicy } from "./run-policy";
 import { toolExecutor } from "@/lib/ai/tools/executor";
@@ -31,6 +33,7 @@ WORKSPACE OPERATIONAL CONTEXT:
 - Locale: ${input.workspaceContext.locale} (en-SG)
 - Current Server Datetime: ${new Date().toISOString()}
 ${memoryBlock}
+${workerRules(input.userCommand)}
 ABSOLUTE TRUTHFULNESS & EXECUTION BOUNDARIES (NO FAKE EXECUTION):
 1. NO FAKE ACTIONS: If the user asks you to "send an email", "book a flight", "process a refund", or "charge a client", you CAN prepare the draft or itinerary, but you must NOT claim the action was performed unless a real tool executed it. Mark requiresExternalAction = true and suggest the relevant connector.
 2. NO FAKE DATA: If you are asked to analyze financial performance, transaction histories, or customer records and no specific data is provided or returned by tools, DO NOT invent figures.
@@ -68,18 +71,25 @@ import { errorMessage } from "@/lib/error-message";
 import { errorString } from "@/lib/error-details";
 
 export async function runAgent(input: AgentExecutionInput): Promise<AgentResult> {
+  input.signal?.throwIfAborted();
   if (input.userId && input.userId !== "anonymous") {
     await requireActiveSubscription(input.userId);
   }
 
+  const task = groundingTask(input.userCommand, input.recentHistory);
+  if (task) return runGroundedWork(input, task);
+
   const specialist = nexusBotRegistry.get(input.agentKey);
   if (specialist) {
     const specialistOutput = await specialist.execute({
+      usage: input.usage,
       userId: input.userId || "anonymous",
       workspaceId: input.workspaceContext.workspaceId,
       agentDeploymentId: input.deploymentId,
       agentKey: input.agentKey,
+      agentRunId: input.agentRunId,
       commandId: input.commandId,
+      signal: input.signal,
       conversationId: input.conversationId,
       task: input.userCommand,
       parameters: input.configuration,
@@ -133,6 +143,7 @@ export async function runAgent(input: AgentExecutionInput): Promise<AgentResult>
   }
 
 
+  const generator = input.usage?.track(runtime.adapter) ?? runtime.adapter;
   // Retrieve relevant local memories
   let memoryContext = "";
   if (input.userId && input.configuration?.enableMemoryMesh !== false) {
@@ -171,6 +182,7 @@ export async function runAgent(input: AgentExecutionInput): Promise<AgentResult>
   });
 
   const generateOptions: GenerateOptions = {
+    signal: input.signal,
     model: runtime.model,
     temperature: 0.2,
   };
@@ -271,6 +283,7 @@ export async function runAgent(input: AgentExecutionInput): Promise<AgentResult>
       workspaceId: input.workspaceContext.workspaceId,
       agentDeploymentId: input.deploymentId,
       commandId: input.commandId,
+      signal: input.signal,
       conversationId: input.conversationId,
     };
     const { toolKeys, grantedPermissions, instructions, temperature } = resolveRunPolicy(
@@ -289,7 +302,8 @@ export async function runAgent(input: AgentExecutionInput): Promise<AgentResult>
       // Do not replay the original prompt without tool results after a provider
       // failure. A write might already have run, and the replay cannot see it.
       const loopResult = await toolExecutor.runToolLoop({
-        adapter: runtime.adapter,
+        agentRunId: input.agentRunId,
+        adapter: generator,
         config: runtime.config,
         messages,
         options: executeOpts,
@@ -309,9 +323,13 @@ export async function runAgent(input: AgentExecutionInput): Promise<AgentResult>
           questions: [],
         };
       }
-      rawText = loopResult.finalText;
+      rawText = await checkCalculatedHandover(input.userCommand, loopResult.finalText, loopResult.executedTools,
+        facts => generator.generate([
+          { role: "system", content: operationalRules + " Only report the supplied calculator result and a one-sentence handover. Omit intermediate values. Return plain text." },
+          { role: "user", content: facts },
+        ], { ...executeOpts, temperature: 0 }, runtime.config));
     } else {
-      const res = await runtime.adapter.generate(messages, executeOpts, runtime.config);
+      const res = await generator.generate(messages, executeOpts, runtime.config);
       rawText = res.text;
     }
 
@@ -327,6 +345,7 @@ export async function runAgent(input: AgentExecutionInput): Promise<AgentResult>
       suggestedConnectors: [],
     };
   } catch (error) {
+    input.signal?.throwIfAborted();
     if (
       errorString(error, "name") === "SubscriptionAccessError" ||
       errorString(error, "code") === "TRIAL_EXPIRED" ||

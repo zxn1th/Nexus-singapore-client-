@@ -3,7 +3,7 @@
 import { startPageRequest } from "@/components/nexus/start-page-request";
 
 import { errorMessage } from "@/lib/error-message";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import {
   Activity,
@@ -86,6 +86,9 @@ export default function WorkspaceAIClient({
   const [discoveredModels, setDiscoveredModels] = useState<Array<{ id: string; displayName?: string }>>([]);
   const [discoveringModels, setDiscoveringModels] = useState(false);
 
+  const dialogVersion = useRef(0);
+  const dialogBusy = testingInDialog || discoveringModels || savingConn;
+
   // Local AI Diagnostics
   const [localChecking, setLocalChecking] = useState(false);
   const [localEndpoint, setLocalEndpoint] = useState("http://127.0.0.1:11434");
@@ -148,6 +151,12 @@ export default function WorkspaceAIClient({
     });
   }, [loadConnections, loadMemories]);
 
+  const invalidateProbe = (resetModels = true) => {
+    dialogVersion.current += 1;
+    setDialogTestResult(null);
+    if (resetModels) setDiscoveredModels([]);
+  };
+
   const handleOpenAddDialog = () => {
     setConnName("");
     setConnType("OPENAI");
@@ -155,12 +164,12 @@ export default function WorkspaceAIClient({
     setConnBaseUrl("");
     setConnModel("gpt-4o-mini");
     setConnIsDefault(connections.length === 0);
-    setDialogTestResult(null);
-    setDiscoveredModels([]);
+    invalidateProbe();
     setDialogOpen(true);
   };
 
   const handleProviderTypeChange = (type: string) => {
+    if (type !== connType) setConnApiKey("");
     setConnType(type);
     const preset = PROVIDER_TYPES.find((p) => p.type === type);
     if (preset) {
@@ -170,11 +179,11 @@ export default function WorkspaceAIClient({
         setConnName(preset.name);
       }
     }
-    setDialogTestResult(null);
-    setDiscoveredModels([]);
+    invalidateProbe();
   };
 
   const handleTestInDialog = async () => {
+    const version = dialogVersion.current;
     setTestingInDialog(true);
     setDialogTestResult(null);
     try {
@@ -189,17 +198,19 @@ export default function WorkspaceAIClient({
         }),
       });
       const data: { result?: ConnectionTestResult; error?: string } = await res.json();
+      if (version !== dialogVersion.current) return;
       if (res.ok && data.result) {
         setDialogTestResult({
           success: data.result.success,
           message: data.result.success
-            ? `Connection successful (${data.result.latencyMs}ms). Verified with ${data.result.model}.`
+            ? data.result.message || "Connection successful."
             : data.result.error || "Connection test failed.",
         });
       } else {
         setDialogTestResult({ success: false, message: data.error || "Connection test failed." });
       }
     } catch (err) {
+      if (version !== dialogVersion.current) return;
       setDialogTestResult({ success: false, message: errorMessage(err, "Network test failed.") });
     } finally {
       setTestingInDialog(false);
@@ -207,6 +218,8 @@ export default function WorkspaceAIClient({
   };
 
   const handleFetchModels = async () => {
+    invalidateProbe();
+    const version = dialogVersion.current;
     setDiscoveringModels(true);
     try {
       const res = await fetch(`/api/workspaces/${workspace.id}/ai/providers/models`, {
@@ -218,8 +231,10 @@ export default function WorkspaceAIClient({
           baseUrl: connBaseUrl.trim() || undefined,
         }),
       });
-      const data: { models?: ModelDescriptor[] } = await res.json();
-      if (res.ok && data.models && data.models.length > 0) {
+      const data: { models?: ModelDescriptor[]; error?: string } = await res.json();
+      if (version !== dialogVersion.current) return;
+      if (!res.ok) throw new Error(data.error || "Could not retrieve models from the provider.");
+      if (data.models && data.models.length > 0) {
         setDiscoveredModels(data.models);
         setConnModel(data.models[0].id);
         addToast({
@@ -235,6 +250,7 @@ export default function WorkspaceAIClient({
         });
       }
     } catch (err) {
+      if (version !== dialogVersion.current) return;
       addToast({ type: "error", title: "Discovery Failed", description: errorMessage(err) });
     } finally {
       setDiscoveringModels(false);
@@ -244,6 +260,10 @@ export default function WorkspaceAIClient({
   const handleSaveConnection = async () => {
     if (!connName.trim()) {
       addToast({ type: "error", title: "Name Required", description: "Please provide a connection name." });
+      return;
+    }
+    if (connType === "GEMINI" && (!connApiKey.trim() || !connModel.trim())) {
+      addToast({ type: "error", title: "Missing details", description: "Enter a Gemini API key and model." });
       return;
     }
     setSavingConn(true);
@@ -258,6 +278,7 @@ export default function WorkspaceAIClient({
           baseUrl: connBaseUrl.trim() || undefined,
           defaultModel: connModel.trim() || undefined,
           isDefault: connIsDefault,
+          verifyBeforeSave: connIsDefault && connType === "GEMINI",
         }),
       });
       const data: { error?: string } = await res.json();
@@ -309,7 +330,7 @@ export default function WorkspaceAIClient({
           addToast({
             type: "success",
             title: "Connection Verified",
-            description: `Pinged in ${data.result.latencyMs}ms. Status: CONNECTED.`,
+            description: data.result.message || "Connection successful.",
           });
         } else {
           addToast({
@@ -319,6 +340,8 @@ export default function WorkspaceAIClient({
           });
         }
         loadConnections();
+      } else {
+        throw new Error(data.error || "Connection test failed.");
       }
     } catch (err) {
       addToast({ type: "error", title: "Test Failed", description: errorMessage(err) });
@@ -965,7 +988,7 @@ export default function WorkspaceAIClient({
               variant="secondary"
               size="sm"
               onClick={handleTestInDialog}
-              disabled={testingInDialog}
+              disabled={dialogBusy}
               icon={testingInDialog ? <RefreshCw size={12} className="spin" /> : <Activity size={12} />}
             >
               {testingInDialog ? "Testing..." : "Test Connection"}
@@ -978,7 +1001,7 @@ export default function WorkspaceAIClient({
               <NexusButton
                 size="sm"
                 onClick={handleSaveConnection}
-                disabled={savingConn}
+                disabled={dialogBusy}
                 icon={<Save size={12} />}
               >
                 {savingConn ? "Saving..." : "Save Provider"}
@@ -1029,7 +1052,7 @@ export default function WorkspaceAIClient({
               type="password"
               placeholder="Paste secret key (will be encrypted)"
               value={connApiKey}
-              onChange={(e) => setConnApiKey(e.target.value)}
+              onChange={(e) => { invalidateProbe(); setConnApiKey(e.target.value); }}
             />
           )}
 
@@ -1038,7 +1061,7 @@ export default function WorkspaceAIClient({
               label="Base URL"
               placeholder={connType === "OLLAMA" ? "http://127.0.0.1:11434" : "https://..."}
               value={connBaseUrl}
-              onChange={(e) => setConnBaseUrl(e.target.value)}
+              onChange={(e) => { invalidateProbe(); setConnBaseUrl(e.target.value); }}
             />
           )}
 
@@ -1050,7 +1073,7 @@ export default function WorkspaceAIClient({
               <button
                 type="button"
                 onClick={handleFetchModels}
-                disabled={discoveringModels}
+                disabled={dialogBusy}
                 style={{
                   background: "transparent",
                   border: "none",
@@ -1071,7 +1094,7 @@ export default function WorkspaceAIClient({
             {discoveredModels.length > 0 ? (
               <select
                 value={connModel}
-                onChange={(e) => setConnModel(e.target.value)}
+                onChange={(e) => { invalidateProbe(false); setConnModel(e.target.value); }}
                 style={{
                   width: "100%",
                   padding: "10px 12px",
@@ -1092,7 +1115,7 @@ export default function WorkspaceAIClient({
               <NexusInput
                 placeholder="Model ID, e.g. gpt-4o-mini, llama3.1"
                 value={connModel}
-                onChange={(e) => setConnModel(e.target.value)}
+                onChange={(e) => { invalidateProbe(false); setConnModel(e.target.value); }}
               />
             )}
           </div>
@@ -1110,6 +1133,12 @@ export default function WorkspaceAIClient({
             </label>
           </div>
 
+          {connType === "GEMINI" && (
+            <p style={{ margin: 0, fontSize: "12px", color: "#c4cad2" }}>
+              {discoveredModels.length === 0 && "The preset is a suggestion. Discover models to see what your key can access. "}
+              Testing or saving a default sends a short text request to this model. Tool calls are checked separately during use.
+            </p>
+          )}
           {dialogTestResult && (
             <div
               style={{

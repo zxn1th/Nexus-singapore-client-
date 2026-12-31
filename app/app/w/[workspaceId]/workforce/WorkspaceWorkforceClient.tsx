@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import type { AgentDeploymentViewModel } from "@/lib/workspaces/agent-types";
 import type { WorkspaceViewModel } from "@/lib/workspaces/types";
+import TaskNextStep from "@/components/nexus/TaskNextStep";
 import { NexusMark } from "@/components/nexus/Primitives";
 import WorkspaceSubpageHeader from "@/components/nexus/WorkspaceSubpageHeader";
 import { useNexus } from "@/lib/nexus/store";
@@ -31,6 +32,7 @@ import {
 } from "@/components/nexus/ui";
 import { getAgentTestConfig } from "@/lib/workspaces/agent-test-queries.data";
 
+const TASK_LIMIT = 2000;
 const TABS = ["Testing", "Workflows", "Overview", "Intelligence", "Plugins", "Memory", "Runs", "Settings", "Advanced"] as const;
 type TabType = (typeof TABS)[number];
 
@@ -53,6 +55,8 @@ type AgentRunSummary = {
   input: string;
   status: string;
   summary: string | null;
+  model: string | null;
+  tokenUsage: number | null;
   data: unknown;
   createdAt: string;
   tools: { id: string; toolKey: string; status: string }[];
@@ -83,18 +87,21 @@ function runContent(value: unknown) {
 export default function WorkspaceWorkforceClient({
   workspace,
   initialDeployments,
+  initialDeploymentId,
 }: {
+  initialDeploymentId?: string;
   workspace: WorkspaceViewModel;
   initialDeployments: AgentDeploymentViewModel[];
   currentUserId: string;
 }) {
   const { addToast } = useNexusToast();
   const [deployments, setDeployments] = useState(initialDeployments);
-  const [showAll, setShowAll] = useState(productProfile() !== "core");
+  const requested = initialDeployments.find(agent => agent.id === initialDeploymentId);
+  const [showAll, setShowAll] = useState(productProfile() !== "core" || Boolean(requested && !isCoreEssentialAgent(requested.agentKey)));
   const essentials = deployments.filter(d => isCoreEssentialAgent(d.agentKey));
   const visibleDeployments = showAll || essentials.length === 0 ? deployments : essentials;
   const canManage = workspace.role === "OWNER" || workspace.role === "ADMIN";
-  const [selectedId, setSelectedId] = useState<string>(visibleDeployments[0]?.id || "");
+  const [selectedId, setSelectedId] = useState<string>(requested?.id || visibleDeployments[0]?.id || "");
   const [activeTab, setActiveTab] = useState<TabType>("Testing");
   const [loadingId, setLoadingId] = useState<string | null>(null);
   const [retireTarget, setRetireTarget] = useState<AgentDeploymentViewModel | null>(null);
@@ -282,6 +289,10 @@ export default function WorkspaceWorkforceClient({
     if (!selectedAgent || selectedAgent.status === "PAUSED" || testingAgent) return;
     const promptToSend = (overridePrompt || testPrompt).trim();
     if (!promptToSend) return;
+    if (promptToSend.length > TASK_LIMIT) {
+      addToast({ title: "Task too long", description: `Use at most ${TASK_LIMIT} characters.`, type: "warning" });
+      return;
+    }
 
     if (activeTab === "Overview") setActiveTab("Testing");
     setTestingAgent(true);
@@ -308,20 +319,22 @@ export default function WorkspaceWorkforceClient({
         throw new Error(data.error || "Worker test execution failed");
       }
 
+      if (!data.status) throw new Error("The worker did not return a task status.");
+      const success = data.status === "COMPLETED" && data.success === true;
       setAgentTest({
         agentId,
-        success: Boolean(data.success),
-        status: data.status || "COMPLETED",
-        summary: data.summary || "Complete",
+        success,
+        status: data.status,
+        summary: data.summary || data.status.replaceAll("_", " "),
         content: data.content || "",
         latencyMs: data.latencyMs,
         needsMoreInformation: data.needsMoreInformation,
         questions: data.questions,
       });
       addToast({
-        title: data.success ? "Worker Responded" : "Execution Issue",
-        description: `Delivered in ${data.latencyMs || 0}ms`,
-        type: data.success ? "success" : "warning",
+        title: success ? "Task completed" : data.status.replaceAll("_", " "),
+        description: success ? `Delivered in ${data.latencyMs || 0}ms` : data.summary || "Review the task result.",
+        type: success ? "success" : "warning",
       });
     } catch (err) {
       setAgentTest({
@@ -686,10 +699,13 @@ export default function WorkspaceWorkforceClient({
                       >
                         <h4 style={{ fontSize: "12px", fontWeight: 700, color: "var(--text)", margin: "0 0 8px" }}>
                           Custom task
+                          <span id="task-remaining" style={{ marginLeft: 8, color: "var(--muted)" }}>{TASK_LIMIT - testPrompt.length} characters remaining</span>
                         </h4>
                         <div style={{ display: "flex", gap: "10px" }}>
                           <textarea
                             aria-label="Custom task"
+                            aria-describedby="task-remaining"
+                            maxLength={TASK_LIMIT}
                             value={testPrompt}
                             onChange={(e) => setTestPrompt(e.target.value)}
                             placeholder={`Enter custom instruction for ${selectedAgent.displayName || selectedAgent.name}...`}
@@ -787,6 +803,7 @@ export default function WorkspaceWorkforceClient({
                             {testResult.summary}
                           </div>
 
+                          <TaskNextStep status={testResult.status} workspaceId={workspace.id} />
                           {testResult.content && (
                             <div
                               style={{
@@ -1172,6 +1189,12 @@ export default function WorkspaceWorkforceClient({
                                   </span>
                                 </div>
 
+                                {r.model && (
+                                  <div style={{ color: "var(--muted)", fontSize: "12px", overflowWrap: "anywhere" }}>
+                                    {r.model} · {r.tokenUsage == null ? "Token count unavailable" : r.tokenUsage.toLocaleString() + " tokens"}
+                                  </div>
+                                )}
+                                <TaskNextStep status={r.status} workspaceId={workspace.id} />
                                 {r.summary && (
                                   <div style={{ fontSize: "13px", color: "#b9e2f8" }}>
                                     {r.summary}
@@ -1281,9 +1304,12 @@ export default function WorkspaceWorkforceClient({
                       <div>
                         <label htmlFor="workflow-prompt" style={{ display: "block", fontSize: "12px", color: "var(--muted)", marginBottom: "6px" }}>
                           Custom workflow
+                          <span id="workflow-remaining" style={{ marginLeft: 8 }}>{TASK_LIMIT - testPrompt.length} characters remaining</span>
                         </label>
                         <textarea
                           id="workflow-prompt"
+                          aria-describedby="workflow-remaining"
+                          maxLength={TASK_LIMIT}
                           value={testPrompt}
                           onChange={e => setTestPrompt(e.target.value)}
                           placeholder={`Direct ${selectedAgent ? selectedAgent.displayName || selectedAgent.name : "worker"} on a specific business deliverable…`}
@@ -1359,7 +1385,8 @@ export default function WorkspaceWorkforceClient({
                           <div style={{ fontSize: "12px", fontWeight: 600, color: "var(--text)" }}>
                             {testResult.summary}
                           </div>
-        
+                          <TaskNextStep status={testResult.status} workspaceId={workspace.id} />
+
                           <div
                             style={{
                               fontSize: "13px",

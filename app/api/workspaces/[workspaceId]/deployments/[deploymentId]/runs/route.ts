@@ -4,6 +4,19 @@ import { prisma } from "@/lib/prisma";
 
 export const runtime = "nodejs";
 
+// Older records flattened all non-error outcomes to COMPLETED. Use the stored
+// agent envelope to recover these unfinished runs without rewriting the audit log.
+function displayStatus(run: { status: string; outputData: string | null }) {
+  if (run.status !== "COMPLETED" || !run.outputData) return run.status;
+  try {
+    const { status } = JSON.parse(run.outputData);
+    if (["NEEDS_INFORMATION", "REQUIRES_CONNECTOR", "PREPARED_ACTION", "CAPABILITY_MISMATCH"].includes(status)) return status as string;
+  } catch {
+    // Some earlier outputs are plain text.
+  }
+  return run.status;
+}
+
 export async function GET(
   _req: Request,
   { params }: { params: Promise<{ workspaceId: string; deploymentId: string }> }
@@ -67,7 +80,7 @@ export async function GET(
       id: r.id,
       commandId: r.commandId,
       input: r.inputSummary || r.command?.input || "Operational Task",
-      status: r.status,
+      status: displayStatus(r),
       summary: r.outputSummary,
       data: r.outputData,
       tokenUsage: r.tokenUsage,

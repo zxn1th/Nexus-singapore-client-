@@ -26,6 +26,8 @@ export function getStripeClient(): Stripe {
     // Keep the application’s pinned wire version while the SDK types its latest release.
     apiVersion: "2025-02-24.acacia" as Stripe.LatestApiVersion,
     typescript: true,
+    timeout: 10000,
+    maxNetworkRetries: 1,
   });
 
   return stripeInstance;
@@ -53,13 +55,17 @@ export function getStripeWebhookSecret(): string {
   return secret;
 }
 
+export function hasStripeSecretKey(): boolean {
+  const key = process.env.STRIPE_SECRET_KEY?.trim();
+  return Boolean(key && /^(sk|rk)_(live|test)_/.test(key) && !/placeholder/i.test(key));
+}
+
 /**
  * Helper to check if Stripe is fully configured with required server secrets.
  */
 export function isStripeConfigured(): boolean {
-  return Boolean(
-    process.env.STRIPE_SECRET_KEY?.trim() &&
-    process.env.STRIPE_PRICE_ID?.trim() &&
-    process.env.STRIPE_WEBHOOK_SECRET?.trim()
-  );
+  const price = process.env.STRIPE_PRICE_ID?.trim();
+  const secret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
+  return Boolean(hasStripeSecretKey() && price?.startsWith("price_") &&
+    secret?.startsWith("whsec_") && !/placeholder/i.test(price + secret));
 }

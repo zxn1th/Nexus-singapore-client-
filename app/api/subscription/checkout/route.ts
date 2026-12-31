@@ -1,19 +1,20 @@
 import "server-only";
-import { NextResponse } from "next/server";
-import { apiUser } from "@/lib/auth/http";
-import { createSubscriptionCheckoutSession } from "@/lib/stripe/service";
+import { apiUser, assertOrigin, json } from "@/lib/auth/http";
+import { AuthFailure } from "@/lib/auth/types";
+import { BillingRequestError, createSubscriptionCheckoutSession } from "@/lib/stripe/service";
 
 export const runtime = "nodejs";
 
 export async function POST(req: Request) {
   try {
+    assertOrigin(req);
     const user = await apiUser();
-    const result = await createSubscriptionCheckoutSession(user.id);
-    return NextResponse.json(result);
+    return json(await createSubscriptionCheckoutSession(user.id));
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : "Checkout initiation failed";
-    const status = message.includes("restricted") ? 403 : 400;
-    console.error("[STRIPE CHECKOUT API ERROR]", error);
-    return NextResponse.json({ error: message }, { status });
+    if (error instanceof AuthFailure || error instanceof BillingRequestError) {
+      return json({ error: error.message }, error.status);
+    }
+    console.error("[BILLING] Unable to start subscription checkout.");
+    return json({ error: "Unable to start subscription checkout." }, 502);
   }
 }

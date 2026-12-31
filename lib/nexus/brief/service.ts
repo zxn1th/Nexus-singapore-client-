@@ -409,6 +409,12 @@ export interface GenerateOptions {
 
 /** Writes (or rewrites) today's brief for a workspace. */
 export async function generateBrief(workspaceId: string, options: GenerateOptions = {}): Promise<BriefView> {
+  const view = await writeBrief(workspaceId, options, false);
+  if (!view) throw new Error("The brief could not be written.");
+  return view;
+}
+
+async function writeBrief(workspaceId: string, options: GenerateOptions, scheduled: boolean): Promise<BriefView | null> {
   const now = options.now || new Date();
   const deps = options.deps || defaultBriefDeps();
   const date = localDate(now);
@@ -424,12 +430,29 @@ export async function generateBrief(workspaceId: string, options: GenerateOption
   const text = renderBriefText(date, sections, focus);
   const sectionsJson = JSON.stringify(sections);
 
-  let row = await prisma.dailyBrief.upsert({
-    where: { workspaceId_date: { workspaceId, date } },
-    // createdAt is the brief's own clock: tomorrow's "new since the last brief" starts here.
-    create: { workspaceId, date, sectionsJson, focus, text, createdAt: now },
-    update: { sectionsJson, focus, text },
+  // Keep slow source reads and delivery outside the transaction. A failed write
+  // rolls back the date too, so a later tick can safely try again.
+  let row = await prisma.$transaction(async tx => {
+    if (scheduled) {
+      const claim = await tx.briefSettings.updateMany({
+        where: { workspaceId, enabled: true, updatedAt: settings?.updatedAt, OR: [{ lastRunDate: null }, { lastRunDate: { lt: date } }] },
+        data: { lastRunDate: date, lastRunAt: now },
+      });
+      if (!claim.count) return null;
+    }
+    const cloud = scheduled && !options.sendTelegram && settings?.sendTelegram;
+    const brief = await tx.dailyBrief.upsert({
+      where: { workspaceId_date: { workspaceId, date } },
+      // Tomorrow's "new since the last brief" starts here.
+      create: { workspaceId, date, sectionsJson, focus, text, createdAt: now },
+      update: { sectionsJson, focus, text },
+    });
+    if (cloud && brief.telegramStatus !== "SENT") {
+      return tx.dailyBrief.update({ where: { id: brief.id }, data: { telegramStatus: CLOUD_PENDING, telegramError: null } });
+    }
+    return brief;
   });
+  if (!row) return null;
   if (options.sendTelegram && settings?.sendTelegram && (options.resend || row.telegramStatus !== "SENT")) {
     await sendBriefToTelegram(workspaceId, row.id, deps, now);
     row = await prisma.dailyBrief.findUniqueOrThrow({ where: { id: row.id } });
@@ -445,27 +468,16 @@ export async function listBriefs(workspaceId: string, take = HISTORY_DAYS): Prom
 /** The scheduled run: writes each due brief once (the claim on lastRunDate stops a second writer). */
 export async function runDueBriefs(now = new Date(), deps: BriefServiceDeps = defaultBriefDeps()): Promise<number> {
   const enabled = await prisma.briefSettings.findMany({ where: { enabled: true } });
-  const today = localDate(now);
   let written = 0;
   for (const settings of enabled) {
     if (!briefIsDue(settings, now)) continue;
-    const claimed = await prisma.briefSettings.updateMany({
-      where: { workspaceId: settings.workspaceId, enabled: true, OR: [{ lastRunDate: null }, { lastRunDate: { not: today } }] },
-      data: { lastRunDate: today, lastRunAt: now },
-    });
-    if (claimed.count !== 1) continue;
     try {
       // With cloud posting on, the NEXUS cloud sends the Telegram copy at the user's time (PC on or off);
       // this PC only sends when the cloud is not doing it, failed today, or is clearly late.
       await syncBriefToCloud(settings.workspaceId);
       const sendTelegram = await pcShouldSendTelegram(settings.workspaceId, settings, now);
-      const view = await generateBrief(settings.workspaceId, { now, deps, sendTelegram });
-      if (!sendTelegram && settings.sendTelegram && view.telegramStatus !== "SENT") {
-        // The Monday note (Money Chaser and weekly report) waits for the cloud's result in
-        // settleCloudBriefs, so Telegram gets those sections exactly once.
-        await prisma.dailyBrief.update({ where: { id: view.id }, data: { telegramStatus: CLOUD_PENDING, telegramError: null } });
-      }
-      written += 1;
+      const view = await writeBrief(settings.workspaceId, { now, deps, sendTelegram }, true);
+      if (view) written += 1;
     } catch (err) {
       console.error(`[NEXUS Brief] Brief not written for a workspace: ${errorText(err)}`);
     }

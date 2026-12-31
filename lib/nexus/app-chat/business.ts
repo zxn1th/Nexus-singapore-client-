@@ -1,7 +1,7 @@
 import { prisma } from "../../prisma";
 import { listBriefs } from "../brief/service";
 import { singaporeDate } from "../brief/rules";
-import { getInvoice, getInvoiceSettings, listInvoices, MAX_INVOICES, type InvoiceView } from "../invoices/invoices";
+import { getInvoice, listInvoices, MAX_INVOICES, type InvoiceView } from "../invoices/invoices";
 import { invoicePayload, payTo } from "../invoices/export";
 import { payNowPng } from "../invoices/paynow";
 import { addItems, listItems, setItemDone, type ListItemView } from "../groceries/list";
@@ -109,7 +109,7 @@ export async function handleInvoice(link: BusinessLink, invoiceId: unknown): Pro
   const id = String(invoiceId || "");
   const inv = ROW_ID_RE.test(id) ? await getInvoice(link.workspaceId, id) : null;
   if (!inv) return [{ type: "invoice", ok: false, text: "NEXUS can't find this invoice any more." }];
-  const settings = await getInvoiceSettings(link.workspaceId);
+  const settings = inv.payee;
   const item = {
     ...invoiceLine(inv),
     items: inv.items.slice(0, MAX_INVOICE_LINES).map((i) => ({ description: clip(i.description, 200), quantity: i.quantity, unitPrice: i.unitPrice })),
@@ -117,7 +117,7 @@ export async function handleInvoice(link: BusinessLink, invoiceId: unknown): Pro
     qrPng: null as string | null,
   };
   if (inv.status === "UNPAID" && settings) {
-    const payload = invoicePayload(inv, settings);
+    const payload = invoicePayload(inv);
     for (const size of QR_SIZES) {
       const withQr = { type: "invoice", ok: true, item: { ...item, qrPng: (await payNowPng(payload, size)).toString("base64") } };
       if (fits(withQr)) return [withQr];

@@ -34,6 +34,7 @@ export const secondBrainSearchTool: NexusTool = {
       evidenceSummary: secondBrainRetrieval.buildEvidenceContext(results),
       results: results.map((r) => ({
         documentId: r.documentId,
+        chunkIndex: r.chunkIndex,
         title: r.documentTitle,
         format: r.fileFormat,
         citation: r.citation,

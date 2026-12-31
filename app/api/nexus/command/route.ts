@@ -33,6 +33,7 @@ export async function POST(req: NextRequest) {
       workspaceId: workspaceId ?? undefined,
       contextType,
       command: message,
+      signal: req.signal,
       conversationId: conversationId ?? undefined,
     };
 
@@ -40,19 +41,19 @@ export async function POST(req: NextRequest) {
       req.nextUrl.searchParams.get("stream") === "true";
     if (!wantsStream) return json(await executeNexusCommand(command));
 
-    // A closed tab stops receiving events. Writing to a closed stream must not
-    // convert an otherwise successful, already-running command into a failure.
+    // A disconnect and a downstream reader cancellation can arrive independently.
+    const readerAbort = new AbortController();
+    const signal = AbortSignal.any([req.signal, readerAbort.signal]);
     const encoder = new TextEncoder();
-    let cancelled = false;
     const stream = new ReadableStream({
-      cancel() { cancelled = true; },
+      cancel() { readerAbort.abort(); },
       async start(controller) {
         const send = (event: unknown) => {
-          if (cancelled || req.signal.aborted) return;
+          if (signal.aborted) return;
           controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
         };
         try {
-          const result = await executeNexusCommand({ ...command, onEvent: send });
+          const result = await executeNexusCommand({ ...command, signal, onEvent: send });
           send({ type: "command.result", result });
         } catch (error) {
           send({
@@ -60,7 +61,7 @@ export async function POST(req: NextRequest) {
             error: error instanceof WorkspaceAccessError ? error.message : "NEXUS could not complete this command. Please try again.",
           });
         } finally {
-          if (!cancelled) controller.close();
+          if (!readerAbort.signal.aborted) controller.close();
         }
       },
     });

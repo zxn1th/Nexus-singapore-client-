@@ -2,6 +2,10 @@
 
 Nexus uses Next.js App Router, Node, React and Prisma with SQLite. Electron runs the standalone Next server on loopback. The active schema is `prisma/schema.prisma`. The D1 and Drizzle examples are separate from the product database.
 
+## Customer work and hosted setup
+
+See the [customer work and deployment guide](docs/hosted-setup.md) for the 20 tasks, WhatsApp intake, AI and connector tests, product separation and hosted preflight.
+
 ## Open the Mac evaluation
 
 Double-click **Nexus Singapore Demo.app** on the prepared Intel Mac. The app starts its own local server and opens the sample consultancy. Select **How to try a sample case**. See the [client handover](docs/immigration-pilot/CLIENT-HANDOVER.md) for data locations and release limitations. This synthetic app is separate from the standard licensed desktop product.
@@ -20,7 +24,7 @@ npm run demo
 
 Open the printed loopback URL, usually [the demo on port 3000](http://127.0.0.1:3000/demo), and select **Sign in to synthetic demo**. A busy port can be changed with `NEXUS_DEMO_PORT`. The launcher provisions separate fictional users and workspaces, a private local database, fixture scanning and a local test inbox. The demo needs no external account. Use fictional documents only. The link is usable on this device. Do not expose the demo server or share its keys.
 
-Follow the [Singapore PR walkthrough and operations guide](docs/immigration-pilot/RUNBOOK.md). See [verification results](docs/immigration-pilot/IMPLEMENTATION-STATUS.md) for release limits.
+Follow the [Singapore PR walkthrough and operations guide](docs/immigration-pilot/RUNBOOK.md).
 
 Stop the server with Ctrl+C. Running `npm run demo` again preserves the demo under `~/.nexus-workforce-synthetic-v1`. To intentionally discard **only the synthetic case history, files, keys and fixture accounts**, stop it and run `npm run demo:reset`. Keep this directory outside version control and release bundles.
 
@@ -28,7 +32,7 @@ See [the pilot documentation](docs/immigration-pilot/) for the sample case, test
 
 ## Client evaluation
 
-Read the [client handover](docs/immigration-pilot/CLIENT-HANDOVER.md) and [verification record](docs/immigration-pilot/IMPLEMENTATION-STATUS.md). For an evaluation using the optimized server, install the two locked dependency trees on the target machine. Keep all provider credentials out of the evaluation environment.
+Read the [client handover](docs/immigration-pilot/CLIENT-HANDOVER.md). For an evaluation using the optimized server, install the two locked dependency trees on the target machine. Keep all provider credentials out of the evaluation environment.
 
 ```sh
 npm run install:ci
@@ -63,7 +67,7 @@ This serves [the web application](http://127.0.0.1:3000). Setup initializes miss
 2. Have the administrator verify existing ownership against immutable IDs. Existing database administrator flags remain. If a hosted operator previously relied solely on an email or name, configure the verified Firebase UID as `NEXUS_ADMIN_UID` before rollout and confirm access with the legitimate account. For owner-only Product Finder and reel automation, configure comma-separated, case-sensitive database User IDs in `NEXUS_OWNER_IDS` for approved administrators. Username and mailbox matches confer no permissions. Preserve provisioned accounts. Resolve UID conflicts through a verified migration, never by silently relinking email.
 3. Set `DATABASE_URL` explicitly to the intended persistent SQLite file. Relative paths such as `file:./nexus.db` resolve under `prisma/`. Use an absolute path for a hosted instance. Run `npm run db:generate` then `npm run db:migrate`. The latter creates missing directories and files, applies the SQL history and reconciles legacy login columns and the username index. Desktop runs the same reconciliation after its packaged migrations. A raw Prisma deploy alone omits the historical repair. Keep old migration files unchanged.
 4. Stop on duplicate usernames, failed migrations, missing history or incorrect secrets. Check SQLite integrity and foreign keys on the backup. Reconcile conflicting accounts with explicit authorization. For rollback, stop all processes, restore the matching database, file tree, keys and previous application together. Never point an older binary at a partially upgraded database. Check readiness, sign-in and workspace access, then re-enable workers.
-5. Run `npm run build`, then `npm run start` for a standard Next server. Use a single writer deployment with a persistent volume, restricted access and a backed-up private case directory. Never share a SQLite file over a network filesystem between desktop installations. The packaged desktop server must stay loopback-only.
+5. For a hosted upgrade, follow the [standalone build and startup instructions](docs/hosted-setup.md#hosted-setup). Use `npm run preflight:hosted` and `npm run start:hosted`. The local `npm run start` command skips the hosted checks. Use a single writer with a persistent volume and restricted access. Never share a SQLite file over a network filesystem between desktop installations. The packaged desktop server must stay loopback-only.
 
 Use `npm run setup` for fresh development and `npm run db:migrate` for upgrades. Keep the same credential encryption key across restarts. If an old installation used a fallback key, pin its original value in the secret store before rotating any session key. Rotating data-encryption keys requires a separate tested re-encryption and recovery procedure.
 

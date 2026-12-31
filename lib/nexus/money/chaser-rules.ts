@@ -6,6 +6,7 @@
 
 export interface ChaserInvoice {
   number: string;
+  payee?: PayNowDetails | null;
   customerName: string;
   customerContact: string | null;
   total: number;
@@ -20,7 +21,7 @@ export interface OwingCustomer {
   email: string | null;
   /** Every distinct email found on this customer's invoices. Two or more: the user picks, NEXUS never guesses. */
   emailChoices: string[];
-  invoices: Array<{ number: string; total: number; dueOn: string; daysOverdue: number }>;
+  invoices: Array<{ number: string; total: number; dueOn: string; daysOverdue: number; payee?: PayNowDetails | null }>;
   amount: number;
   /** Days overdue of the oldest invoice. */
   daysOverdue: number;
@@ -93,7 +94,7 @@ export function owingCustomers(invoices: ChaserInvoice[], today: string): OwingC
     const key = customerKey(inv.customerName);
     const late = daysFrom(inv.dueOn, today);
     const entry = byKey.get(key) || { key, name: inv.customerName.trim(), email: null, emailChoices: [], invoices: [], amount: 0, daysOverdue: 0 };
-    entry.invoices.push({ number: inv.number, total: inv.total, dueOn: inv.dueOn, daysOverdue: late });
+    entry.invoices.push({ number: inv.number, total: inv.total, dueOn: inv.dueOn, daysOverdue: late, payee: inv.payee });
     entry.amount = Math.round((entry.amount + inv.total) * 100) / 100;
     entry.daysOverdue = Math.max(entry.daysOverdue, late);
     entry.emailChoices = [...new Set([...entry.emailChoices, ...emailsFrom(inv.customerContact)])];
@@ -132,7 +133,11 @@ function payLine(pay: PayNowDetails | null): string {
  * amount and due date from the invoice, how to pay, no threats and no late fees. A draft only.
  */
 export function reminderDraft(c: OwingCustomer, pay: PayNowDetails | null): ReminderDraft {
-  const sender = pay?.businessName || "[your business name]";
+  // A single reminder can cover invoices issued before and after a PayNow change.
+  const payees = c.invoices.map((invoice) => invoice.payee === undefined ? pay : invoice.payee);
+  const first = payees[0];
+  const mixed = payees.some((value) => value?.proxyValue !== first?.proxyValue || value?.proxyType !== first?.proxyType || value?.businessName !== first?.businessName);
+  const sender = (mixed ? pay : first)?.businessName || "[your business name]";
   const one = c.invoices.length === 1 ? c.invoices[0] : null;
   const subject = one ? `Friendly reminder: invoice ${one.number} (${sgd(one.total)})` : `Friendly reminder: ${c.invoices.length} invoices (${sgd(c.amount)})`;
   const facts = one
@@ -148,7 +153,7 @@ export function reminderDraft(c: OwingCustomer, pay: PayNowDetails | null): Remi
     "I hope you are well.",
     ...facts,
     "",
-    payLine(pay),
+    mixed ? "Payment details vary. Please use the PayNow QR code on each original invoice." : payLine(first),
     "If you have already paid, thank you, and please ignore this note.",
     "",
     "Thank you,",

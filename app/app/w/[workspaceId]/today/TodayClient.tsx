@@ -157,7 +157,7 @@ function SettingsCard({
   );
 }
 
-export default function TodayClient({ workspace }: { workspace: WorkspaceViewModel }) {
+export default function TodayClient({ workspace, due }: { workspace: WorkspaceViewModel; due: number | null }) {
   const { addToast } = useNexusToast();
   const { data, loadError, busy, load, save, runNow } = useDailyBrief(workspace.id);
   const today = singaporeDate();
@@ -211,6 +211,10 @@ export default function TodayClient({ workspace }: { workspace: WorkspaceViewMod
           </div>
         </div>
 
+        {due !== null && <Link href={"/app/w/" + workspace.id + "/customers"} className={styles.work}>
+          <strong>{due ? due + (due === 1 ? " task needs attention" : " tasks need attention") : "Customer work"}</strong>
+          <span>{due ? "Review due work" : "Assign a request or check a follow-up"} →</span>
+        </Link>}
         {loadError && (
           <div role="alert" className={styles.error}>
             <AlertCircle size={14} /> {loadError}

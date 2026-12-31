@@ -56,7 +56,7 @@ async function runAllVerificationTests() {
   });
   const businessB = await createBusinessWorkspace(userA.id, {
     name: "Beta Ventures Pte. Ltd.",
-    description: "Secondary business without agents",
+    description: "Secondary business without active agents",
   });
 
   // Deploy agents to personalA: Travel Planning
@@ -68,13 +68,13 @@ async function runAllVerificationTests() {
   const marketingDep = await deployAgent(businessA.id, "marketing", userA.id);
 
   await grantAgentEntitlement(businessA.id, "operations", userA.id);
-  const operationsDep = await deployAgent(businessA.id, "operations", userA.id);
+  await deployAgent(businessA.id, "operations", userA.id);
 
   await grantAgentEntitlement(businessA.id, "finance", userA.id);
   const financeDep = await deployAgent(businessA.id, "finance", userA.id);
 
   await grantAgentEntitlement(businessA.id, "sales", userA.id);
-  const salesDep = await deployAgent(businessA.id, "sales", userA.id);
+  await deployAgent(businessA.id, "sales", userA.id);
 
   console.log("✓ Environment initialized with Personal and 2 Business workspaces.\n");
 
@@ -156,7 +156,10 @@ async function runAllVerificationTests() {
   // ==========================================================
   // TEST 4: Missing / Undeployed Agent Handling (Section 104)
   // ==========================================================
-  console.log("\n[TEST 4] Business B with zero deployed agents...");
+  console.log("\n[TEST 4] Business B with only a paused deployment...");
+  await grantAgentEntitlement(businessB.id, "finance", userA.id);
+  const paused = await deployAgent(businessB.id, "finance", userA.id);
+  await pauseDeployment(businessB.id, paused.id, userA.id);
   const res4 = await executeNexusCommand({
     userId: userA.id,
     workspaceId: businessB.id,
@@ -164,7 +167,9 @@ async function runAllVerificationTests() {
     command: "Review our financial performance.",
   });
 
-  assert.equal(res4.status, "COMPLETED");
+  assert.equal(res4.status, "FAILED");
+  assert.equal(res4.result.status, "FAILED");
+  assert.equal(await nexusDb.agentRun.count({ where: { commandId: res4.commandId } }), 0);
   assert.equal(res4.routing.canExecuteNow, false);
   assert.ok(res4.result.content.includes("No suitable active agent is currently deployed"));
   console.log("  ✓ Missing workforce honest handling verified: no ghost agent execution.");

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import type { WorkspaceViewModel } from "@/lib/workspaces/types";
 import WorkspaceSubpageHeader from "@/components/nexus/WorkspaceSubpageHeader";
-import { pickStarterModel } from "@/lib/ai/starter-models";
+import { guidedGeminiModels, pickStarterModel } from "@/lib/ai/starter-models";
 import {
   NO_STARTER_MODEL_ERROR,
   detectProviderFromKey,
@@ -53,14 +53,6 @@ interface ModelOption {
   supportsTools?: boolean;
 }
 
-interface TestResult {
-  success: boolean;
-  status?: string;
-  model?: string;
-  message?: string;
-  error?: string;
-}
-
 /** A step of the connect flow failed; carries what the user should be told. */
 class SetupStepError extends Error {
   constructor(readonly friendly: FriendlyError) {
@@ -102,6 +94,9 @@ export default function SetupGuideClient({
   const [step, setStep] = useState<WizardStep>(initialStep);
   const [providerType, setProviderType] = useState<SetupProviderType | null>(null);
   const [keyValue, setKeyValue] = useState("");
+  const [choices, setChoices] = useState<string[]>([]);
+  const [selection, setSelection] = useState("");
+  const resetChoices = () => { setChoices([]); setSelection(""); };
   const [testing, setTesting] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
   const [error, setError] = useState<FriendlyError | null>(null);
@@ -112,75 +107,81 @@ export default function SetupGuideClient({
   const tourHref = setupGuideHref(workspace.id, "tour");
 
   const chooseProvider = (type: SetupProviderType) => {
+    resetChoices();
     setProviderType(type);
     setError(null);
     setStep("key");
   };
 
   const switchCard = (type: SetupProviderType) => {
+    resetChoices();
     setProviderType(type);
     setError(null);
   };
 
-  /** Test the bare key, pick a starter model, save it as the default, then test the saved connection. */
-  const connect = async (type: SetupProviderType, apiKey: string) => {
-    setProgress("Checking your key...");
-    const first = await postJson<{ result?: TestResult; error?: string }>(`${api}/test`, { providerType: type, apiKey });
-    if (!first.ok || !first.data.result) throw new SetupStepError(friendlyError(first.data, type));
-    if (!first.data.result.success) throw new SetupStepError(friendlyError(first.data.result, type));
-
+  const discover = async (type: SetupProviderType, apiKey: string) => {
     setProgress("Choosing a good model for you...");
     const listed = await postJson<{ models?: ModelOption[]; error?: string }>(`${api}/models`, { providerType: type, apiKey });
-    const models = listed.ok && Array.isArray(listed.data.models) ? listed.data.models : [];
-    const model = pickStarterModel(type, models);
-    if (!model) throw new SetupStepError(friendlyError(NO_STARTER_MODEL_ERROR, type));
+    if (!listed.ok) throw new SetupStepError(friendlyError(listed.data, type));
+    const models = Array.isArray(listed.data.models) ? listed.data.models : [];
+    const choices = type === "GEMINI" ? guidedGeminiModels(models) : [];
+    setChoices(choices);
+    if (type === "GEMINI" && !choices.length) throw new SetupStepError(friendlyError(NO_STARTER_MODEL_ERROR, type));
+    return { models, choices };
+  };
 
-    setProgress("Saving it to this workspace...");
+  const showModels = async () => {
+    const key = normaliseKey(keyValue);
+    if (providerType !== "GEMINI" || !keyLooksLike(providerType, key) || testing) return;
+    setTesting(true);
+    setError(null);
+    try {
+      await discover(providerType, key);
+    } catch (err) {
+      setError(err instanceof SetupStepError ? err.friendly : friendlyError(err, providerType));
+    } finally {
+      setTesting(false);
+      setProgress(null);
+    }
+  };
+
+  /** Verify the selected model before replacing the workspace default. */
+  const connect = async (type: SetupProviderType, apiKey: string) => {
+    const { models, choices } = await discover(type, apiKey);
+    const starter = type === "GEMINI" ? choices[0] : pickStarterModel(type, models);
+    if (!starter || (selection && !choices.includes(selection))) {
+      setSelection("");
+      throw new SetupStepError(friendlyError(NO_STARTER_MODEL_ERROR, type));
+    }
+    // One bounded retry, within Flash Lite only. Never switch an explicit selection.
+    const attempts = selection ? [selection] : [starter];
+    if (type === "GEMINI" && !selection && starter.endsWith("-flash-lite")) {
+      const backup = choices.find(id => id !== starter && id.endsWith("-flash-lite"));
+      if (backup) attempts.push(backup);
+    }
+
+    setProgress("Testing your key with the selected model...");
     // Update a connection of the same kind instead of adding a duplicate.
     const listedConnections = await getJson<{ connections?: ExistingConnection[]; error?: string }>(api);
     if (!listedConnections.ok) throw new SetupStepError(friendlyError(listedConnections.data, type));
     const existing = pickExistingConnection(listedConnections.data.connections, type);
     const name = existing?.name || getSetupProvider(type)?.name || type;
-    // Not the default yet: the current default stays in charge until this one passes its test.
-    // An existing connection keeps its own default flag.
-    const saved = await postJson<{ connection?: { id: string }; error?: string; code?: string }>(api, {
-      ...(existing ? { id: existing.id } : { isDefault: false }),
-      name,
-      providerType: type,
-      apiKey,
-      defaultModel: model,
-    });
-    if (!saved.ok || !saved.data.connection) throw new SetupStepError(friendlyError(saved.data, type));
-    const connectionId = saved.data.connection.id;
-
-    setProgress("Making sure it works...");
-    const final = await postJson<{ result?: TestResult; error?: string }>(`${api}/test`, { connectionId });
-    const finalOk = final.ok && final.data.result?.success === true;
-    if (!finalOk) {
-      if (!existing) await removeConnection(connectionId);
-      throw new SetupStepError(friendlyError(final.data.result || final.data, type));
+    for (const model of attempts) {
+      setProgress((model === attempts[0] ? "Testing " : "First model unavailable. Trying ") + model + "…");
+      const saved = await postJson<{ connection?: { id: string }; error?: string; validationError?: FriendlyError }>(api, {
+        id: existing?.id, name, providerType: type, apiKey,
+        defaultModel: model, isDefault: true, verifyBeforeSave: true,
+      });
+      if (saved.ok && saved.data.connection) {
+        return { providerName: name, modelName: modelLabel(model, models) };
+      }
+      const reason = saved.data.validationError;
+      // Only retry an explicit rejection before save. A failed HTTP write can be ambiguous.
+      if (model === attempts.at(-1) || !reason || !["network", "model_unavailable"].includes(reason.kind)) {
+        throw new SetupStepError(reason ?? friendlyError(saved.data, type));
+      }
     }
-
-    setProgress("Making it this workspace's AI...");
-    const promoted = await postJson<{ connection?: { id: string }; error?: string }>(api, {
-      id: connectionId,
-      name,
-      providerType: type,
-      defaultModel: model,
-      isDefault: true,
-    });
-    if (!promoted.ok || !promoted.data.connection) throw new SetupStepError(friendlyError(promoted.data, type));
-
-    return { providerName: name, modelName: modelLabel(model, models) };
-  };
-
-  /** Removes a connection the wizard just added that failed its test, so no broken copy is left. */
-  const removeConnection = async (connectionId: string) => {
-    try {
-      await fetch(`${api}/${encodeURIComponent(connectionId)}`, { method: "DELETE" });
-    } catch {
-      // The user already sees why the test failed; a leftover non-default entry shows as failing in AI Setup.
-    }
+    throw new SetupStepError(friendlyError(NO_STARTER_MODEL_ERROR, type));
   };
 
   const handleTest = async () => {
@@ -273,7 +274,12 @@ export default function SetupGuideClient({
           <PasteStep
             card={card}
             keyValue={keyValue}
+            choices={choices}
+            onShowModels={showModels}
+            selection={selection}
+            onSelectModel={model => { setSelection(model); setError(null); }}
             onKeyChange={(value) => {
+              resetChoices();
               setKeyValue(value);
               setError(null);
             }}
@@ -285,6 +291,7 @@ export default function SetupGuideClient({
             error={error}
             onTest={handleTest}
             onBack={() => {
+              resetChoices();
               setKeyValue(""); // Leaving the paste step: don't keep the key on the page.
               setError(null);
               setStep("key");

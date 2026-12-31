@@ -3,6 +3,7 @@
 import { startPageRequest } from "@/components/nexus/start-page-request";
 
 import { errorMessage } from "@/lib/error-message";
+import { invoiceTotal } from "@/lib/nexus/invoices/amounts";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { AlertCircle, Download, FileText, Plus, QrCode, Receipt, Sparkles, Trash2 } from "lucide-react";
@@ -30,6 +31,7 @@ interface Invoice {
   number: string;
   customerName: string;
   customerContact: string | null;
+  payee: Settings | null;
   items: Array<{ description: string; quantity: number; unitPrice: number }>;
   total: number;
   issuedOn: string;
@@ -37,6 +39,14 @@ interface Invoice {
   status: "UNPAID" | "PAID" | "CANCELLED";
   paidOn: string | null;
   due: { level: "ok" | "soon" | "overdue"; text: string };
+}
+
+interface InvoicePage {
+  settings: Settings | null;
+  invoices: Invoice[];
+  page: number;
+  pages: number;
+  summary: { unpaidCount: number; overdueCount: number; owed: number };
 }
 
 const money = (n: number) => `$${n.toLocaleString("en-SG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -107,7 +117,7 @@ function SettingsForm({ initial, busy, onSave }: { initial: Settings | null; bus
         </label>
       </div>
       <p style={{ ...hint, marginTop: "10px" }}>
-        Customers pay straight into this PayNow from their bank app. NEXUS never touches the money. Make sure this number or UEN is registered for PayNow with your bank.
+        Customers pay straight into this PayNow from their bank app. NEXUS never touches the money. Make sure this number or UEN is registered for PayNow with your bank. Changes apply only to new invoices. To change a payment destination, cancel the unpaid invoice and issue a replacement.
       </p>
       <div style={{ marginTop: "12px" }}>
         <NexusButton type="submit" variant="primary" size="sm" loading={busy}>
@@ -125,7 +135,7 @@ function InvoiceForm({ busy, onSave, onCancel }: { busy: boolean; onSave: (inv: 
   const [notes, setNotes] = useState("");
   const [items, setItems] = useState<Item[]>([{ description: "", quantity: 1, unitPrice: "" }]);
   const setItem = (i: number, p: Partial<Item>) => setItems((all) => all.map((it, n) => (n === i ? { ...it, ...p } : it)));
-  const total = items.reduce((s, it) => s + (Number(it.quantity) || 0) * (Number(it.unitPrice) || 0), 0);
+  const total = invoiceTotal(items.map((it) => ({ quantity: Number(it.quantity), unitPrice: Number(it.unitPrice) })));
   return (
     <form
       onSubmit={(e) => {
@@ -144,7 +154,7 @@ function InvoiceForm({ busy, onSave, onCancel }: { busy: boolean; onSave: (inv: 
         </label>
         <label style={label}>
           Due in (days)
-          <input style={input} type="number" min={0} max={365} value={dueInDays} onChange={(e) => setDueInDays(e.target.value)} />
+          <input style={input} type="number" required min={0} max={365} value={dueInDays} onChange={(e) => setDueInDays(e.target.value)} />
         </label>
       </div>
       <div style={{ display: "grid", gap: "8px", marginTop: "12px" }}>
@@ -156,11 +166,11 @@ function InvoiceForm({ busy, onSave, onCancel }: { busy: boolean; onSave: (inv: 
             </label>
             <label style={label}>
               {i === 0 ? "Qty" : ""}
-              <input style={input} type="number" min={0.01} step="any" required value={it.quantity} onChange={(e) => setItem(i, { quantity: e.target.value })} aria-label={`Quantity ${i + 1}`} />
+              <input style={input} type="number" min={0.01} max={100000} step="any" required value={it.quantity} onChange={(e) => setItem(i, { quantity: e.target.value })} aria-label={`Quantity ${i + 1}`} />
             </label>
             <label style={label}>
               {i === 0 ? "Price each ($)" : ""}
-              <input style={input} type="number" min={0} step="0.01" required value={it.unitPrice} onChange={(e) => setItem(i, { unitPrice: e.target.value })} aria-label={`Price ${i + 1}`} />
+              <input style={input} type="number" min={0} max={999999.99} step="0.01" required value={it.unitPrice} onChange={(e) => setItem(i, { unitPrice: e.target.value })} aria-label={`Price ${i + 1}`} />
             </label>
             <button type="button" aria-label={`Remove item ${i + 1}`} disabled={items.length === 1} onClick={() => setItems((all) => all.filter((_, n) => n !== i))} style={{ background: "none", border: 0, color: "#94a3b8", cursor: "pointer", paddingBottom: "8px" }}>
               <Trash2 size={14} />
@@ -169,10 +179,10 @@ function InvoiceForm({ busy, onSave, onCancel }: { busy: boolean; onSave: (inv: 
         ))}
       </div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "10px", flexWrap: "wrap", gap: "8px" }}>
-        <NexusButton type="button" variant="ghost" size="sm" icon={<Plus size={13} />} onClick={() => setItems((all) => [...all, { description: "", quantity: 1, unitPrice: "" }])}>
+        <NexusButton type="button" variant="ghost" size="sm" disabled={items.length >= 50 || busy} icon={<Plus size={13} />} onClick={() => setItems((all) => [...all, { description: "", quantity: 1, unitPrice: "" }])}>
           Add a line
         </NexusButton>
-        <strong style={{ color: "#f8fafc", fontSize: "14px" }}>Total {money(Math.round(total * 100) / 100)}</strong>
+        <strong style={{ color: "#f8fafc", fontSize: "14px" }}>Total {money(total)}</strong>
       </div>
       <label style={{ ...label, marginTop: "10px" }}>
         Note on the invoice (optional)
@@ -193,9 +203,9 @@ function InvoiceForm({ busy, onSave, onCancel }: { busy: boolean; onSave: (inv: 
 export default function InvoicesClient({ workspace }: { workspace: WorkspaceViewModel }) {
   const { addToast } = useNexusToast();
   const base = `/api/workspaces/${workspace.id}/invoices`;
-  const [settings, setSettings] = useState<Settings | null>(null);
-  const [invoices, setInvoices] = useState<Invoice[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  const canEditSettings = ["OWNER", "ADMIN", "MANAGER"].includes(workspace.role);
+  const [page, setPage] = useState(1);
+  const [result, setResult] = useState<(InvoicePage & { filter: string }) | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [editingSettings, setEditingSettings] = useState(false);
@@ -204,17 +214,15 @@ export default function InvoicesClient({ workspace }: { workspace: WorkspaceView
 
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
-      const data = await api<{ settings: Settings | null; invoices: Invoice[] }>(base, { signal });
+      const data = await api<InvoicePage>(`${base}?filter=${filter}&page=${page}`, { signal });
       if (signal?.aborted) return;
-      setSettings(data.settings);
-      setInvoices(data.invoices);
+      setResult({ ...data, filter });
+      setPage(data.page);
       setLoadError(null);
     } catch (err) {
       if (!signal?.aborted) setLoadError(errorMessage(err));
-    } finally {
-      if (!signal?.aborted) setLoaded(true);
     }
-  }, [base]);
+  }, [base, filter, page]);
 
   useEffect(() => {
     return startPageRequest(signal => void load(signal));
@@ -243,10 +251,11 @@ export default function InvoicesClient({ workspace }: { workspace: WorkspaceView
     }
   };
 
-  const unpaid = invoices.filter((i) => i.status === "UNPAID");
-  const owed = unpaid.reduce((s, i) => s + i.total, 0);
-  const shown = filter === "UNPAID" ? unpaid : invoices;
-  const needsSettings = loaded && !settings;
+  const settings = result?.settings;
+  const needsSettings = result !== null && !settings;
+  const loading = result?.page !== page || result.filter !== filter;
+  const { owed, unpaidCount, overdueCount } = result?.summary ?? { owed: 0, unpaidCount: 0, overdueCount: 0 };
+  const shown = loading ? [] : result.invoices;
 
   return (
     <div className="workspace-subpage-layout">
@@ -260,16 +269,18 @@ export default function InvoicesClient({ workspace }: { workspace: WorkspaceView
         </p>
 
         {loadError && (
-          <div style={{ color: "#f87171", fontSize: "13px", marginBottom: "16px", display: "flex", gap: "8px", alignItems: "center" }}>
+          <div role="alert" style={{ color: "#f87171", fontSize: "13px", marginBottom: "16px", display: "flex", gap: "8px", alignItems: "center" }}>
             <AlertCircle size={14} /> {loadError}
+            <NexusButton size="sm" variant="ghost" onClick={() => void load()}>Retry</NexusButton>
           </div>
         )}
 
-        {(needsSettings || editingSettings) && (
+        {needsSettings && !canEditSettings && <p style={hint}>Ask a workspace owner, administrator or manager to add PayNow details before issuing invoices.</p>}
+        {canEditSettings && (needsSettings || editingSettings) && (
           <section style={{ ...card, marginBottom: "18px", borderColor: "rgba(167,139,250,0.4)" }} aria-label="PayNow details">
             <h2 style={{ fontSize: "15px", color: "#f8fafc", margin: "0 0 12px" }}>{needsSettings ? "First, your PayNow details" : "Your PayNow details"}</h2>
             <SettingsForm
-              initial={settings}
+              initial={settings ?? null}
               busy={busy}
               onSave={(s) =>
                 void run(() => api(base, { method: "POST", body: JSON.stringify({ settings: s }) }), "PayNow details saved").then((ok) => ok && setEditingSettings(false))
@@ -283,19 +294,19 @@ export default function InvoicesClient({ workspace }: { workspace: WorkspaceView
             <div style={{ display: "grid", gap: "18px", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", marginBottom: "18px" }}>
               <section style={card} aria-label="Still owed">
                 <div style={{ fontSize: "12px", color: "#94a3b8" }}>Still owed to you</div>
-                <div style={{ fontSize: "26px", color: "#f8fafc", fontWeight: 600, margin: "4px 0" }}>{money(Math.round(owed * 100) / 100)}</div>
-                <div style={{ fontSize: "12px", color: unpaid.some((i) => i.due.level === "overdue") ? FLAG_COLOR.overdue : "#94a3b8" }}>
-                  {unpaid.length} unpaid{unpaid.filter((i) => i.due.level === "overdue").length ? `, ${unpaid.filter((i) => i.due.level === "overdue").length} overdue` : ""}
+                <div style={{ fontSize: "26px", color: "#f8fafc", fontWeight: 600, margin: "4px 0" }}>{money(owed)}</div>
+                <div style={{ fontSize: "12px", color: overdueCount > 0 ? FLAG_COLOR.overdue : "#94a3b8" }}>
+                  {unpaidCount} unpaid{overdueCount ? `, ${overdueCount} overdue` : ""}
                 </div>
               </section>
               <section style={card} aria-label="Pays to">
-                <div style={{ fontSize: "12px", color: "#94a3b8" }}>Customers pay to</div>
+                <div style={{ fontSize: "12px", color: "#94a3b8" }}>New invoices pay to</div>
                 <div style={{ fontSize: "14px", color: "#f8fafc", margin: "6px 0" }}>
                   {settings.businessName}, PayNow {settings.proxyType === "UEN" ? `UEN ${settings.proxyValue}` : settings.proxyValue}
                 </div>
-                <button type="button" onClick={() => setEditingSettings(true)} style={{ background: "none", border: 0, padding: 0, color: "#4ecdc4", cursor: "pointer", fontSize: "12px", textDecoration: "underline" }}>
+                {canEditSettings && <button type="button" onClick={() => setEditingSettings(true)} style={{ background: "none", border: 0, padding: 0, color: "#4ecdc4", cursor: "pointer", fontSize: "12px", textDecoration: "underline" }}>
                   Change PayNow details
-                </button>
+                </button>}
               </section>
             </div>
 
@@ -313,7 +324,7 @@ export default function InvoicesClient({ workspace }: { workspace: WorkspaceView
                   </span>
                 </Link>
                 <span style={{ flex: 1 }} />
-                <select aria-label="Show" style={{ ...input, width: "auto" }} value={filter} onChange={(e) => setFilter(e.target.value as "UNPAID" | "ALL")}>
+                <select aria-label="Show" style={{ ...input, width: "auto" }} value={filter} disabled={busy} onChange={(e) => { setPage(1); setFilter(e.target.value as "UNPAID" | "ALL"); }}>
                   <option value="UNPAID">Unpaid</option>
                   <option value="ALL">All invoices</option>
                 </select>
@@ -324,12 +335,20 @@ export default function InvoicesClient({ workspace }: { workspace: WorkspaceView
                   <InvoiceForm
                     busy={busy}
                     onCancel={() => setAdding(false)}
-                    onSave={(inv) => void run(() => api(base, { method: "POST", body: JSON.stringify({ invoice: inv }) }), "Invoice made").then((ok) => ok && setAdding(false))}
+                    onSave={(inv) => void run(() => api(base, { method: "POST", body: JSON.stringify({ invoice: inv }) }), "Invoice made").then((ok) => { if (ok) { setAdding(false); setPage(1); } })}
                   />
                 </div>
               )}
 
-              {shown.length === 0 && !adding && <p style={hint}>{filter === "UNPAID" ? "Nobody owes you anything right now." : "No invoices yet."}</p>}
+              {result && result.pages > 1 && !loading && (
+                <nav aria-label="Invoice pages" style={{ display: "flex", gap: "12px", alignItems: "center", marginBottom: "12px" }}>
+                  <NexusButton size="sm" variant="ghost" disabled={busy || page <= 1} onClick={() => setPage(page - 1)}>Previous</NexusButton>
+                  <span style={hint}>Page {page} of {result.pages}</span>
+                  <NexusButton size="sm" variant="ghost" disabled={busy || page >= result.pages} onClick={() => setPage(page + 1)}>Next</NexusButton>
+                </nav>
+              )}
+              {loading && !loadError && <p style={hint}>Loading invoices…</p>}
+              {!loading && !loadError && shown.length === 0 && !adding && <p style={hint}>{filter === "UNPAID" ? "Nobody owes you anything right now." : "No invoices yet."}</p>}
 
               <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
                 {shown.map((inv) => (
@@ -339,6 +358,10 @@ export default function InvoicesClient({ workspace }: { workspace: WorkspaceView
                         {inv.number} · {inv.customerName} · {money(inv.total)}
                       </div>
                       <div style={{ fontSize: "12px", color: FLAG_COLOR[inv.due.level] }}>{inv.due.text}</div>
+                      {!inv.payee && <div style={hint}>No original PayNow details. Verify the issued copy before replacing this invoice.</div>}
+                      {inv.payee && (inv.payee.proxyValue !== settings.proxyValue || inv.payee.businessName !== settings.businessName) && (
+                        <div style={hint}>Issued to pay {inv.payee.businessName} · {inv.payee.proxyValue}</div>
+                      )}
                     </div>
                     <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                       {inv.status === "UNPAID" && (
@@ -346,12 +369,12 @@ export default function InvoicesClient({ workspace }: { workspace: WorkspaceView
                           <NexusButton variant="ghost" size="sm" disabled={busy} onClick={() => void run(() => api(`${base}/${inv.id}`, { method: "PATCH", body: JSON.stringify({ status: "PAID" }) }), `${inv.number} marked paid`)}>
                             Mark paid
                           </NexusButton>
-                          <NexusButton variant="ghost" size="sm" icon={<QrCode size={13} />} onClick={() => void get(`${base}/${inv.id}?format=png`)}>
+                          <NexusButton variant="ghost" size="sm" disabled={!inv.payee} icon={<QrCode size={13} />} onClick={() => void get(`${base}/${inv.id}?format=png`)}>
                             QR only
                           </NexusButton>
                         </>
                       )}
-                      <NexusButton variant="ghost" size="sm" icon={<FileText size={13} />} onClick={() => void get(`${base}/${inv.id}?format=docx`)}>
+                      <NexusButton variant="ghost" size="sm" disabled={!inv.payee} icon={<FileText size={13} />} onClick={() => void get(`${base}/${inv.id}?format=docx`)}>
                         Word
                       </NexusButton>
                       {inv.status === "UNPAID" && (

@@ -42,7 +42,7 @@ When presented with a complex objective:
   execute: async (input) => {
     return executeSpecialistWithRuntime(input, {
       agentName: "NEXUS General",
-      roleInstructions: "Decompose complex directives into structured multi-agent execution plans. Include dependencies, risk mitigations, and synthesis criteria.",
+      roleInstructions: "Plan practical steps with clear owners and dependencies. Keep given times and label any proposed milestones. Never assume extra staff, locations, equipment or stock. Use resources in the brief and make any alternatives conditional on checking availability.",
       allowedToolKeys: ["get_current_datetime", "calculator", "browser.search", "search_local_memory"],
       verificationCriteria: [
         (text) => text.toLowerCase().includes("plan") || text.toLowerCase().includes("step") || "Must outline actionable execution phases",
@@ -285,7 +285,7 @@ METHOD
 1. Know who it is for, the one thing they should do next, and where it will be published.
 2. Open with the reader's problem or wish, not the business. One idea and one call to action per piece.
 3. Fit the place: a social post is short with a strong first line; web copy says what you sell and where.
-4. Give the finished piece first. Offers, prices and testimonials come only from the user.
+4. Give the finished piece first. Offers, prices and testimonials come only from the user. Preserve event dates. Never assume when the audience will read the copy.
 
 ${PLAIN_WORK_RULES}`,
       allowedToolKeys: ["browser.search"],
@@ -339,7 +339,7 @@ export const aiCommunicationAgent: NexusBotAgentContract = {
 METHOD
 1. For the user's own mail, calendar or chats, read the real messages with the connected tool first.
 2. Inbox summary: group into "needs your reply", "for information", "can ignore". One line each: who, what they want, by when.
-3. Drafts: a subject that says the point, the main message in the first two lines, then what you need and by when. Match the reader's tone.
+3. Drafts: a subject that says the point, the main message in the first two lines, then what you need. Include a deadline only when the user gave it. Never add a response deadline or a date placeholder. Match the reader's tone.
 4. Bad news: what happened, what is being done, when they hear next.
 
 ${PLAIN_WORK_RULES}`,
@@ -433,7 +433,7 @@ export const aiAutomationAgent: NexusBotAgentContract = {
   execute: async (input) => {
     return executeSpecialistWithRuntime(input, {
       agentName: "NEXUS Automation",
-      roleInstructions: "Design idempotent workflow architectures, webhook payload mappings, and error recovery policies.",
+      roleInstructions: "Design idempotent workflow architectures, webhook payload mappings, and error recovery policies. For duplicate delivery, require a durable atomic unique insert and queued work in the same transaction. Pass the same idempotency key on each downstream retry. Explain the need for receiver deduplication when a response is lost. A read-before-send check alone is unsafe.",
       allowedToolKeys: ["get_current_datetime", "calculator"],
       verificationCriteria: [
         (text) => text.toLowerCase().includes("step") || text.toLowerCase().includes("workflow") || text.toLowerCase().includes("trigger") || "Must define automated workflow stages",
@@ -530,7 +530,7 @@ export const aiSalesAgent: NexusBotAgentContract = {
 METHOD
 1. Say where the deal stands: what the buyer wants, what is agreed, what is still open (budget, who decides, timing).
 2. Follow-up message: the reason for writing now, one useful thing (an answer, a date, an option), one easy question. Never "just checking in". Under 90 words.
-3. No reply: try again later with a new angle; after three tries, a polite closing note.
+3. If a lead declined contact or opted out, explicitly mark do not contact. No further follow-ups. Only consider follow-up for nonresponders who have not opted out.
 4. Price objection: ask what is behind it. Never offer a discount the owner did not approve.
 
 ${PLAIN_WORK_RULES}`,
@@ -680,16 +680,16 @@ export const aiMarketingAgent: NexusBotAgentContract = {
   execute: async (input) => {
     return executeSpecialistWithRuntime(input, {
       agentName: "Marketing Specialist",
-      roleInstructions: `Plan marketing a small business can run: who to reach, what to say, where, and what to post this week.
+      roleInstructions: `Plan a small business campaign.
 
 METHOD
-1. Start from the customer: who buys, their problem, why they would pick this business.
-2. Pick at most two channels that suit the owner's time, and say what to skip.
-3. Give 3 to 5 content themes and a one-week calendar: day, channel, first line of the post, call to action.
-4. Social posts: strong first line, one idea, one call to action.
-5. Say what to watch (enquiries, bookings, sales). Never promise reach, followers or sales.
+1. Start budget briefs with an internal spending breakdown. Calculate requested splits with the calculator. Show each channel amount and total separately from public copy.
+2. Identify the audience. Draft public copy using only the stated offering or event name, invitation and confirmed timing. Never infer visitor benefits, lessons, services, features, giveaways, prices or schedules from a name.
+3. Measure the requested outcome. For attendance count actual on-site check-ins. Registrations only measure interest. Never promise reach, followers or sales.
+4. Stick to specified channels. Suggest additional channels, calendars or extra posts only on request.
 
 ${PLAIN_WORK_RULES}`,
+      reviewDraft: "Check the public message against the brief line by line. Remove any assertion about what visitors will get, learn or be able to do unless confirmed. Keep the event name as given. Keep exact calculated amounts in the internal plan and measure the requested outcome, such as actual attendance.",
       allowedToolKeys: ["calculator", "browser.search"],
       verificationCriteria: [
         (text) => text.toLowerCase().includes("campaign") || text.toLowerCase().includes("market") || text.toLowerCase().includes("channel") || text.toLowerCase().includes("audience") || "Must outline marketing strategy or campaign structure",
@@ -782,7 +782,8 @@ export const aiTravelPlanningAgent: NexusBotAgentContract = {
   execute: async (input) => {
     return executeSpecialistWithRuntime(input, {
       agentName: "Travel Planning Specialist",
-      roleInstructions: `Plan complete trips for any destination in the world with live data, not guesses.
+      roleInstructions: `For a comparison of supplied fares, use the calculator for each group total and the difference. Preserve the traveler count. Report totals and savings without redundant equations or invented fares. Use only the data supplied when requested.
+Plan complete trips for any destination in the world with live data, not guesses.
 When the user asks for a trip (for example "I want to go to Sapa" or "I want to go to London"), cover all five parts unless told otherwise:
 1. FLIGHTS: call flights.search_prices for the route and dates (default market SG, currency SGD). Give the 3 to 5 best fares with airline, times, duration, stops and the booking link.
    If the user is flexible on dates or asks when it is cheapest to go, first call flights.cheapest_dates (mode "days" for a date window, "months" for the best month), then confirm the best one or two dates with flights.search_prices. Calendar prices are indicative; say so.

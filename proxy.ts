@@ -45,7 +45,18 @@ export function desktopGuard(input: { method: string; host: string | null; origi
 
 export function proxy(request: NextRequest) {
   const port = process.env.PORT || "";
-  const reason = process.env.NEXUS_DESKTOP === "1" && port ? desktopGuard({
+  const local = process.env.NEXUS_DESKTOP === "1" || process.env.NEXUS_CASE_DEMO === "1";
+  if (local && !port) return refuse("port");
+  if (process.env.NEXUS_HOSTED === "1" && !SAFE_METHODS.has(request.method)) {
+    // Browsers supply Origin for writes. Signed server-to-server callbacks
+    // are verified by their handlers and do not carry browser headers.
+    const origin = request.headers.get("origin");
+    const site = request.headers.get("sec-fetch-site");
+    if ((origin && origin !== process.env.APP_ORIGIN) || (site && site !== "same-origin" && site !== "none")) {
+      return refuse("origin");
+    }
+  }
+  const reason = local ? desktopGuard({
     method: request.method,
     host: request.headers.get("host"),
     origin: request.headers.get("origin"),

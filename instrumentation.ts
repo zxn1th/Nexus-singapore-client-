@@ -9,12 +9,26 @@
  */
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
-    if (process.env.NEXUS_IMMIGRATION === "on" && process.env.NEXT_PHASE !== "phase-production-build") {
+    if (process.env.NEXT_PHASE === "phase-production-build") return;
+    // Never start scheduled delivery until the hosted installation is usable.
+    if (process.env.NEXUS_HOSTED === "1") {
+      const { hostedBlockers } = await import("./lib/production/config.mjs");
+      const issues = hostedBlockers(process.env, process.env.NEXUS_BUILT_CLIENT_CONFIG);
+      if (issues.length) throw new Error(issues.join(" "));
+      const { db } = await import("./lib/auth/db");
+      const { databaseReady } = await import("./lib/auth/readiness");
+      if (!await databaseReady(db)) throw new Error("Hosted database is not ready.");
+    }
+    if (process.env.NEXUS_IMMIGRATION === "on") {
       const { startOutbox } = await import("./lib/nexus/immigration/delivery");
       startOutbox();
     }
     // Keep the synthetic case demo independent of external scheduled services.
     if (process.env.NEXUS_CASE_DEMO === "1") return;
+    if (process.env.NEXUS_WA_DRAFTS === "on") {
+      const { startInbox } = await import("./lib/nexus/customer-work/inbox");
+      startInbox();
+    }
     const { startReelScheduler } = await import("./lib/nexus/reels/scheduler");
     startReelScheduler();
     // Released reels from the Owner's nexus-reels folder into the library (NEXUS_REEL_AUTO_IMPORT=off disables it).

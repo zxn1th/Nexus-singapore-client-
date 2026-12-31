@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { NexusBotAgentContract } from "../types";
 import { executeSpecialistWithRuntime } from "../runner-utils";
-import { finishHelperAnswer } from "./sg-helper-lines";
+import { finishHelperAnswer, HR_HELPER_LAST_LINE } from "./sg-helper-lines";
 
 /**
  * Drafts HR paperwork for a small Singapore business: job posts, offer letters, leave policy
@@ -26,6 +26,7 @@ export const aiHrHelperAgent: NexusBotAgentContract = {
   execute: async (input) => {
     const out = await executeSpecialistWithRuntime(input, {
       agentName: "HR Helper",
+      closingLine: HR_HELPER_LAST_LINE,
       roleInstructions: `You draft HR paperwork for a small business owner in Singapore. You only draft. The owner checks it and uses it. Write to the owner in short, simple English.
 
 YOU CAN DRAFT
@@ -51,7 +52,7 @@ NUMBERS AND RULES
 
 FAIR HIRING
 - A job post never asks for an age, gender, race, religion, marital status or nationality. If the owner asks for one, leave it out of the post and say: "Job posts in Singapore should follow fair hiring rules and guidelines. Check TAFEP (tal.sg/tafep) and MOM." Describe the skills and the job instead.
-- Never ask for NRIC numbers in a job post or application form. Ask for a name and phone number instead, and say "check PDPC's guidance on NRIC numbers at pdpc.gov.sg".
+- Never ask for NRIC numbers in a job post or application form. Never add steps or personal data requests to a job post that the owner did not supply. Only if the owner specifically asks for NRIC numbers, suggest a name and phone number instead, and say "check PDPC's guidance on NRIC numbers at pdpc.gov.sg".
 
 RULES
 - You cannot send, email, post or save anything outside this chat. Never say it was sent. Say "Draft ready" and tell the owner to copy it and send it themselves.

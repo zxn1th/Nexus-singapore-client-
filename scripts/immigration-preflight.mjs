@@ -1,58 +1,11 @@
 // Offline, hosted sandbox only. Run with the service's environment and all writers stopped.
 import fs from "node:fs";
 import path from "node:path";
-import { createPrivateKey } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { databaseReady } from "../lib/auth/readiness.ts";
 
-const supplied = value => typeof value === "string" && value.length && value.trim() === value &&
-  !/placeholder|change[-_ ]?me|replace[-_ ]?me|^demo-|^dummy|^your[-_]|^<.+>$/i.test(value);
-const secret = value => supplied(value) && value.length >= 32 && new Set(value).size >= 10 && !/\s/.test(value);
-const email = value => supplied(value) && /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(value);
-
-function hosted(origin) {
-  try {
-    const url = new URL(origin);
-    return url.origin === origin && url.protocol === "https:" &&
-      /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(url.hostname) &&
-      !/(^|\.)(localhost|local|internal|test|invalid|example|example\.(com|org|net))$/.test(url.hostname);
-  } catch { return false; }
-}
-
-function privatePath(file, directory = false, writable = true) {
-  try {
-    const out = name => path.relative(process.cwd(), name).startsWith(".." + path.sep);
-    if (!path.isAbsolute(file) || !out(file) || !out(fs.realpathSync(file))) return false;
-    const info = fs.lstatSync(file);
-    if (!(directory ? info.isDirectory() : info.isFile()) || (process.platform !== "win32" && info.mode & 0o077)) return false;
-    if (fs.existsSync(path.join(path.dirname(file), ".synthetic-only"))) return false;
-    fs.accessSync(file, fs.constants.R_OK | (directory ? fs.constants.X_OK : 0) | (writable ? fs.constants.W_OK : 0));
-    return true;
-  } catch { return false; }
-}
-
-function identity(e) {
-  try {
-    const project = e.FIREBASE_PROJECT_ID, domain = e.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN;
-    if (!supplied(project) || project !== e.NEXT_PUBLIC_FIREBASE_PROJECT_ID || !supplied(e.NEXT_PUBLIC_FIREBASE_API_KEY) ||
-        e.FIREBASE_AUTH_EMULATOR_HOST || e.NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_URL ||
-        (e.NEXT_PUBLIC_FIREBASE_APP_ID && !supplied(e.NEXT_PUBLIC_FIREBASE_APP_ID)) ||
-        (domain && (!supplied(domain) || !hosted("https://" + domain) ||
-          (domain.endsWith(".firebaseapp.com") && domain !== project + ".firebaseapp.com")))) return false;
-    let client = e.FIREBASE_CLIENT_EMAIL, key = e.FIREBASE_PRIVATE_KEY;
-    if (e.FIREBASE_SERVICE_ACCOUNT_PATH) {
-      const file = e.FIREBASE_SERVICE_ACCOUNT_PATH;
-      if (client || key || !privatePath(file, false, false) || fs.statSync(file).size > 65536) return false;
-      const account = JSON.parse(fs.readFileSync(file, "utf8"));
-      if (account.project_id !== project) return false;
-      client = account.client_email;
-      key = account.private_key;
-    }
-    return email(client) && client.endsWith("@" + project + ".iam.gserviceaccount.com") &&
-      createPrivateKey(key.replace(/\\n/g, "\n")).asymmetricKeyType === "rsa";
-  } catch { return false; }
-}
+import { email, hosted, identity, privatePath, secret, supplied } from "../lib/production/config.mjs";
 
 function scanner(searchPath = "") {
   return searchPath.split(path.delimiter).some(dir => {

@@ -11,11 +11,23 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { BrowserWindow, session } = require("electron");
+const { BrowserWindow, ipcMain, session } = require("electron");
 const { request } = require("./server");
 const { countUsers, createLocalAdmin } = require("./db");
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function withinDeadline(promise, operation) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(operation + " timed out")), 45000); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function capture(url, file, { cookie } = {}) {
   if (cookie) {
@@ -35,9 +47,9 @@ async function capture(url, file, { cookie } = {}) {
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   try {
-    await win.loadURL(url);
+    await withinDeadline(win.loadURL(url), "Loading the app");
     await sleep(2500);
-    const image = await win.webContents.capturePage();
+    const image = await withinDeadline(win.webContents.capturePage(), "Capturing the app");
     fs.writeFileSync(file, image.toPNG());
     return { url: win.webContents.getURL(), title: win.getTitle(), bytes: image.toPNG().length };
   } finally {
@@ -45,18 +57,26 @@ async function capture(url, file, { cookie } = {}) {
   }
 }
 
-async function captureFile(filePath, file, preload) {
+async function captureFile(filePath, file, preload, dataDir) {
   const win = new BrowserWindow({
     width: 560,
     height: 720,
     show: true,
     webPreferences: { preload, contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
+  // Normal setup IPC is deliberately skipped in smoke mode. Provide only the
+  // disposable folder to the first-run preview and unregister on close.
+  ipcMain.handle("first-run:info", event => {
+    if (event.sender !== win.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error("Invalid preview");
+    return { dataDir };
+  });
   try {
-    await win.loadFile(filePath);
+    await withinDeadline(win.loadFile(filePath), "Loading first-run preview");
     await sleep(800);
-    fs.writeFileSync(file, (await win.webContents.capturePage()).toPNG());
+    const image = await withinDeadline(win.webContents.capturePage(), "Capturing first-run preview");
+    fs.writeFileSync(file, image.toPNG());
   } finally {
+    ipcMain.removeHandler("first-run:info");
     win.destroy();
   }
 }
@@ -131,6 +151,7 @@ async function smokeCases({ origin, sessionToken, first, step, createIntakeWindo
       action: "create", reference, applicant: "Sam Tan", contact: "sam@example.test",
       channel: "EMAIL", route: "EP", family: false, ownerId: dashboard.userId,
     })).caseId : dashboard.cases.find(c => c.reference === reference)?.id;
+    if (!caseId) throw new Error("Case was not created or persisted");
     const selected = async () => (await staff(base + "?caseId=" + encodeURIComponent(caseId))).selected;
     if (first) {
       phase = "checklist confirmation and link";
@@ -282,7 +303,7 @@ async function runSmokeTest(ctx) {
 
   const screenshots = {};
   try {
-    await captureFile(path.join(__dirname, "..", "ui", "first-run.html"), path.join(outDir, "01-first-run.png"), path.join(__dirname, "..", "preload.js"));
+    await captureFile(path.join(__dirname, "..", "ui", "first-run.html"), path.join(outDir, "01-first-run.png"), path.join(__dirname, "..", "preload.js"), paths.userData);
     screenshots.firstRun = "01-first-run.png";
     screenshots.login = await capture(`${origin}/login`, path.join(outDir, "02-login.png"));
     if (sessionToken) {

@@ -1,10 +1,13 @@
+import { keyLooksLike } from "./setup-guide";
 import fs from "fs";
 import path from "path";
 import { GeminiProvider } from "./providers/gemini";
 import { OpenAICompatibleProvider } from "./providers/openai-compatible";
 import { DeterministicProvider } from "./providers/deterministic";
 import { deterministicFallbackAllowed } from "./fallback-policy";
-import { encryptSecret, decryptSecret } from "./crypto";
+import { randomUUID } from "node:crypto";
+import { dataRoot } from "@/lib/storage/data-root";
+import { encryptSecret, decryptSecretStrict } from "./crypto";
 import { errorMessage } from "@/lib/error-message";
 
 export interface StoredAISettings {
@@ -37,68 +40,53 @@ export interface ClientAISettingsViewModel {
   lastTestMessage?: string;
 }
 
-const SETTINGS_FILE_PATH = process.env.NEXUS_AI_SETTINGS_PATH || path.join(process.cwd(), "prisma", "nexus-ai-settings.json");
+const SETTINGS_FILE_PATH = process.env.NEXUS_AI_SETTINGS_PATH ||
+  path.join(process.env.NEXUS_DATA_DIR ? dataRoot() : path.join(process.cwd(), "prisma"), "nexus-ai-settings.json");
 
 interface AllSettingsFileStructure {
   global?: StoredAISettings;
   workspaces?: Record<string, StoredAISettings>;
 }
 
-function sanitizeAndDecryptSetting(setting?: StoredAISettings): StoredAISettings | undefined {
-  if (!setting) return undefined;
-  const clone = { ...setting };
-  if (clone.apiKey && clone.apiKey.startsWith("enc:v1:")) {
-    clone.apiKey = decryptSecret(clone.apiKey) || "";
+// Read and update one record at a time. Never turn an unreadable file into
+// an empty store, or overwrite another workspace's ciphertext during a save.
+function readSettingsFile(): AllSettingsFileStructure {
+  const info = fs.lstatSync(SETTINGS_FILE_PATH, { throwIfNoEntry: false });
+  if (!info) return {};
+  try {
+    if (!info.isFile() || info.nlink !== 1) throw Error();
+    const data: AllSettingsFileStructure = JSON.parse(fs.readFileSync(SETTINGS_FILE_PATH, "utf8"));
+    const record = (v: unknown) => v && typeof v === "object" && !Array.isArray(v);
+    if (!record(data) || (data.workspaces !== undefined && !record(data.workspaces))) throw Error();
+    for (const entry of [data.global, ...Object.values(data.workspaces ?? {})]) {
+      if (entry !== undefined && (!record(entry) || (entry.apiKey != null && typeof entry.apiKey !== "string"))) throw Error();
+    }
+    return data;
+  } catch {
+    throw new Error("Cannot read AI settings. Check storage or restore a verified backup.");
   }
-  return clone;
 }
 
-function readSettingsFile(): AllSettingsFileStructure {
-  try {
-    if (fs.existsSync(SETTINGS_FILE_PATH)) {
-      const content = fs.readFileSync(SETTINGS_FILE_PATH, "utf-8");
-      const data = JSON.parse(content) as AllSettingsFileStructure;
-      if (data.global) {
-        data.global = sanitizeAndDecryptSetting(data.global);
-      }
-      if (data.workspaces) {
-        for (const [wsId, wsSetting] of Object.entries(data.workspaces)) {
-          data.workspaces[wsId] = sanitizeAndDecryptSetting(wsSetting)!;
-        }
-      }
-      return data;
-    }
-  } catch (err) {
-    console.warn("[NEXUS AI STORE] Failed to read settings file, using defaults:", err);
-  }
-  return {};
+function openSetting(setting?: StoredAISettings): StoredAISettings | null {
+  if (!setting) return null;
+  if (!setting.apiKey?.startsWith("enc:v1:")) return { ...setting };
+  const apiKey = decryptSecretStrict(setting.apiKey);
+  if (!apiKey) throw new Error("Cannot open the stored AI key. Check the installation's encryption key.");
+  return { ...setting, apiKey };
 }
 
 function writeSettingsFile(data: AllSettingsFileStructure): void {
+  for (const entry of [data.global, ...Object.values(data.workspaces ?? {})]) {
+    if (entry?.apiKey && !entry.apiKey.startsWith("enc:v1:")) entry.apiKey = encryptSecret(entry.apiKey);
+  }
+  fs.mkdirSync(path.dirname(SETTINGS_FILE_PATH), { recursive: true, mode: 0o700 });
+  const tmp = SETTINGS_FILE_PATH + "." + randomUUID() + ".tmp";
   try {
-    const dir = path.dirname(SETTINGS_FILE_PATH);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-    const toWrite: AllSettingsFileStructure = {};
-    if (data.global) {
-      toWrite.global = { ...data.global };
-      if (toWrite.global.apiKey && !toWrite.global.apiKey.startsWith("enc:v1:")) {
-        toWrite.global.apiKey = encryptSecret(toWrite.global.apiKey);
-      }
-    }
-    if (data.workspaces) {
-      toWrite.workspaces = {};
-      for (const [wsId, wsSetting] of Object.entries(data.workspaces)) {
-        toWrite.workspaces[wsId] = { ...wsSetting };
-        if (toWrite.workspaces[wsId].apiKey && !toWrite.workspaces[wsId].apiKey?.startsWith("enc:v1:")) {
-          toWrite.workspaces[wsId].apiKey = encryptSecret(toWrite.workspaces[wsId].apiKey!);
-        }
-      }
-    }
-    fs.writeFileSync(SETTINGS_FILE_PATH, JSON.stringify(toWrite, null, 2), "utf-8");
-  } catch (err) {
-    console.error("[NEXUS AI STORE] Failed to write settings file:", err);
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600, flag: "wx", flush: true });
+    fs.renameSync(tmp, SETTINGS_FILE_PATH);
+  } catch {
+    fs.rmSync(tmp, { force: true });
+    throw new Error("Could not save AI settings. Check storage permissions and available space.");
   }
 }
 
@@ -115,10 +103,10 @@ export function getStoredSettings(workspaceId?: string): StoredAISettings | null
   const all = readSettingsFile();
   if (workspaceId) {
     return all.workspaces && Object.hasOwn(all.workspaces, workspaceId)
-      ? all.workspaces[workspaceId]
+      ? openSetting(all.workspaces[workspaceId])
       : null;
   }
-  return all.global ?? null;
+  return openSetting(all.global);
 }
 
 export function saveStoredSettings(
@@ -126,21 +114,28 @@ export function saveStoredSettings(
   settings: Partial<StoredAISettings>
 ): StoredAISettings {
   const all = readSettingsFile();
-  if (!all.workspaces) all.workspaces = {};
+  const workspaces: Record<string, StoredAISettings> = Object.assign(Object.create(null), all.workspaces);
+  all.workspaces = workspaces;
+  const existing: Partial<StoredAISettings> = openSetting(workspaceId ? workspaces[workspaceId] : all.global) ?? {};
 
-  const existing: Partial<StoredAISettings> = (workspaceId ? all.workspaces[workspaceId] : all.global) || {};
-  
   // If user provided a new key, save it. If empty string passed, clear it. If undefined, keep existing.
   let keyToSave = existing.apiKey;
   if (settings.apiKey !== undefined) {
     keyToSave = settings.apiKey.trim() || undefined;
+    if (keyToSave?.startsWith("enc:v1:")) throw new Error("Enter the original provider key.");
   }
 
+  const provider = settings.provider ?? existing.provider ?? "auto";
+  const baseUrl = settings.baseUrl?.trim() ?? existing.baseUrl;
+  if (existing.apiKey && settings.apiKey === undefined &&
+      (provider !== existing.provider || (baseUrl || "") !== (existing.baseUrl || ""))) {
+    throw Object.assign(new Error("Enter a new key or clear the old key when changing AI endpoints."), { statusCode: 400 });
+  }
   const updated: StoredAISettings = {
-    provider: settings.provider ?? existing.provider ?? "auto",
+    provider,
     model: settings.model ?? existing.model ?? "gemini-2.5-flash",
     apiKey: keyToSave,
-    baseUrl: settings.baseUrl !== undefined ? settings.baseUrl.trim() : existing.baseUrl,
+    baseUrl,
     temperature: settings.temperature ?? existing.temperature ?? 0.2,
     timeoutMs: settings.timeoutMs ?? existing.timeoutMs ?? 30000,
     updatedAt: new Date().toISOString(),
@@ -150,9 +145,9 @@ export function saveStoredSettings(
   };
 
   if (workspaceId) {
-    all.workspaces[workspaceId] = updated;
+    workspaces[workspaceId] = { ...updated };
   } else {
-    all.global = updated;
+    all.global = { ...updated };
   }
 
   writeSettingsFile(all);
@@ -161,7 +156,8 @@ export function saveStoredSettings(
 
 export function resetStoredSettings(workspaceId?: string): void {
   const all = readSettingsFile();
-  if (workspaceId && all.workspaces) {
+  if (workspaceId) {
+    if (!all.workspaces || !Object.hasOwn(all.workspaces, workspaceId)) return;
     delete all.workspaces[workspaceId];
   } else {
     delete all.global;
@@ -193,14 +189,14 @@ export async function testAIConnection(params: {
     let apiKey = params.apiKey?.trim();
 
     if (effectiveProvider === "auto") {
-      if (apiKey?.startsWith("AIzaSy")) {
+      if (keyLooksLike("GEMINI", apiKey)) {
         effectiveProvider = "gemini";
       } else if (apiKey) {
         effectiveProvider = "openai";
-      } else if (process.env.GEMINI_API_KEY) {
+      } else if (!params.baseUrl && process.env.GEMINI_API_KEY) {
         effectiveProvider = "gemini";
         apiKey = process.env.GEMINI_API_KEY;
-      } else if (process.env.OPENAI_API_KEY) {
+      } else if (!params.baseUrl && process.env.OPENAI_API_KEY) {
         effectiveProvider = "openai";
         apiKey = process.env.OPENAI_API_KEY;
       } else {
@@ -217,6 +213,7 @@ export async function testAIConnection(params: {
       const res = await provider.generate([
         { role: "user", content: "NEXUS neural link verification ping. Reply with 'ACKNOWLEDGED'." }
       ]);
+      if (!res.text?.trim()) throw new Error("No response from the selected model.");
       return {
         success: true,
         latencyMs: Date.now() - start,
@@ -234,6 +231,7 @@ export async function testAIConnection(params: {
       const res = await provider.generate([
         { role: "user", content: "NEXUS neural link verification ping. Reply with 'ACKNOWLEDGED' and confirm your operational status." }
       ]);
+      if (!res.text?.trim()) throw new Error("No response from the selected model.");
       return {
         success: true,
         latencyMs: Date.now() - start,
@@ -252,6 +250,7 @@ export async function testAIConnection(params: {
       const res = await provider.generate([
         { role: "user", content: "NEXUS neural link verification ping. Reply with 'ACKNOWLEDGED' and confirm your operational status." }
       ]);
+      if (!res.text?.trim()) throw new Error("No response from the selected model.");
       return {
         success: true,
         latencyMs: Date.now() - start,

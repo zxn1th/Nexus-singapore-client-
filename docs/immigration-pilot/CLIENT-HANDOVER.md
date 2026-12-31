@@ -45,4 +45,4 @@ Use [the detailed walkthrough](RUNBOOK.md#walk-through-demo-001) for filenames a
 | Messaging owner | Approve test recipient, template and webhook. Prove handling of duplicates, failures and uncertain acceptance in the sandbox. A production delivery adapter and separate approval are still required for live messaging. |
 | Release engineer | Resolve outstanding lint failures, verify all target operating systems and representative hardware, and complete signing and a licensed installation if desktop delivery is selected. Record the exact approved release and recovery point. |
 
-See [engineering test results](IMPLEMENTATION-STATUS.md) for what was measured and [the operating guide](RUNBOOK.md) for upgrade, backup and rollback. Keep real passports, applicant data, service credentials and private upload links out of support requests.
+See [the operating guide](RUNBOOK.md) for upgrade, backup and rollback. Keep real passports, applicant data, service credentials and private upload links out of support requests.

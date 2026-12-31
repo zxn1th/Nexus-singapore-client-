@@ -1,5 +1,5 @@
-import { errorMessage } from "@/lib/error-message";
-import { errorString } from "@/lib/error-details";
+import type { ZodType } from "zod";
+import { setTimeout as delay } from "node:timers/promises";
 
 export class ConnectorHttpError extends Error {
   constructor(
@@ -14,6 +14,15 @@ export class ConnectorHttpError extends Error {
   }
 }
 
+/** A successful HTTP status alone is not a provider receipt for a write. */
+export async function confirmedReceipt<T>(response: Response, schema: ZodType<T>, provider: string): Promise<T> {
+  const parsed = schema.safeParse(await response.json().catch(() => null));
+  if (!parsed.success) {
+    throw new ConnectorHttpError(502, "OUTCOME_UNKNOWN", `${provider} did not provide a valid receipt. Check the connected service before retrying.`);
+  }
+  return parsed.data;
+}
+
 export interface HttpRequestOptions extends RequestInit {
   timeoutMs?: number;
   maxRetries?: number;
@@ -23,40 +32,56 @@ export interface HttpRequestOptions extends RequestInit {
 const DEFAULT_TIMEOUT_MS = 20000;
 const DEFAULT_MAX_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB response guard
 
+/** Fetch resolves at the headers. Keep both limits active through the decoded body. */
+async function readBounded(response: Response, maxBytes: number, signal: AbortSignal): Promise<Response> {
+  if (!response.body) return response;
+  const tooLarge = () => new ConnectorHttpError(413, "RESPONSE_TOO_LARGE", "The provider response exceeded its size limit.");
+  if (Number(response.headers.get("content-length")) > maxBytes) throw tooLarge();
+  const reader = response.body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener("abort", cancel, { once: true });
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) throw tooLarge();
+      chunks.push(value);
+    }
+    const body = Buffer.concat(chunks, size);
+    return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader.releaseLock();
+  }
+}
+
 export async function connectorFetch(
   url: string,
   options: HttpRequestOptions = {}
 ): Promise<Response> {
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const maxRetries = options.method === "POST" || options.method === "DELETE" ? 0 : (options.maxRetries ?? 2);
-  const maxSizeBytes = options.maxSizeBytes ?? DEFAULT_MAX_SIZE_BYTES;
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, maxSizeBytes = DEFAULT_MAX_SIZE_BYTES, maxRetries = 2, ...init } = options;
+  const readOnly = ["GET", "HEAD"].includes((init.method ?? "GET").toUpperCase());
+  const retries = readOnly ? maxRetries : 0;
 
-  let attempt = 0;
-  let lastError: unknown;
-
-  while (attempt <= maxRetries) {
-    attempt++;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    init.signal?.throwIfAborted();
+    if (attempt) await delay(attempt * 1000, undefined, { signal: init.signal ?? undefined });
     const controller = new AbortController();
+    const signal = init.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
     const timer = setTimeout(() => controller.abort(), timeoutMs);
-
+    let response: Response | undefined;
     try {
-      const response = await fetch(url, {
-        ...options,
-        signal: controller.signal,
-      });
-
-      clearTimeout(timer);
-
-      // Check Rate Limit (429)
+      // Redirects can also replay a write, including its request body.
+      response = await fetch(url, { ...init, redirect: readOnly ? init.redirect : "error", signal });
+      signal.throwIfAborted();
       if (response.status === 429) {
-        const retryAfterHeader = response.headers.get("retry-after");
-        let retryAfterMs = 5000;
-        if (retryAfterHeader) {
-          const parsedSeconds = parseInt(retryAfterHeader, 10);
-          if (!isNaN(parsedSeconds)) {
-            retryAfterMs = parsedSeconds * 1000;
-          }
-        }
+        const seconds = Number.parseInt(response.headers.get("retry-after") ?? "", 10);
+        const retryAfterMs = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : 5000;
         throw new ConnectorHttpError(
           429,
           "RATE_LIMITED",
@@ -64,49 +89,33 @@ export async function connectorFetch(
           retryAfterMs
         );
       }
-
-      // Check Auth Expiry (401 / 403)
       if (response.status === 401) {
         throw new ConnectorHttpError(401, "AUTH_EXPIRED", "External authentication token expired or invalid.");
       }
       if (response.status === 403) {
         throw new ConnectorHttpError(403, "PERMISSION_DENIED", "External API permission denied or missing required scope.");
       }
-
-      // Transient 5xx retry for GET/read requests
-      if (response.status >= 500 && attempt <= maxRetries) {
-        await new Promise((r) => setTimeout(r, attempt * 1000));
-        continue;
+      if (response.status >= 500 && attempt < retries) continue;
+      if (!readOnly && (response.status === 408 || response.status >= 500)) {
+        throw new ConnectorHttpError(response.status, "OUTCOME_UNKNOWN", "The provider did not confirm the request. Check the connected service before retrying.");
       }
-
-      // Response Size Check
-      const contentLength = response.headers.get("content-length");
-      if (contentLength && parseInt(contentLength, 10) > maxSizeBytes) {
-        throw new ConnectorHttpError(
-          413,
-          "RESPONSE_TOO_LARGE",
-          `Provider response exceeded safety threshold (${contentLength} bytes).`
-        );
-      }
-
-      return response;
-    } catch (err) {
-      clearTimeout(timer);
-      if (err instanceof ConnectorHttpError) {
-        throw err;
-      }
-      lastError = err;
-      if (errorString(err, "name") === "AbortError") {
+      return await readBounded(response, maxSizeBytes, signal);
+    } catch (error) {
+      init.signal?.throwIfAborted();
+      if (error instanceof ConnectorHttpError) throw error;
+      if (controller.signal.aborted) {
         throw new ConnectorHttpError(408, "TIMEOUT", `Request to external provider timed out after ${timeoutMs}ms.`);
       }
-      if (attempt <= maxRetries) {
-        await new Promise((r) => setTimeout(r, attempt * 1000));
-        continue;
-      }
+      if (attempt === retries) break;
+    } finally {
+      clearTimeout(timer);
+      // Release a rejected response even if the server is still writing it.
+      if (response?.body && !response.body.locked) void response.body.cancel().catch(() => {});
     }
   }
 
-  throw new ConnectorHttpError(500, "NETWORK_ERROR", errorMessage(lastError, "Failed to communicate with provider."));
+  // Raw transport errors may contain a signed URL or credential-bearing path.
+  throw new ConnectorHttpError(502, "NETWORK_ERROR", "Failed to communicate with the provider.");
 }
 
 /**

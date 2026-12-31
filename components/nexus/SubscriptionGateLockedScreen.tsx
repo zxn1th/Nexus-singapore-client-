@@ -58,7 +58,7 @@ export default function SubscriptionGateLockedScreen({
   const [mountedTime] = useState(() => Date.now());
   const hasTriggeredRedirect = useRef(false);
 
-  const fetchStatus = async (isManual = false, signal?: AbortSignal) => {
+  const fetchStatus = async (signal?: AbortSignal) => {
     setLoading(true);
     setError(null);
     try {
@@ -87,9 +87,9 @@ export default function SubscriptionGateLockedScreen({
     const cancel = startPageRequest(signal => {
       const checkout = new URLSearchParams(window.location.search).get("checkout");
       if (checkout === "success" || checkout === "cancelled") setCheckoutStatus(checkout);
-      void fetchStatus(false, signal);
+      void fetchStatus(signal);
       if (checkout === "success") {
-        pollInterval = setInterval(() => void fetchStatus(false, signal), 2500);
+        pollInterval = setInterval(() => void fetchStatus(signal), 2500);
       }
     });
     return () => {
@@ -584,7 +584,7 @@ export default function SubscriptionGateLockedScreen({
 
             {/* Refresh / Check Status Button */}
             <button
-              onClick={() => void fetchStatus(true)}
+              onClick={() => void fetchStatus()}
               disabled={loading}
               style={{
                 display: "inline-flex",

@@ -62,6 +62,9 @@ export async function draft(
     "Review the existing reminder first.",
     409,
   );
+  if (c.followUpAt) await db.immigrationCase.update({
+    where: { id: scope.caseId }, data: { followUpAt: null, followUpBy: null },
+  });
   const itemIds = missing.map((i) => i.id);
   const { grant, link } = await issue(db, c, userId, itemIds);
   const text =
@@ -489,12 +492,43 @@ async function dispatch(
     );
   });
 }
+// Claim once, then recompute the actual outstanding list under the same transaction.
+// A scheduled draft never confers approval or authorizes a provider call.
+async function prepareScheduled(now: Date) {
+  const due = await prisma.immigrationCase.findMany({
+    where: { followUpAt: { lte: now } },
+    select: { id: true, workspaceId: true, followUpAt: true, followUpBy: true },
+    orderBy: { followUpAt: "asc" }, take: 20,
+  });
+  for (const row of due) {
+    await prisma.$transaction(async db => {
+      const claimed = await db.immigrationCase.updateMany({
+        where: row, data: { followUpAt: null, followUpBy: null },
+      });
+      if (!claimed.count) return;
+      const scope = { caseId: row.id, workspaceId: row.workspaceId };
+      const actor = row.followUpBy;
+      try {
+        ensure(actor && (await caseAccess(db, scope, actor)).prepare);
+        const record = await db.immigrationCase.findUniqueOrThrow({
+          where: { id: row.id }, include: loadCase,
+        });
+        await draft(db, scope, record, actor);
+      } catch (error) {
+        if (!(error instanceof CaseError)) throw error;
+        await recordEvent(db, scope, "system", "Skipped scheduled draft. Check access, outstanding items and existing reminders.");
+      }
+    });
+  }
+}
+
 export async function runOutbox(
   transport: typeof fetch = fetch,
   writeReceipt: InboxWriter = writeInbox,
 ) {
   if (!pilotOn()) return;
   const now = new Date();
+  await prepareScheduled(now);
   // An interrupted write never becomes evidence. The same operation can reconcile its object.
   const abandoned = await prisma.caseUpload.findMany({
     where: { status: "PENDING", leaseUntil: { lt: now } },

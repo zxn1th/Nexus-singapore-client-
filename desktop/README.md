@@ -2,7 +2,7 @@
 
 Packages the Next.js application in this repository as a desktop app without changing it.
 User-facing instructions are in `desktop/docs/README.md` (copied to `dist/README.md` with every
-release); the per-release test record is `desktop/docs/BUILD_REPORT.md`.
+release).
 
 ## How it works
 

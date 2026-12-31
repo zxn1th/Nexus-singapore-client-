@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { errorMessage } from "@/lib/error-message";
 import { useState, useMemo, useRef } from "react";
 import {
@@ -382,6 +383,8 @@ export default function WorkspaceSecondBrainClient({
                 </div>
                 <p style={{ fontSize: "12px", color: "rgba(255, 255, 255, 0.65)", margin: "4px 0 0" }}>
                   Save documents, notes and public pages. Search their contents and check each source.
+                  {workspace.type === "BUSINESS" && ["OWNER", "ADMIN"].includes(workspace.role) &&
+                    <> <Link style={{ color: "var(--energy)" }} href={"/app/w/" + workspace.id + "/customers"}>Search customer history and decisions</Link></>}
                 </p>
               </div>
             </div>

@@ -1,6 +1,6 @@
 import { defaultGrantedPermissions, missingPermissions } from "@/lib/ai/tools/permissions";
 import { toolRegistry } from "@/lib/ai/tools/registry";
-import type { NexusToolContext } from "@/lib/ai/tools/types";
+import { needsToolApproval, type NexusToolContext } from "@/lib/ai/tools/types";
 import type { NexusToolResult } from "@/lib/ai/types";
 
 /** Saved deployment settings can narrow a run's access, never add privileges. */
@@ -35,12 +35,21 @@ export function resolveRunPolicy(
 
 /** Use the recorded tool outcome even if the model claims the operation succeeded. */
 export function incompleteToolResult(results: NexusToolResult[]) {
-  if (results.some(({ data, success }) => success && data && typeof data === "object"
-    && "status" in data && data.status === "APPROVAL_REQUIRED")) {
+  if (results.some(({ data, success }) => success && needsToolApproval(data))) {
     return {
       status: "REQUIRES_APPROVAL" as const,
       summary: "An action is waiting for approval",
       content: "Review the pending action in Approvals. It has not been executed.",
+    };
+  }
+  // A successful lookup does not establish that a separate write succeeded.
+  const failedAction = results.find(result => !result.success &&
+    toolRegistry.resolve(result.toolName)?.requiredPermissions.some(p => p.startsWith("WRITE_") || p === "DESTRUCTIVE"));
+  if (failedAction) {
+    return {
+      status: "FAILED" as const,
+      summary: "A requested action could not be confirmed",
+      content: `Could not confirm ${failedAction.toolName}. Check the action history and destination before retrying. Other steps may have completed.`,
     };
   }
   if (results.length > 0 && !results.some((result) => result.success)) {

@@ -31,7 +31,10 @@ export async function getWorkspaceMembership(userId: string, workspaceId: string
   });
 }
 
-export async function requireWorkspaceAccess(userId: string, workspaceId: string) {
+// Archived workspaces expose their directory entry and owner restore action only.
+type AccessOptions = { allowArchived?: boolean };
+
+export async function requireWorkspaceAccess(userId: string, workspaceId: string, options: AccessOptions = {}) {
   if (!workspaceId) {
     throw new WorkspaceAccessError(400, "Workspace ID is required.", "INVALID_INPUT");
   }
@@ -57,6 +60,14 @@ export async function requireWorkspaceAccess(userId: string, workspaceId: string
     );
   }
 
+  if (membership.workspace.status === "ARCHIVED" && !options.allowArchived) {
+    throw new WorkspaceAccessError(
+      409,
+      "Restore this workspace before using it.",
+      "WORKSPACE_ARCHIVED"
+    );
+  }
+
   return {
     member: membership,
     workspace: membership.workspace,
@@ -67,9 +78,10 @@ export async function requireWorkspaceAccess(userId: string, workspaceId: string
 export async function requireWorkspaceRole(
   userId: string,
   workspaceId: string,
-  allowedRoles: WorkspaceMemberRole[]
+  allowedRoles: WorkspaceMemberRole[],
+  options: AccessOptions = {}
 ) {
-  const context = await requireWorkspaceAccess(userId, workspaceId);
+  const context = await requireWorkspaceAccess(userId, workspaceId, options);
 
   if (!allowedRoles.includes(context.member.role)) {
     throw new WorkspaceAccessError(

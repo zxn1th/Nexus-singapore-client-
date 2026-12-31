@@ -2,16 +2,63 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { safeReturnPath } from "@/lib/auth/types";
 import { History, Loader2, Mic, Plus, Send, ShieldCheck } from "lucide-react";
 import NexusMarkdownRenderer from "@/components/nexus/NexusMarkdownRenderer";
 
-/**
- * Chat with NEXUS like a normal chat app: a running conversation, a list of past chats, and
- * "New chat". Every message runs through the same NEXUS brain and assistants as the command bar,
- * so it can use everything NEXUS is connected to. NEXUS only sees what the user types or pastes.
- */
+interface ChatArtifact {
+  name: string;
+  url?: string;
+  content?: string;
+}
 
-interface ChatMessage {
+interface ReplyActions {
+  navigationRoute?: string;
+  artifacts?: ChatArtifact[];
+  requiresApproval?: boolean;
+}
+
+function replyActions(value: unknown): ReplyActions {
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return {};
+    }
+  }
+  if (!value || typeof value !== "object") return {};
+  const { navigationRoute, artifacts, requiresApproval } = value as ReplyActions;
+  return {
+    navigationRoute: typeof navigationRoute === "string" &&
+      /^\/app(?:\/|$)/.test(navigationRoute) && safeReturnPath(navigationRoute) === navigationRoute
+      ? navigationRoute : undefined,
+    requiresApproval: requiresApproval === true,
+    artifacts: Array.isArray(artifacts) ? artifacts.filter(file =>
+      typeof file?.name === "string" && file.name &&
+      (typeof file.content === "string" || (typeof file.url === "string" && /^\/artifacts\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(file.url)))
+    ) : [],
+  };
+}
+
+function ArtifactDownload({ file }: { file: ChatArtifact }) {
+  // A stored file has an authenticated download route. Other workflows return the bytes inline.
+  const localFile = file.url && /^\/artifacts\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(file.url);
+  const download = () => {
+    const url = URL.createObjectURL(new Blob([file.content ?? ""], { type: "application/octet-stream" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = file.name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  const label = "Download " + file.name;
+  return localFile
+    ? <a href={file.url} download={file.name}>{label}</a>
+    : <button type="button" onClick={download} style={iconButton}>{label}</button>;
+}
+
+interface ChatMessage extends ReplyActions {
+  structuredData?: string | null;
   id: string;
   role: "USER" | "NEXUS" | "AGENT" | string;
   content: string;
@@ -62,7 +109,7 @@ export default function NexusChat({ workspaceId, compact = false }: { workspaceI
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [voiceTip, setVoiceTip] = useState(false);
-  const [needsApproval, setNeedsApproval] = useState(false);
+  const [failedMessage, setFailedMessage] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const openingChat = useRef<AbortController | null>(null);
@@ -92,7 +139,10 @@ export default function NexusChat({ workspaceId, compact = false }: { workspaceI
         const data = (await res.json()) as { conversation: { id: string; messages: ChatMessage[] } };
         if (controller.signal.aborted) return;
         setConversationId(data.conversation.id);
-        setMessages(data.conversation.messages || []);
+        setMessages(data.conversation.messages.map(message => ({
+          ...message, ...replyActions(message.structuredData),
+        })));
+        setFailedMessage(null);
         writeLastChat(workspaceId, data.conversation.id);
         setShowHistory(false);
       } catch (err) {
@@ -136,18 +186,18 @@ export default function NexusChat({ workspaceId, compact = false }: { workspaceI
     setConversationId(null);
     setMessages([]);
     setError(null);
-    setNeedsApproval(false);
+    setFailedMessage(null);
     setShowHistory(false);
     writeLastChat(workspaceId, null);
     inputRef.current?.focus();
   };
 
-  const send = async () => {
-    const message = text.trim().slice(0, MAX_MESSAGE);
+  const send = async (retry?: string) => {
+    const message = (retry ?? text).trim().slice(0, MAX_MESSAGE);
     if (!message || busy || loadingChat) return;
-    setText("");
+    if (!retry || text === retry) setText("");
     setError(null);
-    setNeedsApproval(false);
+    setFailedMessage(null);
     setBusy(true);
     const mine: ChatMessage = { id: `local-${Date.now()}`, role: "USER", content: message, createdAt: new Date().toISOString() };
     setMessages((all) => [...all, mine]);
@@ -160,21 +210,27 @@ export default function NexusChat({ workspaceId, compact = false }: { workspaceI
       const data = (await res.json().catch(() => ({}))) as {
         error?: string;
         conversationId?: string;
-        result?: { content?: string; summary?: string; requiresApproval?: boolean };
+        result?: ReplyActions & { content?: string; summary?: string; status?: string };
       };
-      if (!res.ok) throw new Error(data?.error || "NEXUS could not answer. Please try again.");
+      if (!res.ok || !data?.result) throw new Error(data?.error || "NEXUS could not answer. Please try again.");
       const reply = String(data?.result?.content || data?.result?.summary || "Done.").trim();
       const id = String(data?.conversationId || conversationId || "");
       if (id) {
         setConversationId(id);
         writeLastChat(workspaceId, id);
       }
-      setNeedsApproval(Boolean(data?.result?.requiresApproval) || /approval|approve/i.test(reply.slice(-400)));
-      setMessages((all) => [...all, { id: `reply-${Date.now()}`, role: "NEXUS", content: reply, createdAt: new Date().toISOString() }]);
+      const actions = replyActions(data.result);
+      setMessages((all) => [...all, {
+        id: `reply-${Date.now()}`, role: "NEXUS", content: reply, createdAt: new Date().toISOString(), ...actions,
+      }]);
       void loadHistory();
+      if (actions.navigationRoute && data.result.status === "COMPLETED" && !actions.requiresApproval) {
+        window.location.assign(actions.navigationRoute);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "NEXUS could not answer. Please try again.");
-      setText(message);
+      setFailedMessage(message);
+      setText(current => current || message);
       setMessages((all) => all.filter((m) => m.id !== mine.id));
     } finally {
       setBusy(false);
@@ -241,7 +297,7 @@ export default function NexusChat({ workspaceId, compact = false }: { workspaceI
                 </li>
               ))}
             </ul>
-            <p style={{ margin: "10px 0 0", fontSize: "12px" }}>NEXUS only sees what you type or paste here.</p>
+            <p style={{ margin: "10px 0 0", fontSize: "12px" }}>NEXUS can use your messages, enabled workspace memory, and data from files and connected tools the agent can access.</p>
           </div>
         )}
         {messages.map((m) =>
@@ -252,6 +308,17 @@ export default function NexusChat({ workspaceId, compact = false }: { workspaceI
           ) : (
             <div key={m.id} style={{ alignSelf: "flex-start", maxWidth: "100%", fontSize: "13px", lineHeight: 1.55 }}>
               <NexusMarkdownRenderer content={m.content} workspaceId={workspaceId} runId={conversationId || "chat"} />
+              <div style={{ display: "grid", gap: 6, color: "#4ecdc4", overflowWrap: "anywhere" }}>
+                {m.navigationRoute && <Link href={m.navigationRoute}>
+                  {m.navigationRoute.endsWith("/ai") ? "Open AI settings" : "Open " + m.navigationRoute}
+                </Link>}
+                {m.artifacts?.map((file, index) => <ArtifactDownload key={index} file={file} />)}
+                {m.requiresApproval && (
+                  <Link href={`/app/w/${workspaceId}/approvals`} style={{ color: "#fbbf24" }}>
+                    <ShieldCheck size={13} /> Review in Approvals
+                  </Link>
+                )}
+              </div>
             </div>
           )
         )}
@@ -260,18 +327,19 @@ export default function NexusChat({ workspaceId, compact = false }: { workspaceI
             <Loader2 size={14} className="spin-fast" /> NEXUS is working on it...
           </div>
         )}
-        {needsApproval && !busy && (
-          <Link href={`/app/w/${workspaceId}/approvals`} target={compact ? "_blank" : undefined} style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#fbbf24" }}>
-            <ShieldCheck size={13} /> Something may be waiting for your OK in Approvals
-          </Link>
-        )}
         <div ref={endRef} />
       </div>
 
-      {error && <div style={{ color: "#f87171", fontSize: "12px", padding: `0 ${pad} 6px` }}>{error}</div>}
+      {error && <div role="alert" style={{ color: "#f87171", fontSize: "12px", padding: `0 ${pad} 6px` }}>
+        {error} {failedMessage && (
+          <button style={iconButton} type="button" disabled={busy || loadingChat} onClick={() => void send(failedMessage)}>
+            Retry failed message
+          </button>
+        )}
+      </div>}
       {voiceTip && (
         <div style={{ color: "#cbd5e1", fontSize: "12px", padding: `0 ${pad} 6px`, lineHeight: 1.5 }}>
-          To speak: press <strong>Windows key + H</strong>, talk, then press it again. Your words appear in the box. (This uses Windows voice typing.)
+          Use your keyboard’s dictation control to speak. On Windows, press Windows + H.
         </div>
       )}
 
@@ -288,7 +356,7 @@ export default function NexusChat({ workspaceId, compact = false }: { workspaceI
           maxLength={MAX_MESSAGE}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
               e.preventDefault();
               void send();
             }

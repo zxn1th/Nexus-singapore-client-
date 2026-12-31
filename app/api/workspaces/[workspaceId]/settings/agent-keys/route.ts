@@ -1,3 +1,4 @@
+import { dataRoot } from "@/lib/storage/data-root";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -39,7 +40,7 @@ type WorkspaceRoute = { params: Promise<{ workspaceId: string }> };
 
 function keysFile(workspaceId: string) {
   if (!/^[a-zA-Z0-9_-]+$/.test(workspaceId)) throw new Error("Invalid workspace identifier.");
-  return path.join(process.cwd(), "data", "workspaces", workspaceId, "agent-keys.json");
+  return path.join(dataRoot(), "workspaces", workspaceId, "agent-keys.json");
 }
 
 async function readStored(file: string): Promise<Record<string, string>> {

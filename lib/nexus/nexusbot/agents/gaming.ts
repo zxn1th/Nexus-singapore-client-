@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { evaluateBoard } from "../tic-tac-toe";
 import { NexusBotAgentContract } from "../types";
 import { executeSpecialistWithRuntime } from "../runner-utils";
 
@@ -102,9 +103,11 @@ export const aiTicTacToeAgent: NexusBotAgentContract = {
   instructions: `You are an Algorithmic Game Theorist.
 Demonstrate mathematically perfect decision-making on finite zero-sum game trees.`,
   execute: async (input) => {
+    const outcomes = evaluateBoard(input.task);
     return executeSpecialistWithRuntime(input, {
       agentName: "NEXUS Game Theory & Minimax Specialist",
-      roleInstructions: "Apply Minimax and game theory to solve discrete board games.",
+      roleInstructions: "Apply Minimax and game theory to solve discrete board games. Do not assert a forced loss without establishing it." +
+        (outcomes ? " Call a move a block only when blocksImmediateThreat is true. When comparing, give each move its exact computed outcome. Use these facts for optimal play with one-based row and column numbers: " + JSON.stringify(outcomes) : ""),
       allowedToolKeys: ["calculator"],
     });
   },

@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { unsupportedDeadline } from "../../execution/grounding";
+import { spokenWordCount, voiceoverWordRange } from "../../execution/response-limits";
+import { executeSpecialistWithRuntime } from "../runner-utils";
 import type { NexusBotAgentContract } from "../types";
 import { agentReachService } from "../../social/agent-reach/agent-reach-service";
 import type { ResearchSynthesisResult } from "../../social/agent-reach/types";
@@ -99,6 +102,56 @@ CAPABILITIES & RULES:
       /\b(calendar|publishing plan|content plan)\b/.test(lower) ||
       (/\b(seven|7)\s+days?\b/.test(lower) && /\b(plan|schedule|calendar)\b/.test(lower));
     const isCompetitorRequest = /\b(competitor|competitors|audit)\b/.test(lower);
+
+    // A brief supplied by the worker doesn't need a public topic search or a
+    // prewritten video package. Keep source research and specific export workflows separate.
+    const writing = /\b(write|rewrite|draft|create|turn|adapt|repurpose|revise|caption[s]?|hook[s]?|storyboard|voiceover|copywriting)\b/i.test(rawTask);
+    const needsSources = isYouTubeUrl || /\b(?:find|research|current trends?|trending|latest|recent posts?|competitor|source links?)\b/i.test(rawTask);
+    const packageExport = /\b(?:csv|spreadsheet|complete content campaign|campaign package)\b/i.test(rawTask);
+    if (writing && !needsSources && !packageExport) {
+      const timing = voiceoverWordRange(rawTask);
+      const sourceFacts = [
+        ...(input.recentHistory ?? []).slice(-4).filter(message => message.role === "user").map(message => message.content),
+        rawTask,
+      ].join("\n");
+      const checkDates = /\b(?:hook|post|caption|reel|voice[\s-]?over)s?\b/i.test(rawTask) && !isCalendarRequest;
+      const pacing = timing
+        ? "Label the spoken section Voiceover: and write " + timing.min + " to " + timing.max +
+          " spoken words, aiming for " + Math.round((timing.min + timing.max) / 2) +
+          ". Count only spoken text. For a short brief, use an opening question, a sentence with the given details, and a closing invitation. Balance the three parts to reach the target without inventing facts. Keep screen text on its own line below the voiceover."
+        : "Separate voiceover from any requested on-screen copy.";
+      const draft = await executeSpecialistWithRuntime(input, {
+        agentName: "NEXUS Social Media",
+        roleInstructions: "Write only the requested social copy. Use distinct angles for alternatives, such as a reader's question and an invitation. Use the user's terms for products, services and skill level. Describe learning objectives as practice or instruction. Never claim immediate mastery, an unprovided start date, urgency, product qualities, results or publication. " + pacing,
+        reviewDraft: "Read the draft as a customer. Remove lines that imply a date, promise, method, price or product quality the brief did not give. Ensure alternatives serve different angles. " + pacing,
+        draftCorrection: text => {
+          if (timing) {
+            const words = spokenWordCount(text);
+            if (words === undefined) return "The draft needs a Voiceover: label on its own line. " + pacing;
+            if (words < timing.min || words > timing.max) {
+              return "The draft has " + words + " spoken words. " + pacing;
+            }
+          }
+          if (checkDates && unsupportedDeadline(text, sourceFacts)) {
+            return "Remove any day, time, deadline or relative date that was not supplied.";
+          }
+        },
+        textOnly: true,
+        blockOnVerificationFailure: true,
+        verificationCriteria: [text => !/\b(?:I|we|NEXUS)(?:'ve| have| has)? (?:already )?(?:published|posted|scheduled)\b/i.test(text) || "Drafting cannot publish posts"],
+      });
+      if (draft.status !== "COMPLETED") return draft;
+      if (input.parameters?.autonomousBoundary === "draft_only" || /\b(?:do not|don't|without|no) (?:save|saving|files?)\b/i.test(rawTask)) return draft;
+      input.signal?.throwIfAborted();
+      try {
+        const artifacts = persistSocialArtifacts(input.userId, [
+          { name: "social_draft.md", type: "Social media draft", content: draft.content },
+        ]);
+        return { ...draft, artifacts };
+      } catch {
+        return { ...draft, summary: "Draft ready. Could not save a downloadable copy." };
+      }
+    }
 
     // Parse time window
     let timeWindowDays = 7;

@@ -82,6 +82,7 @@ model User {
   stripeSubscriptionId   String?           @unique
   stripePriceId          String?
   stripeCurrentPeriodEnd DateTime?
+  stripeSubscriptionUpdatedAt DateTime?
   stripeCancelAtPeriodEnd Boolean          @default(false)
   stripeInvoices         SubscriptionInvoice[]
 
@@ -203,6 +204,7 @@ model Workspace {
   deployments    AgentDeployment[]
   commands             NexusCommand[]
   boardroomSessions    BoardroomSession[]
+  customerTasks        CustomerTask[]
   conversations        Conversation[]
   connectorConnections ConnectorConnection[]
   socialBrandProfile   SocialBrandProfile?
@@ -449,6 +451,10 @@ enum CommandStatus {
   COMPLETED
   FAILED
   CANCELLED
+  NEEDS_INFORMATION
+  REQUIRES_CONNECTOR
+  PREPARED_ACTION
+  CAPABILITY_MISMATCH
 }
 
 enum CommandContextType {
@@ -462,6 +468,10 @@ enum AgentRunStatus {
   COMPLETED
   FAILED
   CANCELLED
+  NEEDS_INFORMATION
+  REQUIRES_CONNECTOR
+  PREPARED_ACTION
+  CAPABILITY_MISMATCH
 }
 
 enum MessageRole {
@@ -942,7 +952,7 @@ model PendingAction {
   toolName          String
   summary           String
   inputJson         String
-  status            String    @default("PENDING") // PENDING | APPROVED | REJECTED | EXECUTED | FAILED | EXPIRED
+  status            String    @default("PENDING") // PENDING | APPROVED | EXECUTING | REVIEW_REQUIRED | REJECTED | EXECUTED | FAILED | EXPIRED
   commandId         String?
   agentDeploymentId String?
   resultJson        String?
@@ -1372,6 +1382,7 @@ model Invoice {
   customerName    String
   customerContact String?   // email or phone, free text
   itemsJson       String    // [{ description, quantity, unitPrice }]
+  payeeJson       String?   // PayNow details fixed at issuance
   total           Float     // SGD
   issuedOn        String    // YYYY-MM-DD (Singapore)
   dueOn           String    // YYYY-MM-DD (Singapore)
@@ -1853,6 +1864,10 @@ model ImmigrationSettingsEvent {
   createdAt DateTime @default(now())
 }
 model ImmigrationCase {
+  intakeProfile Json?
+  followUpAt DateTime?
+  followUpBy String?
+  @@index([followUpAt])
   id String @id @default(cuid())
   workspaceId String
   settings ImmigrationSettings @relation(fields:[workspaceId],references:[workspaceId],onDelete:Cascade)
@@ -1932,6 +1947,7 @@ model CaseUploadOperation {
 }
 
 model CaseDocument {
+  expiresOn String?
   id String @id
   workspaceId String
   caseId String
@@ -2043,4 +2059,30 @@ model CaseEvent {
   message String
   createdAt DateTime @default(now())
   @@index([workspaceId,caseId,createdAt])
+}
+
+/// A client request and the owner's next commitment. Shared by the business workspace.
+model CustomerTask {
+  id           String    @id @default(cuid())
+  workspaceId  String
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  product      String
+  job          String
+  evidence     String?
+  createdBy    String
+  customer     String
+  contact      String
+  request      String
+  dueOn        String
+  revision     Int       @default(1)
+  draft        String?
+  model        String?
+  actionId     String?
+  outcome      String?
+  completedAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([workspaceId, product, completedAt, dueOn])
+  @@index([workspaceId, product, contact])
 }

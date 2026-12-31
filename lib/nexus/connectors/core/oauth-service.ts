@@ -119,8 +119,14 @@ export class OAuthService {
   getRedirectUri(connectorKey: string): string {
     // The desktop app passes its own local origin at runtime (desktop/lib/server.js). NEXT_PUBLIC_APP_URL
     // is baked in at build time, so a build without it would send Google to the public website instead.
+    // Local standalone servers can set only APP_ORIGIN, including a dynamic port.
+    // Never infer a sign-in callback from request headers.
+    const appOrigin = process.env.APP_ORIGIN?.trim();
+    const localOrigin = appOrigin && /^http:\/\/(?:localhost|127\.0\.0\.1):\d{1,5}\/?$/.test(appOrigin)
+      ? appOrigin : undefined;
     const baseUrl =
       process.env.NEXUS_APP_ORIGIN ||
+      localOrigin ||
       process.env.NEXT_PUBLIC_APP_URL ||
       (process.env.NODE_ENV === "production" ? "https://nexusaios.space" : "http://localhost:3000");
 

@@ -38,7 +38,7 @@ When investigating any subject or inquiry:
   execute: async (input) => {
     return executeSpecialistWithRuntime(input, {
       agentName: "NEXUS Deep Research Specialist",
-      roleInstructions: "Conduct rigorous multi-source deep research with citation grounding and evidence cross-examination.",
+      roleInstructions: "Compare the evidence from each source and preserve its scope and denominator. Keep observed sample rates separate from estimates for the full population. Unless the brief establishes coverage or sampling method, do not call any source representative, even if it is the larger or more systematic source.",
       allowedToolKeys: ["browser.search", "browser.fetch_page", "search_local_memory"],
       verificationCriteria: [
         (text) => text.toLowerCase().includes("summary") || "Must include executive summary",
@@ -120,7 +120,7 @@ When examining scientific queries or arXiv topics:
   execute: async (input) => {
     return executeSpecialistWithRuntime(input, {
       agentName: "NEXUS arXiv Academic Research Specialist",
-      roleInstructions: "Survey academic papers, benchmark data, and novel architectures.",
+      roleInstructions: "Compare studies using only stated evidence. Distinguish observations from unknowns and from proposed tests. Different dataset names alone do not establish any differences in distribution, difficulty, protocol or baseline. Leave unreported properties out, or explicitly say they are unknown.",
       allowedToolKeys: ["browser.search", "browser.fetch_page"],
     });
   },

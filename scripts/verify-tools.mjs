@@ -1,4 +1,6 @@
 import "./lib/test-db.mjs"; // throwaway database and test-only secrets; must load first
+import { z } from "zod";
+import { incompleteToolResult } from "../lib/nexus/execution/run-policy.ts";
 import { toolRegistry } from "../lib/ai/tools/registry.ts";
 import { toolExecutor } from "../lib/ai/tools/executor.ts";
 import { evaluateSafeMath } from "../lib/ai/tools/safe-math.ts";
@@ -188,6 +190,26 @@ async function main() {
     adapter: { async generate() { return { text: prose, model: "test" }; } },
   });
   assert(proseResult.finalText === prose && proseResult.executedTools.length === 0, "A plain text response cannot trigger a write tool");
+
+  toolRegistry.register({
+    key: "queue_fixture", name: "Fixture", description: "Test approval", requiredPermissions: ["WRITE_EXTERNAL"],
+    riskLevel: "HIGH", inputSchema: z.object({}),
+    async execute() { return { status: "APPROVAL_REQUIRED", preparedPayload: { pendingActionId: "fixture" } }; },
+  });
+  let turns = 0;
+  const queued = await toolExecutor.runToolLoop({
+    context, config: {}, messages: [], options: {}, allowedToolKeys: ["queue_fixture"],
+    adapter: { async generate() {
+      if (++turns > 1) throw new Error("No provider turn should follow an approval request");
+      return { text: "", model: "fixture", toolCalls: [{ id: "send", name: "queue_fixture", arguments: {} }] };
+    } },
+  });
+  assert(turns === 1 && incompleteToolResult(queued.executedTools)?.status === "REQUIRES_APPROVAL",
+    "An approval ends the tool loop without another model request");
+  const approvalAudit = await prisma.toolExecution.findFirst({ where: { workspaceId: ws.id, toolKey: "queue_fixture" } });
+  assert(approvalAudit?.status === "APPROVAL_REQUIRED", "A queued action has not been recorded as completed");
+  const failedWrite = incompleteToolResult([dtRes, { success: false, toolName: "queue_fixture" }]);
+  assert(failedWrite?.status === "FAILED", "A successful read cannot mask a failed write");
 
   // Audit record check
   console.log("\n--- 4. TOOL EXECUTION AUDIT LOGGING ---");

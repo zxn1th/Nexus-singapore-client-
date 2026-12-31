@@ -39,6 +39,10 @@ async function session(browser, origin, width) {
   });
   // The first development request compiles signed-in routes on demand.
   ctx.setDefaultTimeout(process.env.NEXUS_DEMO_STANDALONE === "1" ? 90000 : 180000);
+  // A dev-server reload during a file upload discards the in-flight browser request.
+  // Keep the same page lifecycle as the packaged app while Next compiles routes.
+  if (process.env.NEXUS_DEMO_STANDALONE !== "1")
+    await ctx.routeWebSocket(/\/_next\/webpack-hmr/, () => {});
   // No real provider, font or analytics requests from the demo browser.
   await ctx.route("**/*", route =>
     new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
@@ -119,6 +123,7 @@ async function journey(browser, env) {
   assert.ok(await button(dialog, "Create case").isDisabled());
   await dialog.getByLabel("Include family members").uncheck();
   await click(dialog, "Create case");
+  await staff.waitForURL(url => url.pathname.startsWith(home + "/"));
   await text(staff, "Checklist pending");
   const caseUrl = staff.url();
   assert.ok(caseUrl.startsWith(env.origin + home + "/"));
@@ -146,7 +151,7 @@ async function journey(browser, env) {
   await snapshot(portal,"mobile-upload");
   assert.equal((await portal.request.get("/api/me")).status(), 401);
 
-  await upload(portal, "Passport", "passport.pdf");
+  await upload(portal, "Automatic matching", "passport.pdf");
   await upload(portal, "Passport", "passport.pdf", true);
   await upload(portal, "Employment letter", "employment-letter.pdf");
   check("inspect two stored originals");
@@ -223,6 +228,7 @@ async function journey(browser, env) {
   const packPath = await staff.getByRole("link", exact("Download review pack")).getAttribute("href");
   const pack = unpack(await downloadBytes(staff, "Download review pack"));
   assert.ok(pack.get("INDEX.txt").includes("DEMO-001"));
+  assert.match(pack.get("cover-letter.txt"), /Sam Tan/);
   assert.ok(pack.get("draft.txt").includes("6500.00"));
   assert.ok(![...pack.values()].some(value => value.includes("/intake#")));
   const evidence = JSON.parse(pack.get("evidence.json"));
@@ -256,6 +262,14 @@ async function journey(browser, env) {
   check("replacement invalidates verification, queue and pack");
   await click(staff, "Refresh workspace");
   await button(staff,"Preview Passport · v2").waitFor();
+  check("historical match requires consent before restoring the earlier payslip");
+  await portal.getByLabel("Payslip sample", {exact:true}).selectOption("payslip.pdf");
+  await click(portal, "Upload Payslip");
+  await portal.getByText(/matches an earlier version/).waitFor();
+  await click(portal, "Restore earlier Payslip");
+  await portal.getByText("Earlier version restored for review.").waitFor();
+  await click(staff, "Refresh workspace");
+  await button(staff,"Preview Payslip · v1").waitFor();
   assert.ok(await button(staff,"Export review pack").isDisabled());
   assert.ok([403,404,409].includes((await staff.request.get(packPath)).status()));
   await staff.getByRole("link", exact("Home")).click();
@@ -267,6 +281,7 @@ async function journey(browser, env) {
   await dialog.getByLabel("Case reference").fill("DEMO-002");
   await dialog.getByLabel("Email address").fill("review@example.test");
   await click(dialog, "Create case");
+  await staff.waitForURL(url => url.pathname.startsWith(home + "/"));
   await text(staff, "Checklist pending");
   await click(staff, "Confirm checklist");
   await text(staff,"0/3");
@@ -298,6 +313,47 @@ async function journey(browser, env) {
   assert.equal(inbox.length,1);
   assert.equal(inbox[0].status,"DELIVERED");
   assert.ok(inbox[0].text.startsWith("Thank you.") && !inbox[0].text.includes("/intake#"));
+  check("guided intake, personalized checklist and assigned-case assistant");
+  await staff.getByRole("link", exact("Home")).click();
+  await click(staff, "New case");
+  await dialog.getByLabel("Applicant name").fill("Sam Tan");
+  await dialog.getByLabel("Case reference").fill("DEMO-003");
+  await dialog.getByLabel("Email address").fill("sam@example.test");
+  await click(dialog, "Create case");
+  await click(staff, "Create questionnaire link");
+  const invite = await dialog.getByLabel("Questionnaire link").inputValue();
+  await click(dialog, "Done");
+  check("switch from the upload to a questionnaire in the same tab");
+  await portal.goto(invite);
+  await portal.getByLabel("Current employer").fill("Example Studio");
+  assert.equal(new URL(portal.url()).hash, "");
+  assert.equal(await portal.getByLabel("Passport sample").count(), 0);
+  await portal.getByLabel("Job title").fill("Designer");
+  await portal.getByLabel(/previous name/).selectOption("yes");
+  await portal.getByLabel(/changed employers/).selectOption("no");
+  await portal.getByLabel(/need translation/).selectOption("no");
+  await noOverflow(portal);
+  await click(portal, "Send answers for review");
+  await portal.getByText(/Answers received/).waitFor();
+  await click(staff, "Refresh workspace");
+  await text(staff, "Designer · Example Studio");
+  await text(staff, "Name change record");
+  await click(staff, "Confirm checklist");
+  await text(staff, "0/4");
+  await click(staff, "Schedule draft");
+  await click(staff, "Cancel schedule");
+  await button(staff, "Schedule draft").waitFor();
+  await staff.getByRole("link", exact("Home")).click();
+  const assistant = staff.getByRole("region", exact("Case assistant"));
+  await click(assistant, "Follow up today");
+  await assistant.getByRole("link").filter({hasText:"DEMO-003"}).waitFor();
+  await assistant.getByLabel("Ask about cases").fill("Which clients have outstanding documents?");
+  await click(assistant, "Ask");
+  await assistant.getByText(/Payslip, Name change record/).waitFor();
+  await snapshot(staff, "assistant");
+  await staff.setViewportSize({width:375, height:800});
+  await noOverflow(staff);
+  await snapshot(staff, "assistant-mobile");
   check("sign out");
   await click(staff,"Sign out");
   await staff.waitForURL(url => url.pathname === "/login");

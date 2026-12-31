@@ -11,6 +11,7 @@
  */
 
 export function isExecutionLabEnabled(): boolean {
+  if (process.env.NODE_ENV === "production") return false;
   const flag = process.env.EXECUTION_LAB_ENABLED;
   return flag === "true" || flag === "1";
 }

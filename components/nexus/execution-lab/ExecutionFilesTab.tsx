@@ -209,6 +209,7 @@ export default function ExecutionFilesTab({
     <div className="lab-files-container">
       {/* File Tree Sidebar */}
       <div className="lab-files-sidebar">
+        {statusMessage && <p role={statusMessage.error ? "alert" : "status"}>{statusMessage.text}</p>}
         <div className="lab-files-sidebar-head">
           <div className="lab-files-sidebar-title">
             <FolderOpen size={14} style={{ color: "#00E5FF" }} />

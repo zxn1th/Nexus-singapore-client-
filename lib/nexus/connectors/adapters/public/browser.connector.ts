@@ -338,7 +338,10 @@ export class DuckDuckGoBrowserConnector implements NexusConnector {
               content,
               characterCount: content.length,
               truncated,
-              ...(pageBasics ? { pageBasics } : {}),
+              ...(pageBasics ? {
+                pageBasics,
+                headingStatus: pageBasics.h1.length ? "H1 present in fetched HTML" : "No H1 in fetched HTML",
+              } : {}),
             },
             fetchedAt: new Date().toISOString(),
             isLive: true,

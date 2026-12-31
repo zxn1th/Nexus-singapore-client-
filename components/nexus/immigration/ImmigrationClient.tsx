@@ -11,7 +11,7 @@ import CaseReview from "./CaseReview";
 import s from "./workspace.module.css";
 
 type Props = {workspaceId: string; initialCaseId?: string};
-type Action = "create" | "checklist" | "confirm" | "link" | "revoke" | "verify" | "resolve" |
+type Action = "questionnaire" | "schedule" | "create" | "checklist" | "confirm" | "link" | "revoke" | "verify" | "resolve" |
   "transcribe" | "assign" | "draft" | "edit" | "approve" | "reject" | "cancel" | "retry" | "reconcile" | "export" | "settings";
 
 export type Controls = {

@@ -23,6 +23,7 @@ const {
   isSetupProviderType,
   normaliseKey,
   keyLooksLike,
+  keyFromClipboard,
   detectProviderFromKey,
   modelLabel,
   friendlyError,
@@ -98,10 +99,23 @@ check("each card recognises its own key shape and rejects the others", () => {
     }
   }
   assert.equal(keyLooksLike("GEMINI", `  "${FAKE.GEMINI}"\n`), true, "cleans before checking");
+  const authKey = "AQ.synthetic-authorization-format-only";
+  assert.equal(keyLooksLike("GEMINI", authKey), true);
+  assert.equal(detectProviderFromKey(' "' + authKey + '" '), "GEMINI");
+  assert.equal(keyLooksLike("ANTHROPIC", authKey), false);
   assert.equal(keyLooksLike("GEMINI", ""), false);
   assert.equal(keyLooksLike("GEMINI", "hello"), false);
   assert.equal(keyLooksLike("ANTHROPIC", "sk-or-v1-x"), false, "sk-or- is OpenRouter, not Claude");
   assert.equal(keyLooksLike("OPENAI_COMPATIBLE", "anything"), true, "no rule, no warning");
+});
+
+check("manual and clipboard entry accept both Gemini formats and ignore unrelated clipboard text", () => {
+  for (const key of [FAKE.GEMINI, "AQ.example-test-credential-only"]) {
+    assert.equal(keyLooksLike("GEMINI", key), true);
+    assert.equal(keyFromClipboard("GEMINI", "  " + key + "\n"), key);
+    assert.equal(keyFromClipboard("ANTHROPIC", key), null);
+    assert.equal(keyFromClipboard("GEMINI", key + " unrelated text"), null);
+  }
 });
 
 check("a key from the wrong service is spotted so the wizard can offer to switch cards", () => {

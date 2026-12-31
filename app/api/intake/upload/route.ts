@@ -16,7 +16,7 @@ export const POST = (req: Request) =>
     const { g, items } = await checkSession(prisma, session);
     limit("upload-" + g.id, 24);
     const itemId = new URL(req.url).searchParams.get("itemId") || "";
-    ensure(items.some((i) => i.id === itemId));
+    ensure(itemId === "auto" ? items.length > 0 : items.some((i) => i.id === itemId));
     const filename = decodeURIComponent(req.headers.get("x-file-name") || "");
     return upload(
       session,
@@ -25,5 +25,6 @@ export const POST = (req: Request) =>
       await bounded(req, MAX_EVIDENCE_BYTES),
       filename,
       req.headers.get("content-type") || "",
+      req.headers.get("x-restore-token") || undefined,
     );
   });

@@ -27,6 +27,7 @@ require.cache[require.resolve("server-only")] = { exports: {} };
 require.cache[require.resolve("next/headers")] = { exports: { cookies: async () => cookies } };
 const { NextRequest } = require("next/server");
 const { prisma: db } = require("../lib/prisma.ts");
+const { hashPassword } = require("../lib/auth/password.ts");
 const { SESSION_COOKIE, signServerSession } = require("../lib/auth/server.ts");
 const agents = require("../lib/workspaces/agent.service.ts");
 const { executeNexusCommand } = require("../lib/nexus/orchestration/service.ts");
@@ -68,6 +69,7 @@ async function request(handler, params, body, expected = 200, from = origin) {
 function account(name, isAdmin = false) {
   return db.user.create({ data: {
     email: name + "@nexus.test", firebaseUid: "fixture-" + name, isAdmin,
+    passwordHash: hashPassword("synthetic-local-password"),
     accessStatus: "ACTIVE", subscriptionStatus: "ACTIVE", settings: { create: {} },
     subscriptionExpiresAt: new Date(Date.now() + 86_400_000),
   } });
@@ -219,10 +221,11 @@ try {
   assert.ok(!(await list(owner)).some(row => row.id === deployment.id));
   assert.equal((await readAgent()).status, "RETIRED");
   await db.workspace.update({ where: { id: workspaceId }, data: { status: "ARCHIVED" } });
+  await request(workflows.GET, params, undefined, 409);
   await request(vault.POST, params, youtube, 409);
   await request(configure.POST, target, newSettings, 409);
   await request(test.POST, target, {}, 409);
-  await assert.rejects(agents.pauseDeployment(workspaceId, deployment.id, owner.id), { statusCode: 409 });
+  await assert.rejects(agents.pauseDeployment(workspaceId, deployment.id, owner.id), { status: 409, code: "WORKSPACE_ARCHIVED" });
   await db.workspace.update({ where: { id: workspaceId }, data: { status: "SUSPENDED" } });
   await request(workflows.GET, params, undefined, 403);
   await request(vault.GET, params, undefined, 403);

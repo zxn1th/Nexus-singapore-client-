@@ -30,7 +30,8 @@ export interface AgentRunOutput {
 export async function synthesizeAgentResults(
   userCommand: string,
   agentOutputs: AgentRunOutput[],
-  workspaceId?: string
+  workspaceId?: string,
+  signal?: AbortSignal
 ): Promise<SynthesisResult> {
   let provider: {
     generateStructured(messages: ModelMessage[], options: GenerateStructuredOptions<SynthesisResult>): Promise<{ data: SynthesisResult }>;
@@ -44,7 +45,7 @@ export async function synthesizeAgentResults(
           try {
             const res = await runtime.adapter.generate(
               messages,
-              { model: runtime.model, temperature: options.temperature, responseFormat: "json", timeoutMs: 90000 },
+              { signal, model: runtime.model, temperature: options.temperature, responseFormat: "json", timeoutMs: 90000 },
               runtime.config
             );
             const jsonMatch = res.text.match(/```json\s*([\s\S]*?)\s*```/) || res.text.match(/\{[\s\S]*\}/);
@@ -52,6 +53,7 @@ export async function synthesizeAgentResults(
             const parsed = JSON.parse(jsonStr);
             return { data: options.schema.parse(parsed) };
           } catch (synthErr) {
+            signal?.throwIfAborted();
             console.warn("[NEXUS Synthesizer] Primary provider timed out or failed, passing agent outputs through unsynthesized:", synthErr);
             // Never replace real agent work with a placeholder: concatenate what the agents produced.
             const sections = agentOutputs
@@ -106,10 +108,11 @@ ${JSON.stringify(formattedAgentOutputs, null, 2)}
   ];
 
   try {
+    signal?.throwIfAborted();
     const res = await provider.generateStructured(
       messages,
       {
-
+        signal,
         schema: SynthesisResultSchema,
         temperature: 0.2,
         schemaName: "SynthesisResult",
@@ -117,6 +120,7 @@ ${JSON.stringify(formattedAgentOutputs, null, 2)}
     );
     return res.data;
   } catch (error) {
+    signal?.throwIfAborted();
     console.error("[NEXUS Synthesizer] Structured synthesis failed, building deterministic fallback:", error);
     const unified = agentOutputs
       .map((o) => `### ${o.agentName} (${o.roleDescription})\n${o.result.content}`)

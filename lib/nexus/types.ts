@@ -56,7 +56,7 @@ export interface Execution {
   command: string;
   kind: "attention" | "sales" | "launch" | "personal" | "travel";
   phase: Phase;
-  status?: "RUNNING" | "NEEDS_APPROVAL" | "VERIFIED" | "COMPLETED" | "FAILED" | "BLOCKED";
+  status?: "RUNNING" | "NEEDS_APPROVAL" | "VERIFIED" | "COMPLETED" | "FAILED" | "BLOCKED" | "CANCELLED" | "STOP_REQUESTED" | "REVIEW_REQUIRED" | "NEEDS_INFORMATION" | "REQUIRES_CONNECTOR" | "PREPARED_ACTION" | "CAPABILITY_MISMATCH";
   label: string;
   startedAt: string;
   agentIds: string[];

@@ -37,6 +37,8 @@ export interface ConnectorToolDefinition<TInput = Record<string, unknown>, TOutp
   outputSchema?: z.ZodType<TOutput>;
   /** Extra per-call approval rule on top of the actionClass/riskLevel policy (e.g. only when attendees are invited). */
   approvalWhen?: (input: TInput) => boolean;
+  /** Read-only preparation of the exact terms a person will be asked to approve. */
+  prepareApproval?: (context: ConnectorExecutionContext, input: TInput) => Promise<{ input: TInput; summary: string }>;
 }
 
 export interface ConnectorExecutionContext {

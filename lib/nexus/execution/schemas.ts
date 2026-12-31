@@ -43,6 +43,7 @@ export interface AgentExecutionContext {
 }
 
 export interface AgentExecutionInput {
+  usage?: import("./run-usage").RunUsage;
   deploymentId: string;
   agentKey: string;
   agentName: string;
@@ -54,6 +55,8 @@ export interface AgentExecutionInput {
   recentHistory?: Array<{ role: "user" | "nexus" | "agent"; content: string }>;
   userId?: string;
   commandId?: string;
+  agentRunId?: string;
+  signal?: AbortSignal;
   conversationId?: string;
   /** Reports the full tool key list the run may call (built-ins + connector tools) */
   onToolsResolved?: (toolKeys: string[]) => void;

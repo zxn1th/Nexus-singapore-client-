@@ -1,4 +1,5 @@
 "use client";
+import { formatStripeAmount, formatStripeTotals, type CurrencyTotals } from "@/lib/stripe/amounts";
 import { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
 import {
@@ -43,6 +44,7 @@ interface OverviewStats {
   activeTrials?: number;
   expiredTrials?: number;
   totalRevenueCents?: number;
+  revenueByCurrency?: CurrencyTotals;
   totalPaidInvoicesCount?: number;
   stripePayingUsersCount?: number;
 }
@@ -81,6 +83,7 @@ interface AdminUserRow {
   stripeCurrentPeriodEnd?: string | null;
   stripeCancelAtPeriodEnd?: boolean;
   totalPaidCents?: number;
+  paidByCurrency?: CurrencyTotals;
   stripeInvoices?: AdminStripeInvoice[];
 }
 
@@ -202,7 +205,6 @@ export default function AdminDashboard({ adminEmail, adminUid }: AdminDashboardP
   const [actionReason, setActionReason] = useState("");
   const [extendHours, setExtendHours] = useState(72);
   const [renewType, setRenewType] = useState<"1m" | "3m" | "6m" | "12m" | "lifetime" | "custom">("1m");
-  const [renewMonths, setRenewMonths] = useState<number>(1);
   const [renewCustomExpiry, setRenewCustomExpiry] = useState<string>("");
   const [isExecutingAction, setIsExecutingAction] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -498,7 +500,6 @@ export default function AdminDashboard({ adminEmail, adminUid }: AdminDashboardP
       setActionReason("");
       setExtendHours(72);
       setRenewType("1m");
-      setRenewMonths(1);
       setRenewCustomExpiry("");
       // Refresh stats & table
       void fetchStats();
@@ -966,7 +967,7 @@ export default function AdminDashboard({ adminEmail, adminUid }: AdminDashboardP
               </div>
             </div>
             <div style={{ fontSize: "28px", fontWeight: 800, margin: "10px 0 4px", color: "#6ee7b7", letterSpacing: "-0.02em" }}>
-              {loadingStats ? "..." : `$${(((stats?.totalRevenueCents ?? 0) / 100).toFixed(2))}`}
+              {loadingStats ? "..." : formatStripeTotals(stats?.revenueByCurrency ?? { USD: stats?.totalRevenueCents ?? 0 })}
             </div>
             <span style={{ fontSize: "11px", color: "#a7f3d0" }}>
               {stats?.totalPaidInvoicesCount ?? 0} paid transactions · {stats?.stripePayingUsersCount ?? 0} active subs
@@ -1516,7 +1517,7 @@ export default function AdminDashboard({ adminEmail, adminUid }: AdminDashboardP
 
                           {/* Total Paid Column */}
                           <td style={{ padding: "14px 20px", fontSize: "12px" }}>
-                            {(u.totalPaidCents || 0) > 0 ? (
+                            {Object.keys(u.paidByCurrency ?? {}).length || (u.totalPaidCents || 0) > 0 ? (
                               <span
                                 style={{
                                   fontWeight: 700,
@@ -1528,7 +1529,7 @@ export default function AdminDashboard({ adminEmail, adminUid }: AdminDashboardP
                                   display: "inline-block",
                                 }}
                               >
-                                ${((u.totalPaidCents || 0) / 100).toFixed(2)}
+                                {formatStripeTotals(u.paidByCurrency ?? { USD: u.totalPaidCents ?? 0 })}
                               </span>
                             ) : (
                               <span style={{ color: "#6b7280" }}>$0.00</span>
@@ -1954,7 +1955,7 @@ export default function AdminDashboard({ adminEmail, adminUid }: AdminDashboardP
                           {/* Amount */}
                           <td style={{ padding: "14px 20px" }}>
                             <div style={{ fontSize: "15px", fontWeight: 800, color: isPaid ? "#34d399" : "#ffffff" }}>
-                              ${((inv.amountPaidCents || 0) / 100).toFixed(2)} <span style={{ fontSize: "11px", fontWeight: 600, color: "#9ca3af" }}>{inv.currency.toUpperCase()}</span>
+                              {formatStripeAmount(inv.amountPaidCents, inv.currency)}
                             </div>
                             <div style={{ fontSize: "11px", color: "#6b7280", marginTop: "2px" }}>
                               NEXUS Monthly ($29)
@@ -2984,7 +2985,7 @@ export default function AdminDashboard({ adminEmail, adminUid }: AdminDashboardP
                             >
                               <div>
                                 <div style={{ color: "#f3f4f6", fontWeight: 600 }}>
-                                  ${(inv.amountPaidCents / 100).toFixed(2)} {inv.currency.toUpperCase()}
+                                  {formatStripeAmount(inv.amountPaidCents, inv.currency)}
                                 </div>
                                 <div style={{ color: "#716585", fontSize: "10px" }}>
                                   {new Date(inv.paidAt || inv.createdAt).toLocaleDateString()} · {inv.stripeInvoiceId.slice(0, 14)}...
@@ -3386,7 +3387,6 @@ export default function AdminDashboard({ adminEmail, adminUid }: AdminDashboardP
                       type="button"
                       onClick={() => {
                         setRenewType(opt.id as "1m" | "3m" | "6m" | "12m" | "lifetime" | "custom");
-                        if (opt.months > 0) setRenewMonths(opt.months);
                       }}
                       style={{
                         padding: "8px 6px",

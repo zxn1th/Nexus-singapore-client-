@@ -1,3 +1,4 @@
+import { validateAndNormalizeBaseUrl } from "../security";
 import type { AIProvider, GenerateOptions, GenerateResult, GenerateStructuredOptions, GenerateStructuredResult, ModelMessage } from "../types";
 
 export class OpenAICompatibleProvider implements AIProvider {
@@ -29,20 +30,21 @@ export class OpenAICompatibleProvider implements AIProvider {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const url = `${this.baseUrl.replace(/\/+$/, "")}/chat/completions`;
+      const url = `${validateAndNormalizeBaseUrl(this.baseUrl, { allowLocalhost: true })}/chat/completions`;
       const response = await fetch(url, {
         method: "POST",
+        redirect: "error",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${this.apiKey}`,
         },
         body: JSON.stringify(payload),
-        signal: controller.signal,
+        signal: options?.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal,
       });
 
       if (!response.ok) {
-        const errorText = await response.text().catch(() => "");
-        throw new Error(`[OPENAI API ERROR] HTTP ${response.status}: ${errorText.slice(0, 300)}`);
+        void response.body?.cancel();
+        throw new Error(`The AI provider returned HTTP ${response.status}.`);
       }
 
       const data = (await response.json()) as {

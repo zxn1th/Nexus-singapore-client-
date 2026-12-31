@@ -6,7 +6,7 @@ import {
   ConnectorToolResult,
   ConnectorConnectionTestResult,
 } from "../../core/types";
-import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { confirmedReceipt, connectorFetch, ConnectorHttpError } from "../../core/http-client";
 import { errorMessage } from "@/lib/error-message";
 import { errorNumber, errorString } from "@/lib/error-details";
 
@@ -25,7 +25,7 @@ const phoneDetails = z.object({
   quality_rating: z.string().optional(),
   code_verification_status: z.string().optional(),
 });
-const messageReceipt = z.object({ messages: z.array(z.object({ id: z.string() })).optional() });
+const messageReceipt = z.object({ messages: z.array(z.object({ id: z.string().trim().min(1) })).min(1) });
 
 export class WhatsAppBusinessConnector implements NexusConnector {
   readonly key = "whatsapp_business";
@@ -199,11 +199,11 @@ export class WhatsAppBusinessConnector implements NexusConnector {
 
           if (!res.ok) throw new ConnectorHttpError(res.status, "SEND_FAILED", "Failed to send template message.");
 
-          const data = messageReceipt.safeParse(await res.json().catch(() => null)).data;
+          const data = await confirmedReceipt(res, messageReceipt, "WhatsApp");
           return {
             success: true,
             status: "SUCCESS",
-            data: { messageId: data?.messages?.[0]?.id, status: "SENT" },
+            data: { messageId: data.messages[0].id, status: "SENT" },
             fetchedAt: new Date().toISOString(),
             isLive: true,
           };
@@ -244,11 +244,11 @@ export class WhatsAppBusinessConnector implements NexusConnector {
 
           if (!res.ok) throw new ConnectorHttpError(res.status, "SEND_FAILED", "Failed to send WhatsApp message.");
 
-          const data = messageReceipt.safeParse(await res.json().catch(() => null)).data;
+          const data = await confirmedReceipt(res, messageReceipt, "WhatsApp");
           return {
             success: true,
             status: "SUCCESS",
-            data: { messageId: data?.messages?.[0]?.id, status: "SENT" },
+            data: { messageId: data.messages[0].id, status: "SENT" },
             fetchedAt: new Date().toISOString(),
             isLive: true,
           };

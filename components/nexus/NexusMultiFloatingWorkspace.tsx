@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 import type { Artifact, ToolRouteItem } from "@/lib/nexus/types";
 import { buildConnectorChips, hasSucceededToolCall, toolRouteStatus, type ConnectorChip } from "@/lib/nexus/tool-routes";
-import { decidePendingAction, describeDecidedAction, executionAfterDecision } from "@/lib/nexus/pending-approval-client";
+import { decidePendingAction, describeDecidedAction, decisionUpdate } from "@/lib/nexus/pending-approval-client";
 
 const APPROVAL_OUTCOME_VISIBLE_MS = 2000;
 
@@ -400,10 +400,9 @@ export default function NexusMultiFloatingWorkspace() {
   }, [elapsedMs]);
 
   // Real backend execution status flags
-  const isExecuting = Boolean(execution && !["complete", "rejected"].includes(execution.phase));
+  const isExecuting = Boolean(execution && !["complete", "rejected", "review"].includes(execution.phase));
   const isRealApprovalRequired = Boolean(execution?.pendingApproval && execution.pendingApproval.pendingActionId);
   const hasSucceededToolRoute = hasSucceededToolCall(execution?.toolRoutes);
-  const hasRealDeliverables = Boolean(execution?.artifacts && execution.artifacts.length > 0);
   const connectorChips = buildConnectorChips(execution?.availableConnectors, execution?.toolRoutes);
   const hiddenConnectorChips = connectorChips.slice(MAX_CONNECTOR_CHIPS);
 
@@ -461,12 +460,10 @@ export default function NexusMultiFloatingWorkspace() {
     try {
       const action = await decidePendingAction({ workspaceId: execution.workspaceId, pendingActionId, decision });
       const outcome = describeDecidedAction(action);
-      setApprovalFeedback(outcome.ok ? outcome.message : `Error: ${outcome.message}`);
+      setApprovalFeedback(outcome.message);
       // Leave the outcome on screen briefly, then close the approval panel.
       setTimeout(() => {
-        useNexus.setState((s) => ({
-          execution: s.execution ? executionAfterDecision(s.execution, decision, outcome.message) : null,
-        }));
+        useNexus.setState(s => decisionUpdate(s.execution, action));
         setApprovalFeedback(null);
       }, APPROVAL_OUTCOME_VISIBLE_MS);
     } catch (err) {
@@ -1375,6 +1372,17 @@ export default function NexusMultiFloatingWorkspace() {
             )}
 
             <div className="approval-btn-row">
+              <button
+                className="approval-dismiss-btn"
+                disabled={approvalResolving || Boolean(approvalFeedback) || !execution.result}
+                onClick={() => useNexus.setState({
+                  execution: { ...execution, phase: "complete", pendingApproval: null },
+                  agentWorkspaceOpen: false,
+                  resultWindowOpen: true,
+                })}
+              >
+                Review later
+              </button>
               <button
                 className="approval-dismiss-btn"
                 disabled={approvalResolving || Boolean(approvalFeedback && !approvalFeedback.startsWith("Error"))}

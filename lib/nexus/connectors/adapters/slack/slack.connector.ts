@@ -6,7 +6,7 @@ import {
   ConnectorToolResult,
   ConnectorConnectionTestResult,
 } from "../../core/types";
-import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { confirmedReceipt, connectorFetch, ConnectorHttpError } from "../../core/http-client";
 import { errorMessage } from "@/lib/error-message";
 import { errorNumber, errorString } from "@/lib/error-details";
 
@@ -286,8 +286,11 @@ export class SlackConnector implements NexusConnector {
 
           if (!res.ok) throw new ConnectorHttpError(res.status, "POST_FAILED", "Failed to post Slack message.");
 
-          const data = (await res.json()) as SlackResponse<{ channel: string; ts: string }>;
-          if (!data.ok) throw new Error(data.error || "Slack chat.postMessage failed.");
+          const data = await confirmedReceipt(res, z.discriminatedUnion("ok", [
+            z.object({ ok: z.literal(true), channel: z.string().trim().min(1), ts: z.string().trim().min(1) }),
+            z.object({ ok: z.literal(false) }),
+          ]), "Slack");
+          if (!data.ok) throw new ConnectorHttpError(422, "POST_FAILED", "Slack declined the post.");
 
           return {
             success: true,

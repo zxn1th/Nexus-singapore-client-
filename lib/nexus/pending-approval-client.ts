@@ -5,12 +5,13 @@
  */
 
 import type { Execution } from "./types";
+import type { PendingActionStatus } from "./connectors/pending-actions";
 
 export type ApprovalDecision = "APPROVE" | "REJECT";
 
 export interface DecidedPendingAction {
   id: string;
-  status: "PENDING" | "APPROVED" | "REJECTED" | "EXECUTED" | "FAILED" | "EXPIRED";
+  status: PendingActionStatus;
   summary: string;
   errorMessage: string | null;
 }
@@ -42,6 +43,11 @@ export function describeDecidedAction(action: DecidedPendingAction): { ok: boole
       return { ok: true, message: "Approved. The action ran." };
     case "REJECTED":
       return { ok: true, message: "Cancelled. Nothing was sent or changed." };
+    case "REVIEW_REQUIRED":
+      return { ok: false, message: "The provider outcome is unknown. Check the connected service, then record the outcome in Approvals. Do not send again." };
+    case "EXECUTING":
+    case "APPROVED":
+      return { ok: false, message: "The action is still being processed. Check Approvals before retrying." };
     case "FAILED":
       return { ok: false, message: `Approved, but it did not go through: ${action.errorMessage || "the provider did not confirm it."}` };
     default:
@@ -50,14 +56,30 @@ export function describeDecidedAction(action: DecidedPendingAction): { ok: boole
 }
 
 /** The execution once its approval is decided: the approval prompt closes; a cancel stops the run. */
-export function executionAfterDecision(execution: Execution, decision: ApprovalDecision, message: string): Execution {
-  if (decision === "APPROVE") return { ...execution, pendingApproval: null, label: message };
+export function executionAfterDecision(execution: Execution, action: DecidedPendingAction): Execution {
+  // A delayed response must never resolve a different command's approval.
+  if (execution.pendingApproval?.pendingActionId !== action.id || action.status === "PENDING") return execution;
+  const { message } = describeDecidedAction(action);
+  const completed = action.status === "EXECUTED";
+  if (["REVIEW_REQUIRED", "EXECUTING", "APPROVED"].includes(action.status)) {
+    // End the inline prompt so the worker cannot re-approve an uncertain send.
+    return { ...execution, phase: "complete", status: "REVIEW_REQUIRED", label: message, result: message, pendingApproval: null };
+  }
   return {
     ...execution,
-    phase: "rejected",
-    status: "BLOCKED",
-    label: "Cancelled by User",
-    result: "Action cancelled: nothing was sent or changed.",
+    phase: completed ? "complete" : "rejected",
+    status: completed ? "COMPLETED" : action.status === "REJECTED" ? "CANCELLED" : "FAILED",
+    label: message,
+    result: message,
     pendingApproval: null,
   };
+}
+
+/** A late provider response must never open a result over a newer command. */
+export function decisionUpdate(current: Execution | null, action: DecidedPendingAction) {
+  if (!current || current.pendingApproval?.pendingActionId !== action.id) return {};
+  const execution = executionAfterDecision(current, action);
+  return execution.status === "REVIEW_REQUIRED"
+    ? { execution, resultWindowOpen: true, resultWindowMinimized: false, agentWorkspaceOpen: false }
+    : { execution };
 }

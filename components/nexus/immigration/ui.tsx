@@ -94,7 +94,7 @@ export function Dialog({title, children, close, busy, wide, error}: {
   </dialog>;
 }
 
-export function CopyLink({link}: {link: string}) {
+export function CopyLink({link, questionnaire}: {link: string; questionnaire?: boolean}) {
   const [result, setResult] = useState("");
   const input = useRef<HTMLInputElement>(null);
   async function copy() {
@@ -108,7 +108,7 @@ export function CopyLink({link}: {link: string}) {
   }
   return <div className={s.stackSmall}>
     <div className={s.linkBar}>
-      <input aria-label="Upload link" ref={input} value={link} readOnly onFocus={e => e.currentTarget.select()}/>
+      <input aria-label={questionnaire ? "Questionnaire link" : "Upload link"} ref={input} value={link} readOnly onFocus={e => e.currentTarget.select()}/>
       <button className={s.secondary} onClick={copy}><Copy size={16}/>Copy link</button>
     </div>
     {result && <span role="status" className={s.hint}>{result === "Copied" && <Check size={15}/>}{result}</span>}

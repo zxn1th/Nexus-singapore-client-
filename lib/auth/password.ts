@@ -23,3 +23,15 @@ export function verifyPassword(password: string, storedHash: string): boolean {
     return false;
   }
 }
+
+/** Keep the request thread available while verifying a local password. */
+export function verifyLoginPassword(password: string, storedHash: string): Promise<boolean> {
+  const [salt, key] = storedHash.split(":");
+  if (!salt || !key || !/^[a-f0-9]{128}$/.test(key)) return Promise.resolve(false);
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, 64, (error, derived) => {
+      if (error) reject(error);
+      else resolve(crypto.timingSafeEqual(derived, Buffer.from(key, "hex")));
+    });
+  });
+}

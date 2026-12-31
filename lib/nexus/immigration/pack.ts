@@ -49,6 +49,7 @@ export async function documentRead(
   page?: number,
 ) {
   const doc = await prisma.caseDocument.findFirst({
+    include: { item: { select: { label: true } } },
     where: {
       workspaceId,
       id,
@@ -70,7 +71,8 @@ export async function documentRead(
       mime: doc.mime,
     };
   }
-  return { data, mime: doc.mime };
+  const label = doc.item.label.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 50);
+  return { data, mime: doc.mime, filename: `${label}-v${doc.version}-${doc.id}` };
 }
 
 function manifest(c: RecordData, actorId: string) {
@@ -124,6 +126,7 @@ function manifest(c: RecordData, actorId: string) {
   return {
     reference: c.reference,
     applicant: c.applicant,
+    profile: c.intakeProfile,
     revision: c.revision,
     createdAt: new Date().toISOString(),
     actorId,
@@ -228,10 +231,22 @@ export async function downloadPack(
     "OPTIONAL ITEMS",
     ...m.nonblocking,
   );
+  const letter = [
+    "DRAFT · Consultant review required", "",
+    "Re: " + m.applicant + " · " + m.reference,
+    "Singapore permanent residence application", "",
+    "Dear Reviewing Officer,", "",
+    "Please find the supporting documents for " + m.applicant + " listed below.",
+    "The documents relate to an individual Employment Pass holder’s application for permanent residence.", "",
+    ...m.documents.map((doc, index) => (index + 1) + ". " + doc.item),
+    "", "Please contact [consultant contact] if you need any further information.",
+    "", "Yours faithfully,", "[Consultant name and firm]",
+  ];
   return {
     revision: m.revision,
     bytes: zip([
       { path: "INDEX.txt", content: index.join("\n") },
+      { path: "cover-letter.txt", content: letter.join("\n") },
       { path: "draft.txt", content: draft.join("\n") },
       { path: "evidence.json", content: JSON.stringify(m, null, 2) },
     ]),

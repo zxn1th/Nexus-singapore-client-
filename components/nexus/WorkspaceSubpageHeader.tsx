@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { customerProduct } from "@/lib/nexus/customer-work/products";
 import { featureAvailable } from "@/lib/nexus/product-profile";
 import Link from "next/link";
 import { LayoutGrid, Bot, Brain, Briefcase, Building2, Cpu, FileText, HardHat, Landmark, PackageSearch, Plug, Rocket, Settings, ShieldCheck, ShoppingCart, Sparkles, Sun, Users, Workflow } from "lucide-react";
@@ -49,7 +50,7 @@ function useRealEstateVisible(workspaceId: string): boolean {
 }
 
 type WorkspaceSection =
-  | "setup" | "today" | "systems" | "workforce" | "catalogue" | "ai" | "connections"
+  | "customers" | "setup" | "today" | "systems" | "workforce" | "catalogue" | "ai" | "connections"
   | "approvals" | "members" | "settings" | "second-brain" | "packs" | "boardroom"
   | "product-finder" | "real-estate" | "invoices" | "shopping" | "safety";
 
@@ -71,6 +72,7 @@ export default function WorkspaceSubpageHeader({
 
   const navItems = [
     { id: "today", label: "Today", icon: Sun },
+    ...(!isPersonal && ["OWNER", "ADMIN"].includes(workspace.role) ? [{ id: "customers", label: "Customer work", icon: Briefcase }] : []),
     { id: "workforce", label: "AI Workforce", icon: Bot },
     { id: "catalogue", path: "workforce/catalogue", label: "Agent Catalogue", icon: Sparkles },
     { id: "connections", label: "Integrations", icon: Plug },
@@ -128,7 +130,7 @@ export default function WorkspaceSubpageHeader({
       <div className="subpage-nav-left">
         <Link href="/app?all=1" className="subpage-nav-brand" aria-label="All workspaces">
           <NexusMark size={22} />
-          <span>NEXUS</span>
+          <span>{customerProduct().speciality ? customerProduct().brand : "NEXUS"}</span>
         </Link>
         <span className="subpage-nav-divider" aria-hidden="true">/</span>
         <Link href={prefix} className="subpage-nav-workspace" title="Open workspace home">

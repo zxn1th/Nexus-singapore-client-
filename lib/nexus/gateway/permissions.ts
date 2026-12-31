@@ -159,8 +159,7 @@ const AGENT_KEY_TO_POLICY: Record<string, string> = {
 
 export function checkAgentPermission(
   agentKey: string,
-  connectorKey: string,
-  action?: string
+  connectorKey: string
 ): { permitted: boolean; reason?: string } {
   // Exact key normalization and lookup (no fuzzy substring matching)
   const normKey = agentKey.toLowerCase().replace(/-/g, "_");

@@ -35,15 +35,18 @@ export async function POST(
     const { workspaceId } = await context.params;
     await requireWorkspaceAccess(user.id, workspaceId);
 
-    const formData = await req.formData();
-    const file = formData.get("file") as File | null;
-    const collection = (formData.get("collection") as string) || "Uploaded Documents";
-    const tagsRaw = formData.get("tags") as string | null;
-    const tags = tagsRaw ? tagsRaw.split(",").map((t) => t.trim()).filter(Boolean) : [];
-
-    if (!file) {
-      return NextResponse.json({ error: "No file provided in form-data" }, { status: 400 });
+    const bytes = Number(req.headers.get("content-length"));
+    if (!Number.isSafeInteger(bytes) || bytes < 1) return NextResponse.json({ error: "Missing upload length." }, { status: 411 });
+    if (bytes > MAX_FILE_SIZE_BYTES + 65536) return NextResponse.json({ error: "The upload is too large." }, { status: 413 });
+    const formData = await req.formData().catch(() => null);
+    const file = formData?.get("file");
+    const collection = formData?.get("collection") || "Uploaded Documents";
+    const tagsRaw = formData?.get("tags") || "";
+    if (!(file instanceof File) || file.size === 0 || formData?.getAll("file").length !== 1 ||
+        typeof collection !== "string" || collection.length > 200 || typeof tagsRaw !== "string" || tagsRaw.length > 2000) {
+      return NextResponse.json({ error: "Choose one nonempty document and check the collection and tags." }, { status: 400 });
     }
+    const tags = tagsRaw.split(",").map(t => t.trim()).filter(Boolean);
 
     if (file.size > MAX_FILE_SIZE_BYTES) {
       return NextResponse.json(
@@ -54,7 +57,7 @@ export async function POST(
 
     const fileName = file.name || "document.txt";
     const ext = fileName.split(".").pop()?.toLowerCase() || "";
-    const format = SUPPORTED_EXTENSIONS[ext];
+    const format = Object.hasOwn(SUPPORTED_EXTENSIONS, ext) ? SUPPORTED_EXTENSIONS[ext] : undefined;
 
     if (!format) {
       return NextResponse.json(

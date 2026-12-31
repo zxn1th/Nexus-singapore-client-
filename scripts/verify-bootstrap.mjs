@@ -57,6 +57,13 @@ try {
   fs.writeFileSync(sqlitePath(empty), "");
   migrateDatabase(empty);
   assert.equal(await ready(empty), true);
+  sql(empty, db => db.exec(`INSERT INTO "_prisma_migrations" (id, checksum, migration_name, finished_at)
+    VALUES ('future', 'future-checksum', '99999999999999_future', CURRENT_TIMESTAMP)`));
+  assert.equal(await ready(empty), false, "a newer database blocks an older server");
+  sql(empty, db => db.exec(`UPDATE "_prisma_migrations" SET rolled_back_at=CURRENT_TIMESTAMP WHERE id='future'`));
+  assert.equal(await ready(empty), true, "rolled back migrations are excluded");
+  sql(empty, db => db.exec(`UPDATE "_prisma_migrations" SET checksum='changed' WHERE rolled_back_at IS NULL`));
+  assert.equal(await ready(empty), false, "a changed migration blocks readiness");
   assert.deepEqual(migrateDatabase(fresh), { addedColumns: [], rebuiltIndex: false });
   prismaCli(["migrate", "diff", "--from-url", fresh, "--to-schema-datamodel", "prisma/schema.prisma", "--exit-code"], fresh);
   console.log("PASS · missing parent, empty file, repeat, environment preservation and zero schema drift");
@@ -99,6 +106,29 @@ try {
   fs.copyFileSync(sqlitePath(backup), sqlitePath(old));
   assert.equal(await ready(old), true);
   console.log("PASS · legacy, preserved credentials, entitlement, two accounts, unique index, relationships and restore");
+
+  const billingUrl = urlFor("pre-billing.db");
+  const prior = path.join(dir, "pre-billing");
+  const billing = "20261229090000_billing_integrity";
+  for (const name of fs.readdirSync(history)) {
+    if (name < billing && /^\d/.test(name)) fs.cpSync(path.join(history, name), path.join(prior, name), { recursive: true });
+  }
+  runDesktop(billingUrl, prior);
+  sql(billingUrl, db => {
+    const add = db.prepare("INSERT INTO Invoice (id,workspaceId,number,customerName,itemsJson,total,issuedOn,dueOn,updatedAt) VALUES (?,?,'INV-001','Synthetic','[]',42.50,'2026-10-13','2026-10-30',CURRENT_TIMESTAMP)");
+    for (const id of ["a", "b", "c"]) add.run(id, id);
+    db.exec("INSERT INTO InvoiceSettings (workspaceId,businessName,proxyType,proxyValue,updatedAt) VALUES ('a','Demo A','MOBILE','+6591111111',CURRENT_TIMESTAMP), ('b','Demo B','UEN','201234567A',CURRENT_TIMESTAMP)");
+  });
+  assert.ok(runDesktop(billingUrl).applied.includes(billing));
+  sql(billingUrl, db => db.exec("UPDATE InvoiceSettings SET proxyValue='changed'"));
+  assert.deepEqual(runDesktop(billingUrl).applied, []);
+  sql(billingUrl, db => {
+    const rows = db.prepare("SELECT total,payeeJson FROM Invoice ORDER BY id").all();
+    assert.deepEqual(rows.map(row => row.total), [42.5, 42.5, 42.5]);
+    assert.deepEqual(rows.map(row => row.payeeJson && JSON.parse(row.payeeJson).proxyValue), ["+6591111111", "201234567A", null]);
+    assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+  });
+  console.log("PASS · existing invoices keep amounts and workspace payees through upgrade and restart, missing payee remains unset");
 
   const desktopUrl = urlFor("desktop.db");
   assert.ok(runDesktop(desktopUrl).applied.length > 0);

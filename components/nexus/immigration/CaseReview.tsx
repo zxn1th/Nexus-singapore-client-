@@ -7,6 +7,8 @@ import {
 import type { CaseDetail, Dashboard, Finding } from "@/lib/nexus/immigration/types";
 import type { Controls } from "./ImmigrationClient";
 import { Alert, CopyLink, dateTime, Dialog } from "./ui";
+import EmploymentReview from "./EmploymentReview";
+import { support } from "@/lib/nexus/immigration/profile";
 import { Progress, Status } from "./CaseList";
 import { ChecklistEditor, DocumentPreview, pageExcerpts } from "./Documents";
 import { AssignmentEditor, Reminders } from "./FollowUp";
@@ -14,7 +16,7 @@ import s from "./workspace.module.css";
 
 type Props = {detail: CaseDetail; data: Dashboard; ops: Controls};
 type Panel = "Documents" | "Findings" | "Reminders" | "History";
-type Modal = {type: "checklist" | "assign"} | {type: "link"; link: string; draft?: true} |
+type Modal = {type: "checklist" | "assign"} | {type: "link"; link: string; draft?: true; questionnaire?: true} |
   {type: "preview"; documentId: string; page: number} | {type: "resolve"; finding: Finding};
 
 const groups = {OFFICIAL: "Official", SUPPORTING: "Consultant request", OPTIONAL: "Optional"};
@@ -68,6 +70,11 @@ export default function CaseReview({data, detail: c, ops}: Props) {
       </div>
       <div className={s.inline}>
         {data.admin && <button className={s.secondary} onClick={() => open({type:"assign"})}><Users size={17}/>Manage staff</button>}
+        {c.canPrepare && !c.confirmed && c.checklistVersion === 1 && <button className={s.primary} disabled={ops.busy}
+          onClick={async () => {
+            const result = await ops.run("questionnaire");
+            if (result?.link) open({type:"link", link:result.link, questionnaire:true});
+          }}><Link2 size={17}/>Create questionnaire link</button>}
         {c.canPrepare && c.confirmed && <button className={s.primary} onClick={link} disabled={ops.busy}><Link2 size={17}/>Create upload link</button>}
       </div>
     </div>
@@ -117,6 +124,9 @@ export default function CaseReview({data, detail: c, ops}: Props) {
                   if (result?.link) open({type:"link", link:result.link});
                 }}>Create retry link for {item.label}</button></div>}
               </Alert>}
+              {current?.expiresOn && (c.expiredItems.includes(item.label)
+                ? <Alert>Expired on {current.expiresOn}. Request a replacement before verification.</Alert>
+                : <p className={s.hint}>Expiry date · {current.expiresOn}</p>)}
               {current && <div className={s.row}>
                 <button className={s.inlineLink} onClick={() => preview(current.id)}>
                   <FileSearch size={16}/>Preview {item.label} · v{current.version}<ChevronRight size={14}/>
@@ -178,6 +188,28 @@ export default function CaseReview({data, detail: c, ops}: Props) {
       <aside className={s.stack}>
         <section className={s.surface}>
           <div className={s.pad}>
+            <h3>Profile review</h3>
+            {c.profile ? <>
+              <p>{c.profile.occupation} · {c.profile.employer}</p>
+              <p className={s.hint}>Applicant supplied · Check against the employment letter.</p>
+              {data.localAI && c.canReview && relevant.some(i => i.label === "Employment letter" && i.documents.some(d => d.current)) &&
+                <EmploymentReview key={c.revision} item={c} base={ops.base} preview={preview}/>}
+              {support.map(([key, label, reason]) => {
+                if (!c.profile?.[key]) return null;
+                const item = relevant.find(i => i.label === label);
+                return <div key={key} className={s.stackSmall}>
+                  <strong>{reason}</strong>
+                  <p>{label} · {item ? c.confirmed ? item.status : "Proposed" : "Check checklist coverage"}</p>
+                </div>;
+              })}
+              {!support.some(([key]) => c.profile?.[key]) && <p>No additional records suggested by the questionnaire.</p>}
+            </> : <p>{!c.confirmed && c.checklistVersion === 1 ?
+              "Send a questionnaire before editing or confirming to tailor this checklist. You can also proceed manually." :
+              "No questionnaire on file. Check the employer, job title and document history manually."}</p>}
+          </div>
+        </section>
+        <section className={s.surface}>
+          <div className={s.pad}>
             <h3>Case actions</h3>
             {c.confirmed && missing.length > 0 && <p>Missing · {missing.map(item => item.label).join(", ")}</p>}
             <button className={s.shortcut} aria-label="Show discrepancies" aria-describedby="open-finding-count"
@@ -190,13 +222,28 @@ export default function CaseReview({data, detail: c, ops}: Props) {
               <MessageSquareText size={17}/>{activeReminder ? "Review reminder" : "Draft reminder"}<ChevronRight size={15}/>
             </button>}
             {c.reminders[0] && <button className={s.inlineLink} onClick={() => select("Reminders")}>Latest reminder · {c.reminders[0].status.toLowerCase()}</button>}
-            <p className={s.hint}>These actions use case records and templates. No AI connection required.</p>
+            {c.canPrepare && c.confirmed && (c.followUpAt ?
+              <div className={s.stackSmall}>
+                <p>Draft scheduled for {dateTime(c.followUpAt)} SGT</p>
+                <button className={s.inlineLink} disabled={ops.busy} onClick={() => ops.run("schedule", {hours:0})}>Cancel schedule</button>
+              </div> : !activeReminder && missing.length > 0 &&
+              <form className={s.stackSmall} onSubmit={e => {
+                e.preventDefault();
+                void ops.run("schedule", {hours: Number(new FormData(e.currentTarget).get("hours"))});
+              }}>
+                <label className={s.field}>Prepare a reminder later
+                  <select name="hours"><option value="24">In 24 hours</option><option value="48">In 48 hours</option><option value="72">In 72 hours</option></select>
+                </label>
+                <button disabled={ops.busy} className={s.secondary}>Schedule draft</button>
+                <p className={s.hint}>Only outstanding files will be requested. An admin must approve delivery within one hour of drafting.</p>
+              </form>)}
+
           </div>
         </section>
         <section className={s.surface}>
           <div className={s.pad}>
             <div className={s.inline}><FileCheck2 size={18}/><h3>Review pack</h3></div>
-            <p>{c.ready ? "Includes a document index, source references and verified facts for consultant review." :
+            <p>{c.ready ? "Includes a draft cover letter, document index, source references and verified facts for consultant review." :
               "Verify all required documents and resolve blocking issues to export."}</p>
             {c.canReview && (c.packId && c.ready ?
               <a className={s.primary} href={ops.base + "/packs/" + encodeURIComponent(c.packId)} download><Download size={16}/>Download review pack</a> :
@@ -221,7 +268,7 @@ export default function CaseReview({data, detail: c, ops}: Props) {
       </aside>
     </div>
 
-    {modal?.type === "link" && <Dialog title={modal.draft ? "Reminder preview" : "Upload link"} close={close}>
+    {modal?.type === "link" && <Dialog title={modal.questionnaire ? "Questionnaire link" : modal.draft ? "Reminder preview" : "Upload link"} close={close}>
       <div className={s.stack}>
         {modal.draft && activeReminder?.status === "DRAFT" && <>
           <p className={s.hint}>{data.local ? "Local test inbox" : c.contact} · Awaiting approval</p>
@@ -231,11 +278,11 @@ export default function CaseReview({data, detail: c, ops}: Props) {
           <>
             <p>{data.local ? "Same device only. Copy this link into a separate signed-out browser. Use only synthetic files." :
               "Keep this private. Share it only with the intended applicant."} The link expires in one hour.</p>
-            <CopyLink link={modal.link}/>
+            <CopyLink link={modal.link} questionnaire={modal.questionnaire}/>
           </>}
         <div className={s.actions}>
           <button className={s.secondary} onClick={close}>Done</button>
-          {(!modal.draft || activeReminder?.status === "DRAFT") && <a href={modal.link} target="_blank" rel="noopener noreferrer" className={s.primary}>Open upload page<ChevronRight size={17}/></a>}
+          {(!modal.draft || activeReminder?.status === "DRAFT") && <a href={modal.link} target="_blank" rel="noopener noreferrer" className={s.primary}>{modal.questionnaire ? "Open questionnaire" : "Open upload page"}<ChevronRight size={17}/></a>}
         </div>
       </div>
     </Dialog>}

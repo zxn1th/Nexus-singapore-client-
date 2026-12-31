@@ -7,7 +7,7 @@ import {
   ConnectorConnectionTestResult,
   OAuthTokenResult,
 } from "../../core/types";
-import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { confirmedReceipt, connectorFetch, ConnectorHttpError } from "../../core/http-client";
 import { GoogleAuthHelper } from "./google-auth";
 import { errorMessage } from "@/lib/error-message";
 import { errorNumber, errorString } from "@/lib/error-details";
@@ -69,7 +69,7 @@ const messageDetails = messageReference.extend({
 const threadResult = z.object({
   threads: z.array(z.object({ id: z.string(), snippet: z.string().optional(), historyId: z.string().optional() })).optional(),
 });
-const draftReference = z.object({ id: z.string(), message: messageReference.optional() });
+const draftReference = z.object({ id: z.string().trim().min(1), message: messageReference.optional() });
 const mailboxLabels = z.object({ labels: z.array(z.unknown()).optional() });
 
 export class GoogleGmailConnector implements NexusConnector {
@@ -412,12 +412,15 @@ export class GoogleGmailConnector implements NexusConnector {
           }
 
           const created = draftReference.safeParse(await res.json().catch(() => null)).data;
+          if (!created) {
+            throw new ConnectorHttpError(502, "DRAFT_UNCONFIRMED", "Gmail did not confirm the draft ID. Check Gmail Drafts before retrying.");
+          }
           return {
             success: true,
             status: "SUCCESS",
             data: {
-              draftId: created?.id,
-              messageId: created?.message?.id,
+              draftId: created.id,
+              messageId: created.message?.id,
               recipient: email.to,
               subject: email.subject,
               status: "DRAFT_CREATED",
@@ -473,13 +476,13 @@ export class GoogleGmailConnector implements NexusConnector {
             throw new ConnectorHttpError(res.status, "SEND_FAILED", "Failed to send email.");
           }
 
-          const sent = messageReference.safeParse(await res.json().catch(() => null)).data;
+          const sent = await confirmedReceipt(res, messageReference.extend({ id: z.string().trim().min(1) }), "Gmail");
           return {
             success: true,
             status: "SUCCESS",
             data: {
-              messageId: sent?.id,
-              threadId: sent?.threadId,
+              messageId: sent.id,
+              threadId: sent.threadId,
               recipient: email.to,
               subject: email.subject,
               status: "SENT",

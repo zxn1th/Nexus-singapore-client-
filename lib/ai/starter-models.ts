@@ -10,6 +10,15 @@ export const STARTER_MODELS: Record<string, string[]> = {
   ANTHROPIC: ["claude-haiku-5-5", "claude-sonnet-5-5"],
 };
 
+/** Only text models returned by discovery. Avoid image, voice and specialist endpoints. */
+export function guidedGeminiModels(available: Array<{ id: string }>): string[] {
+  const ids = new Set(available.map(m => m.id).filter(id =>
+    /^gemini-(?:\d+(?:\.\d+)?-)?(?:flash(?:-lite)?|pro)(?:-latest|-preview)?$/.test(id)
+  ));
+  const preferred = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash"];
+  return [...new Set([...preferred.filter(id => ids.has(id)), ...ids])];
+}
+
 export const GEMINI_DEFAULT_MODEL = STARTER_MODELS.GEMINI[0];
 export const NVIDIA_DEFAULT_MODEL = STARTER_MODELS.NVIDIA[0];
 

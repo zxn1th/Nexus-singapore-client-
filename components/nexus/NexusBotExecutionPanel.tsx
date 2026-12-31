@@ -28,7 +28,7 @@ import type { Artifact } from "@/lib/nexus/types";
 import {
   decidePendingAction,
   describeDecidedAction,
-  executionAfterDecision,
+  decisionUpdate,
   type ApprovalDecision,
 } from "@/lib/nexus/pending-approval-client";
 
@@ -126,12 +126,10 @@ export default function NexusBotExecutionPanel({ onClose }: NexusBotExecutionPan
     try {
       const action = await decidePendingAction({ workspaceId: execution.workspaceId, pendingActionId, decision });
       const outcome = describeDecidedAction(action);
-      setApprovalFeedback(outcome.ok ? outcome.message : `Error: ${outcome.message}`);
+      setApprovalFeedback(outcome.message);
       // Leave the outcome on screen briefly, then close the approval prompt.
       setTimeout(() => {
-        useNexus.setState((s) => ({
-          execution: s.execution ? executionAfterDecision(s.execution, decision, outcome.message) : null,
-        }));
+        useNexus.setState(s => decisionUpdate(s.execution, action));
         setApprovalFeedback(null);
       }, APPROVAL_OUTCOME_VISIBLE_MS);
     } catch (e) {
@@ -780,7 +778,7 @@ export default function NexusBotExecutionPanel({ onClose }: NexusBotExecutionPan
               )}
 
               {approvalFeedback && (
-                <p style={{ fontSize: "12px", color: approvalFeedback.startsWith("Error") ? "#ff5252" : "#69F0AE", margin: "8px 0" }}>
+                <p style={{ fontSize: "12px", color: approvalFeedback.startsWith("Error") ? "#ff5252" : "#ffb300", margin: "8px 0" }}>
                   {approvalFeedback}
                 </p>
               )}

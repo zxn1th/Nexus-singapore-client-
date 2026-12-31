@@ -7,6 +7,7 @@
 //   npm run test:reels
 import "./lib/test-db.mjs"; // throwaway database and test-only secrets; must load first
 import assert from "node:assert/strict";
+import { mock } from "node:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -69,6 +70,8 @@ const TOMORROW = scheduler.addDays(TODAY, 1);
 const at = (time, date = TODAY) => scheduler.runAtFor(date, time);
 const EARLY = at("07:00");
 
+// Approval expiry uses the wall clock. Keep it on the same day as the synthetic scheduler.
+mock.timers.enable({ apis: ["Date"], now: EARLY.getTime() });
 let mtime = Date.UTC(2026, 9, 1) / 1000;
 function addVideo(account, name, { trial = false, caption } = {}) {
   const folder = trial ? path.join(ROOT, account, "trial") : path.join(ROOT, account);
@@ -751,6 +754,7 @@ try {
   await prisma.workspace.deleteMany({ where: { id: { in: [workspaceId, `ws_lib_${RUN}`] } } });
   await prisma.user.deleteMany({ where: { id: `usr_lib_${RUN}` } });
   await prisma.user.deleteMany({ where: { id: userId } });
+  mock.timers.reset();
   await prisma.$disconnect();
   fs.rmSync(ROOT, { recursive: true, force: true });
 }

@@ -35,6 +35,8 @@ export default function NexusMarkdownRenderer({
 }: NexusMarkdownRendererProps) {
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [savedIndex, setSavedIndex] = useState<number | null>(null);
+  const [savingIndex, setSavingIndex] = useState<number | null>(null);
+  const [saveError, setSaveError] = useState<{ index: number; message: string } | null>(null);
 
   const handleCopyCode = (code: string, index: number) => {
     navigator.clipboard.writeText(code);
@@ -43,8 +45,12 @@ export default function NexusMarkdownRenderer({
   };
 
   const handleSaveCode = async (filename: string, code: string, index: number) => {
+    if (savingIndex !== null) return false;
+    setSavingIndex(index);
+    setSavedIndex(null);
+    setSaveError(null);
     try {
-      await fetch(`/api/workspaces/${workspaceId}/execution-lab/files`, {
+      const response = await fetch(`/api/workspaces/${workspaceId}/execution-lab/files`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -53,14 +59,21 @@ export default function NexusMarkdownRenderer({
           content: code,
         }),
       });
-      setSavedIndex(index);
-      setTimeout(() => setSavedIndex(null), 2500);
-      if (onSaveToFile) {
-        onSaveToFile(filename, code);
+      const body = await response.json().catch(() => null) as { success?: unknown; error?: unknown } | null;
+      if (!response.ok || body?.success !== true) {
+        setSaveError({ index, message: typeof body?.error === "string" && body.error ? body.error : "The file write was not confirmed. Try again." });
+        return false;
       }
-    } catch (err) {
-      console.error("Save code error:", err);
+    } catch {
+      setSaveError({ index, message: "The file write was not confirmed. Check your connection and try again." });
+      return false;
+    } finally {
+      setSavingIndex(null);
     }
+    setSavedIndex(index);
+    setTimeout(() => setSavedIndex(current => current === index ? null : current), 2500);
+    onSaveToFile?.(filename, code);
+    return true;
   };
 
   // Helper to render inline markdown: **bold**, *italic*, `code`, [link](url)
@@ -338,18 +351,20 @@ export default function NexusMarkdownRenderer({
 
                   <button
                     className="code-action-btn"
+                    disabled={savingIndex !== null}
                     onClick={() => handleSaveCode(filename, code, idx)}
                     title={`Save code into workspace as ${filename}`}
                   >
                     {isSaved ? <Check size={12} style={{ color: "#69F0AE" }} /> : <Save size={12} />}
-                    <span>{isSaved ? "Saved" : "Save to Files"}</span>
+                    <span>{savingIndex === idx ? "Saving…" : isSaved ? "Saved" : "Save to Files"}</span>
                   </button>
 
                   {runCommand && onRunInTerminal && (
                     <button
                       className="code-action-btn primary"
+                      disabled={savingIndex !== null}
                       onClick={async () => {
-                        await handleSaveCode(filename, code, idx);
+                        if (!(await handleSaveCode(filename, code, idx))) return;
                         onRunInTerminal(runCommand);
                       }}
                       title={`Save and run '${runCommand}' in Terminal`}
@@ -362,8 +377,9 @@ export default function NexusMarkdownRenderer({
                   {(lang === "html" || filename.endsWith(".html")) && onViewInPreview && (
                     <button
                       className="code-action-btn primary"
+                      disabled={savingIndex !== null}
                       onClick={async () => {
-                        await handleSaveCode(filename, code, idx);
+                        if (!(await handleSaveCode(filename, code, idx))) return;
                         onViewInPreview();
                       }}
                       title="Save and view in Live Preview"
@@ -374,6 +390,11 @@ export default function NexusMarkdownRenderer({
                   )}
                 </div>
               </div>
+              {saveError?.index === idx && (
+                <div role="alert" style={{ color: "#ff9aaf", padding: "8px 12px" }}>
+                  Couldn’t save {filename}. {saveError.message}
+                </div>
+              )}
               <pre className="code-card-pre">
                 <code>{code}</code>
               </pre>

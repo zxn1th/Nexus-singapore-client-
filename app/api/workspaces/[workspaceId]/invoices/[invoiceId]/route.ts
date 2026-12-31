@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { apiUser, assertOrigin, failure, json, readJson } from "@/lib/auth/http";
 import { requireWorkspaceAccess } from "@/lib/workspaces/authorization";
-import { deleteInvoice, getInvoice, getInvoiceSettings, setInvoiceStatus } from "@/lib/nexus/invoices/invoices";
+import { deleteInvoice, getInvoice, setInvoiceStatus } from "@/lib/nexus/invoices/invoices";
 import { invoiceDocx, invoiceQrPng } from "@/lib/nexus/invoices/export";
 
 export const runtime = "nodejs";
@@ -27,14 +27,13 @@ export async function GET(request: Request, props: { params: Promise<{ workspace
     await requireWorkspaceAccess(user.id, workspaceId);
     const inv = await getInvoice(workspaceId, invoiceId);
     if (!inv) return json({ error: "NEXUS can't find that invoice." }, 404);
-    const settings = await getInvoiceSettings(workspaceId);
-    if (!settings) return json({ error: "Add your PayNow details first." }, 400);
+    if (!inv.payee) return json({ error: "This invoice has no saved payment details. Verify the original before issuing a replacement." }, 409);
     const format = new URL(request.url).searchParams.get("format");
     if (format === "png") {
       if (inv.status !== "UNPAID") return json({ error: "This invoice is not waiting for payment." }, 400);
-      return file(await invoiceQrPng(inv, settings), `PayNow-${inv.number}.png`, "image/png");
+      return file(await invoiceQrPng(inv), `PayNow-${inv.number}.png`, "image/png");
     }
-    const doc = await invoiceDocx(inv, settings);
+    const doc = await invoiceDocx(inv);
     return file(doc.body, doc.filename, "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
   } catch (error) {
     return failure(error);
@@ -61,7 +60,10 @@ export async function DELETE(request: Request, props: { params: Promise<{ worksp
     const user = await apiUser();
     const { workspaceId, invoiceId } = await props.params;
     await requireWorkspaceAccess(user.id, workspaceId);
-    return json({ deleted: await deleteInvoice(workspaceId, invoiceId) });
+    if (!await deleteInvoice(workspaceId, invoiceId)) {
+      return json({ error: "Only an existing paid or cancelled invoice can be deleted. Refresh the list." }, 409);
+    }
+    return json({ deleted: true });
   } catch (error) {
     return failure(error);
   }

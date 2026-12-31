@@ -204,6 +204,9 @@ async function igRequest(
     const message = data?.error?.message || `Instagram returned HTTP ${res.status}`;
     throw new ConnectorHttpError(res.status, data?.error?.code ? `INSTAGRAM_${data.error.code}` : "INSTAGRAM_ERROR", message);
   }
+  if (!data && options.method === "POST") {
+    throw new ConnectorHttpError(502, "OUTCOME_UNKNOWN", "Instagram did not confirm the request. Check the account before retrying.");
+  }
   if (!data) throw new Error("Instagram returned an invalid response.");
   return data;
 }
@@ -618,12 +621,14 @@ export class InstagramConnector implements NexusConnector {
         case "instagram.reply_comment": {
           const args = replyInput.parse(input);
           const reply = await igRequest(credentials, `${args.commentId}/replies`, { method: "POST", params: { message: args.message } });
+          if (!reply.id?.trim()) throw new ConnectorHttpError(502, "OUTCOME_UNKNOWN", "Instagram did not confirm the reply ID.");
           return ok({ replyId: reply.id, commentId: args.commentId, status: "REPLIED" });
         }
 
         case "instagram.hide_comment": {
           const args = hideInput.parse(input);
-          await igRequest(credentials, String(args.commentId), { method: "POST", params: { hide: args.hide !== false } });
+          const result = await igRequest(credentials, String(args.commentId), { method: "POST", params: { hide: args.hide !== false } });
+          if (result.success !== true) throw new ConnectorHttpError(502, "OUTCOME_UNKNOWN", "Instagram did not confirm the comment change.");
           return ok({ commentId: args.commentId, hidden: args.hide !== false });
         }
 
@@ -653,6 +658,7 @@ export class InstagramConnector implements NexusConnector {
             method: "POST",
             body: { recipient: { id: args.recipientId }, message: { text: args.message } },
           });
+          if (!sent.message_id?.trim()) throw new ConnectorHttpError(502, "OUTCOME_UNKNOWN", "Instagram did not confirm the message ID.");
           return ok({ messageId: sent.message_id, recipientId: args.recipientId, status: "SENT" });
         }
 
@@ -729,11 +735,7 @@ export class InstagramConnector implements NexusConnector {
       throw new Error(`Uploading the video to Instagram failed: ${uploaded?.debug_info?.message || uploaded?.error?.message || `HTTP ${upload.status}`}`);
     }
     await waitUntilReady(credentials, container.id);
-    const published = await igRequest(credentials, `${userId}/media_publish`, { method: "POST", params: { creation_id: container.id } });
-    const post = published.id
-      ? await igRequest(credentials, published.id, { params: { fields: "id,permalink,timestamp,media_product_type" } }).catch(() => null)
-      : null;
-    return { status: "PUBLISHED", account: input.account || null, trial: Boolean(input.trial), mediaId: post?.id ?? published.id, permalink: post?.permalink || null, publishedAt: post?.timestamp || null, type: "REEL" };
+    return this.publishContainer(credentials, input, userId, container.id);
   }
 
   private async publish(credentials: Record<string, unknown>, input: PublishInput, userId: string) {
@@ -787,10 +789,17 @@ export class InstagramConnector implements NexusConnector {
     }
 
     if (needsProcessing) await waitUntilReady(credentials, containerId);
+    return this.publishContainer(credentials, input, userId, containerId);
+  }
+
+  private async publishContainer(credentials: Record<string, unknown>, input: PublishInput, userId: string, containerId: string) {
     const published = await igRequest(credentials, `${userId}/media_publish`, { method: "POST", params: { creation_id: containerId } });
-    const post = published.id
-      ? await igRequest(credentials, published.id, { params: { fields: "id,permalink,timestamp,media_product_type" } }).catch(() => null)
-      : null;
-    return { status: "PUBLISHED", account: input.account || null, trial: Boolean(input.trial), mediaId: post?.id ?? published.id, permalink: post?.permalink || null, publishedAt: post?.timestamp || null, type: input.type };
+    const mediaId = published.id?.trim();
+    if (!mediaId) {
+      throw new ConnectorHttpError(502, "PUBLISH_UNCONFIRMED", "Instagram did not confirm the post ID. Check the account before retrying.");
+    }
+    // A failed metadata lookup must not trigger a second publication.
+    const post = await igRequest(credentials, mediaId, { params: { fields: "id,permalink,timestamp,media_product_type" } }).catch(() => null);
+    return { status: "PUBLISHED", account: input.account || null, trial: Boolean(input.trial), mediaId, permalink: post?.permalink || null, publishedAt: post?.timestamp || null, type: input.type };
   }
 }

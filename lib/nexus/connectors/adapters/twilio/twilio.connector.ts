@@ -6,7 +6,7 @@ import {
   ConnectorToolResult,
   ConnectorConnectionTestResult,
 } from "../../core/types";
-import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { confirmedReceipt, connectorFetch, ConnectorHttpError } from "../../core/http-client";
 import { errorMessage } from "@/lib/error-message";
 import { errorNumber, errorString } from "@/lib/error-details";
 
@@ -228,7 +228,12 @@ export class TwilioConnector implements NexusConnector {
 
           if (!res.ok) throw new ConnectorHttpError(res.status, "SEND_FAILED", "Failed to send SMS.");
 
-          const data: TwilioMessage = await res.json();
+          const data = await confirmedReceipt(res, z.object({
+            sid: z.string().trim().min(1), to: z.string().optional(), status: z.string().optional(),
+          }), "Twilio");
+          if (data.status === "failed" || data.status === "undelivered") {
+            throw new ConnectorHttpError(422, "SEND_FAILED", "Twilio rejected the message.");
+          }
           return {
             success: true,
             status: "SUCCESS",

@@ -1,0 +1,31 @@
+.work { color: var(--text); font-size: 14px; line-height: 1.5; }
+.work h1 { margin: 20px 0 4px; }
+.work :is(p,h2,h3) { margin: 0; }
+.work :is(p,small) { color: var(--muted); }
+.work small { font-size: 13px; }
+.work :is(a,strong,.decision) { color: var(--energy); }
+.work h2,.work h3 { font-size: 18px; }
+.work :is(h2,span,button) { display: inline-flex; align-items: center; gap: 7px; }
+.grid { display: grid; grid-template-columns: minmax(265px, 35%) minmax(0,1fr); gap: 24px; align-items: start; min-width: 0; margin: 0; padding: 0; border: 0; }
+.stack,.card,.card form { display: grid; gap: 14px; min-width: 0; grid-template-columns: minmax(0,1fr); }
+.card { padding: clamp(15px,2vw,24px); background: var(--panel); border: 1px solid var(--border-strong); border-radius: 16px; }
+.work label { display: grid; gap: 5px; min-width: 0; font-weight: 550; }
+.work :is(input:not([type=checkbox]),select,textarea,button) { font: inherit; border-radius: 9px; background: var(--bg); border: 1px solid var(--border-strong); padding: 10px 12px; color: var(--text); min-width: 0; min-height: 42px; }
+.work textarea { resize: vertical; }
+.work :is(button,summary) { cursor: pointer; font-weight: 600; }
+.work button { justify-content: center; }
+.work button:disabled { cursor: wait; opacity: .65; }
+.work :is(button.primary, button[aria-pressed=true]) { background: var(--energy); color: #06252a; }
+.work button:hover { border-color: var(--energy); }
+.row,.card form.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.row strong { margin-right: auto; }
+.row input { flex: 1 1 150px; }
+.work details { border-top: 1px solid var(--border-strong); padding-top: 12px; }
+.work details :is(form,label:has(input[type=checkbox])) { margin-top: 12px; }
+.work details label:has(input[type=checkbox]) { display: block; }
+.work :is(pre,.notes) { white-space: pre-wrap; color: var(--text); overflow-wrap: anywhere; }
+.work pre { font-size: 13px; }
+.notice { position: sticky; z-index: 2; top: 8px; background: var(--bg); margin: 12px 0; border-radius: 8px; }
+.notice:not(:empty) { padding: 10px; }
+.notice,.due { color: var(--amber); }
+@media(max-width: 920px) { .grid { grid-template-columns: minmax(0,1fr); } }

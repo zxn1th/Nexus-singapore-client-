@@ -6,7 +6,7 @@ import {
   ConnectorToolResult,
   ConnectorConnectionTestResult,
 } from "../../core/types";
-import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { confirmedReceipt, connectorFetch, ConnectorHttpError } from "../../core/http-client";
 import { errorMessage } from "@/lib/error-message";
 import { errorNumber, errorString } from "@/lib/error-details";
 
@@ -224,12 +224,15 @@ export class TelegramConnector implements NexusConnector {
 
           if (!res.ok) throw new ConnectorHttpError(res.status, "SEND_FAILED", "Failed to send message.");
 
-          const data = (await res.json()) as TelegramResponse<{ message_id: number }>;
-          if (!data.ok) throw new Error(data.description || "Telegram did not confirm delivery.");
+          const data = await confirmedReceipt(res, z.discriminatedUnion("ok", [
+            z.object({ ok: z.literal(true), result: z.object({ message_id: z.number().int().positive() }) }),
+            z.object({ ok: z.literal(false) }),
+          ]), "Telegram");
+          if (!data.ok) throw new ConnectorHttpError(422, "SEND_FAILED", "Telegram declined the message.");
           return {
             success: true,
             status: "SUCCESS",
-            data: { messageId: data.result?.message_id, status: "SENT" },
+            data: { messageId: data.result.message_id, status: "SENT" },
             fetchedAt: new Date().toISOString(),
             isLive: true,
           };

@@ -1,12 +1,14 @@
 import { connectorFetch } from "../../core/http-client";
 import { googleClient, pkceChallenge, pkceVerifier } from "../../core/oauth-clients";
 
+export class GoogleOAuthSetupError extends Error {}
+
 /** Google sign-in shared by Gmail, Calendar and Drive: PKCE plus the app's client, one tap for the user. */
 export class GoogleAuthHelper {
   private static AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
   private static TOKEN_URL = "https://oauth2.googleapis.com/token";
 
-  static readonly NOT_SET_UP = "Google sign-in isn't available in this version of NEXUS yet. Update NEXUS, or message Karthik for help.";
+  static readonly NOT_SET_UP = "Google sign-in is not configured. Ask your administrator to set up Google OAuth or use a NEXUS release with Google sign-in.";
 
   static getClientId(): string {
     return googleClient().clientId;
@@ -18,7 +20,7 @@ export class GoogleAuthHelper {
 
   static getAuthorizationUrl(params: { state: string; redirectUri: string; scopes: string[] }): string {
     const { clientId } = googleClient();
-    if (!clientId) throw new Error(GoogleAuthHelper.NOT_SET_UP);
+    if (!clientId) throw new GoogleOAuthSetupError(GoogleAuthHelper.NOT_SET_UP);
 
     const url = new URL(this.AUTH_URL);
     url.searchParams.set("client_id", clientId);

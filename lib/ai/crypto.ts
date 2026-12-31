@@ -150,7 +150,7 @@ export function containsSecretCredential(text: string): boolean {
   const patterns = [
     /sk-[a-zA-Z0-9_\-]{20,}/i,
     /sk-ant-[a-zA-Z0-9_\-]{20,}/i,
-    /AIzaSy[a-zA-Z0-9_\-]{30,}/i,
+    /(?:AIza|AQ\.)[a-zA-Z0-9_-]{30,}/i,
     /gsk_[a-zA-Z0-9_\-]{20,}/i,
     /nvapi-[a-zA-Z0-9_\-]{20,}/i,
     /bearer\s+[a-zA-Z0-9\-._~+/]+=*/i,

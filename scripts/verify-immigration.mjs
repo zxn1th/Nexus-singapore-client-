@@ -12,7 +12,7 @@ Object.assign(process.env, await prepareDemo(root), {
 const { prisma: db } = await import("../lib/prisma.ts");
 const { workspaceActor, CaseError } =
   await import("../lib/nexus/immigration/policy.ts");
-const { dashboard, command } =
+const { dashboard, command, submitProfile } =
   await import("../lib/nexus/immigration/service.ts");
 const { documentRead, downloadPack } =
   await import("../lib/nexus/immigration/pack.ts");
@@ -51,8 +51,8 @@ const act = async (action, extra = {}, actor = owner) =>
     ...extra,
   });
 const open = async (link) => (await session(link.split("#")[1], "")).sessionId;
-const file = (cookie, item, name, key = randomUUID()) =>
-  upload(cookie, item, key, files[name], name, "application/pdf");
+const file = (cookie, item, name, key = randomUUID(), token) =>
+  upload(cookie, item, key, files[name], name, "application/pdf", token);
 const reminder = async () => (await state()).reminders[0];
 const decision = async (action) =>
   act(action, { reminderId: (await reminder()).id });
@@ -60,6 +60,87 @@ async function create(reference, fields = {}) {
   caseId = (await command(owner, { ...data, reference, ...fields })).caseId;
 }
 try {
+  const { caseAnswer, intentFor, prompts } = await import("../lib/nexus/immigration/questions.ts");
+  for (const [key, [, question]] of Object.entries(prompts)) assert.equal(intentFor(question), key);
+  assert.equal(intentFor("Whose paperwork is still pending from the applicant?"), "missing");
+  const profile = { employer: "Example Studio", occupation: "Designer", changedName: true, changedEmployer: false, translation: true };
+  await create("PRESERVE-EDITS");
+  const staleInvite = await open((await act("questionnaire")).link);
+  await act("checklist", { items: (await state()).items });
+  await denied(submitProfile(staleInvite, profile));
+  await denied(act("questionnaire"));
+  await create("ASSISTANT", { channel: "WHATSAPP", contact: "+6590000000" });
+  const invite = await open((await act("questionnaire")).link);
+  const form = (await session(undefined, invite)).data;
+  assert.equal(form.questionnaire, true);
+  assert.equal(form.items.length + form.fixtures.length, 0);
+  await denied(file(invite, (await state()).items[0].id, "passport.pdf"));
+  await assert.rejects(submitProfile(invite, { ...profile, occupation: "" }));
+  await submitProfile(invite, profile);
+  await denied(submitProfile(invite, profile));
+  assert.deepEqual((await state()).profile, profile);
+  assert.deepEqual((await state()).items.slice(3).map(i => i.label), ["Name change record", "Translated document"]);
+  assert.equal((await state()).confirmed, false);
+  await act("confirm");
+  const uploadCookie = await open((await act("link")).link);
+  await denied(submitProfile(uploadCookie, profile));
+  const passportId = (await state()).items[0].id;
+  await denied(file(uploadCookie, "auto", "unreadable.pdf"));
+  const restricted = await open((await act("link", {itemIds: [passportId]})).link);
+  await denied(file(restricted, "auto", "profile-letter.pdf"));
+  assert.equal((await file(uploadCookie, "auto", "expired-passport.pdf")).matched, "Passport");
+  await denied(file(uploadCookie, "auto", "passport.pdf"));
+  assert.equal((await file(uploadCookie, "auto", "profile-letter.pdf")).matched, "Employment letter");
+  const { reviewEmployment } = await import("../lib/nexus/immigration/employment-review.ts");
+  const previousFetch = globalThis.fetch;
+  const oldModel = process.env.NEXUS_CASE_LOCAL_MODEL;
+  let modelCalls = 0;
+  try {
+    delete process.env.NEXUS_CASE_LOCAL_MODEL;
+    globalThis.fetch = async (url, options) => {
+      modelCalls++;
+      assert.equal(url, "http://127.0.0.1:11434/api/chat");
+      assert.equal(options.redirect, "error");
+      assert.match(JSON.parse(options.body).messages[1].content, /Example Studio/);
+      return Response.json({ message: { content: JSON.stringify({employer:"Example Studio", occupation:"Invented role"}) } });
+    };
+    const revision = (await state()).revision;
+    await denied(reviewEmployment(owner, caseId, revision));
+    process.env.NEXUS_CASE_LOCAL_MODEL = "qwen2.5:0.5b";
+    await denied(reviewEmployment(member, caseId, revision));
+    await denied(reviewEmployment(owner, caseId, revision - 1));
+    assert.equal(modelCalls, 0);
+    const comparison = await reviewEmployment(owner, caseId, revision);
+    assert.equal(comparison.fields[0].matches, true);
+    assert.equal(comparison.fields[0].page, 1);
+    assert.equal(comparison.fields[1].value, undefined);
+    assert.equal(modelCalls, 1);
+    assert.equal((await state()).verified, 0);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (oldModel === undefined) delete process.env.NEXUS_CASE_LOCAL_MODEL;
+    else process.env.NEXUS_CASE_LOCAL_MODEL = oldModel;
+  }
+  assert.deepEqual((await state()).expiredItems, ["Passport"]);
+  await denied(act("verify", { documentId: (await state()).items[0].documents[0].id }));
+  await act("schedule", {hours: 24});
+  await runOutbox();
+  assert.equal((await state()).reminders.length, 0);
+  await file(uploadCookie, passportId, "passport.pdf");
+  assert.deepEqual((await state()).expiredItems, []);
+  await db.immigrationCase.update({ where: {id:caseId}, data: {followUpAt:new Date(0)} });
+  await runOutbox();
+  await runOutbox();
+  const scheduled = await state();
+  assert.equal(scheduled.reminders.length, 1);
+  assert.equal(scheduled.reminders[0].status, "DRAFT");
+  assert.match(scheduled.reminders[0].text, /Translated document/);
+  assert.doesNotMatch(scheduled.reminders[0].text, /Passport|Employment letter/);
+  assert.equal(scheduled.followUpAt, null);
+  assert.equal(caseAnswer("follow", (await dashboard(owner)).cases).rows.length, 1);
+  assert.equal(caseAnswer("missing", (await dashboard(member)).cases).rows.length, 0);
+  await decision("cancel");
+  console.log("PASS · One-time intake, protected edits, tailored checklist, expiry, scheduled drafts and scoped answers");
   await create("DEMO-001");
   assert.equal((await state()).confirmed, false);
   await denied(act("link"));
@@ -175,6 +256,20 @@ try {
   await denied(documentRead(outsider.workspaceId, outsider.userId, docId));
   await act("assign", { userId: member.userId, role: "REMOVE" });
   await denied(documentRead(workspaceId, member.userId, docId, 2));
+  const history = await file(cookie, payslip, "payslip.pdf");
+  assert.ok(history.restoreToken);
+  assert.equal((await state()).ready, true, "matching older bytes does not change the case");
+  await denied(file(cookie, payslip, "payslip.pdf", randomUUID(), "invalid"));
+  const restoreOp = randomUUID();
+  assert.ok((await file(cookie, payslip, "payslip.pdf", restoreOp, history.restoreToken)).restored);
+  assert.equal((await file(cookie, payslip, "payslip.pdf", restoreOp, history.restoreToken)).restoreToken, undefined);
+  await denied(file(cookie, payslip, "payslip.pdf", randomUUID(), history.restoreToken));
+  const restored = await state();
+  assert.equal(restored.items[2].documents.length, 2);
+  assert.equal(restored.items[2].documents.find(d => d.current).version, 1);
+  assert.equal(restored.ready, false);
+  assert.ok(restored.findings.some(f => f.kind === "AMOUNT_MISMATCH" && f.id !== finding.id && !f.resolvedAt));
+  await denied(downloadPack(workspaceId, userId, packId));
   await file(cookie, passport, "different-name.pdf");
   await denied(downloadPack(workspaceId, userId, packId));
   assert.equal((await state()).ready, false);

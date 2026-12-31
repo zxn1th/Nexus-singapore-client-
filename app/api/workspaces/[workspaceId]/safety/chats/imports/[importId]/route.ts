@@ -20,7 +20,7 @@ export async function GET(_request: Request, props: { params: Promise<{ workspac
     const { workspaceId, importId } = await props.params;
     await requireWorkspaceRole(user.id, workspaceId, ["OWNER"]);
     const row = await getImport(workspaceId, importId);
-    const { stopRequested: _s, createdByUserId: _c, ...counts } = row;
+    const counts = { ...row, stopRequested: undefined, createdByUserId: undefined };
     return json({ import: counts });
   } catch (error) {
     return failure(error);

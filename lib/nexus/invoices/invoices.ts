@@ -1,4 +1,6 @@
 import { z } from "zod";
+import type { InvoiceSettings } from "@prisma/client";
+import { invoiceTotal } from "./amounts";
 import { prisma } from "../../prisma";
 import { normaliseProxy, type PayNowProxyType } from "./paynow";
 import { sgd } from "../money/chaser-rules";
@@ -57,6 +59,7 @@ export interface InvoiceView {
   customerName: string;
   customerContact: string | null;
   items: InvoiceItem[];
+  payee: InvoiceSettingsView | null;
   total: number;
   issuedOn: string;
   dueOn: string;
@@ -94,9 +97,7 @@ export function money(n: number): string {
   return `$${n.toLocaleString("en-SG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-export function invoiceTotal(items: InvoiceItem[]): number {
-  return Math.round(items.reduce((sum, i) => sum + i.quantity * i.unitPrice, 0) * 100) / 100;
-}
+export { invoiceTotal };
 
 function parse<S extends z.ZodTypeAny>(schema: S, input: unknown): z.output<S> {
   const r = schema.safeParse(input);
@@ -113,6 +114,7 @@ function view(row: {
   customerName: string;
   customerContact: string | null;
   itemsJson: string;
+  payeeJson: string | null;
   total: number;
   issuedOn: string;
   dueOn: string;
@@ -127,6 +129,7 @@ function view(row: {
     customerName: row.customerName,
     customerContact: row.customerContact,
     items: JSON.parse(row.itemsJson) as InvoiceItem[],
+    payee: row.payeeJson ? JSON.parse(row.payeeJson) as InvoiceSettingsView : null,
     total: row.total,
     issuedOn: row.issuedOn,
     dueOn: row.dueOn,
@@ -139,10 +142,13 @@ function view(row: {
 
 // ---------------------------------------------------------------- settings
 
+function settingsView(s: InvoiceSettings): InvoiceSettingsView {
+  return { businessName: s.businessName, proxyType: s.proxyType as PayNowProxyType, proxyValue: s.proxyValue, address: s.address, prefix: s.prefix };
+}
+
 export async function getInvoiceSettings(workspaceId: string): Promise<InvoiceSettingsView | null> {
   const s = await prisma.invoiceSettings.findUnique({ where: { workspaceId } });
-  if (!s) return null;
-  return { businessName: s.businessName, proxyType: s.proxyType as PayNowProxyType, proxyValue: s.proxyValue, address: s.address, prefix: s.prefix };
+  return s ? settingsView(s) : null;
 }
 
 /** Saves the user's own PayNow details. The mobile number or UEN is checked before saving. */
@@ -165,8 +171,6 @@ export async function createInvoice(workspaceId: string, userId: string | null, 
   const d = parse(InvoiceInputSchema, input);
   const settings = await prisma.invoiceSettings.findUnique({ where: { workspaceId } });
   if (!settings) throw new InvoiceInputError("Add your PayNow details first (Invoices, PayNow details), so the QR code pays you.");
-  const count = await prisma.invoice.count({ where: { workspaceId } });
-  if (count >= MAX_INVOICES) throw new InvoiceInputError(`You have ${MAX_INVOICES} invoices. Remove old ones first.`);
   const issuedOn = d.issuedOn || sgToday(now);
   const dueOn = d.dueOn || addDays(issuedOn, d.dueInDays ?? 14);
   if (dueOn < issuedOn) throw new InvoiceInputError("The due date must be on or after the invoice date.");
@@ -177,6 +181,8 @@ export async function createInvoice(workspaceId: string, userId: string | null, 
   // Take the next number and save in one transaction, so two invoices never share a number.
   const row = await prisma.$transaction(async (tx) => {
     const s = await tx.invoiceSettings.update({ where: { workspaceId }, data: { nextNumber: { increment: 1 } } });
+    const count = await tx.invoice.count({ where: { workspaceId } });
+    if (count >= MAX_INVOICES) throw new InvoiceInputError(`You have ${MAX_INVOICES} invoices. Remove old ones first.`);
     const number = `${s.prefix}${String(s.nextNumber - 1).padStart(4, "0")}`;
     return tx.invoice.create({
       data: {
@@ -185,6 +191,7 @@ export async function createInvoice(workspaceId: string, userId: string | null, 
         customerName: d.customerName,
         customerContact: d.customerContact || null,
         itemsJson: JSON.stringify(d.items),
+        payeeJson: JSON.stringify(settingsView(s)),
         total,
         issuedOn,
         dueOn,
@@ -210,6 +217,30 @@ export async function listInvoices(workspaceId: string, opts: { status?: Invoice
   return rows.map(view);
 }
 
+/** Balance and counts cover the workspace, even when the selected page is entirely paid. */
+export async function invoicePage(workspaceId: string, filter: "UNPAID" | "ALL", requestedPage: number, today = sgToday()) {
+  const pageSize = 50;
+  const unpaid = { workspaceId, status: "UNPAID" };
+  return prisma.$transaction(async (tx) => {
+    const totals = await tx.invoice.aggregate({ where: unpaid, _sum: { total: true }, _count: true });
+    const overdueCount = await tx.invoice.count({ where: { ...unpaid, dueOn: { lt: today } } });
+    const count = filter === "UNPAID" ? totals._count : await tx.invoice.count({ where: { workspaceId } });
+    const pages = Math.max(1, Math.ceil(count / pageSize));
+    const page = Math.max(1, Math.min(requestedPage, pages));
+    const rows = await tx.invoice.findMany({
+      where: filter === "UNPAID" ? unpaid : { workspaceId },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+    });
+    return {
+      page, pages,
+      summary: { unpaidCount: totals._count, overdueCount, owed: Math.round((totals._sum.total ?? 0) * 100) / 100 },
+      invoices: rows.map(view).map((invoice) => ({ ...invoice, due: dueText(invoice, today) })),
+    };
+  });
+}
+
 /** Finds an invoice by its number (INV-0003, 3) or by the customer's name. */
 export async function findInvoices(workspaceId: string, query: string): Promise<InvoiceView[]> {
   const q = String(query || "").trim().toLowerCase();
@@ -230,15 +261,18 @@ export async function setInvoiceStatus(workspaceId: string, id: string, status: 
   const row = await prisma.invoice.findFirst({ where: { id, workspaceId } });
   if (!row) throw new InvoiceInputError("NEXUS can't find that invoice.");
   if (paidOn !== undefined) parse(day, paidOn);
-  const saved = await prisma.invoice.update({
-    where: { id },
+  // Replaying a paid action later must preserve the original settlement date.
+  if (status === row.status && (status !== "PAID" || !paidOn || paidOn === row.paidOn)) return view(row);
+  const [updated] = await prisma.invoice.updateManyAndReturn({
+    where: { id, workspaceId, status: row.status, paidOn: row.paidOn },
     data: { status, paidOn: status === "PAID" ? paidOn || sgToday(now) : null },
   });
-  return view(saved);
+  if (!updated) throw new InvoiceInputError("That invoice changed. Refresh the list and check the payment status.");
+  return view(updated);
 }
 
 export async function deleteInvoice(workspaceId: string, id: string): Promise<boolean> {
-  const res = await prisma.invoice.deleteMany({ where: { id, workspaceId } });
+  const res = await prisma.invoice.deleteMany({ where: { id, workspaceId, status: { in: ["PAID", "CANCELLED"] } } });
   return res.count > 0;
 }
 
@@ -278,9 +312,14 @@ export interface PendingInvoiceReminder {
 /** The unpaid-invoice reminder due now, for Telegram. Nothing is marked sent until `markSent`. */
 export async function pendingInvoiceReminder(workspaceId: string, now = new Date()): Promise<PendingInvoiceReminder | null> {
   const today = sgToday(now);
-  const rows = await prisma.invoice.findMany({ where: { workspaceId, status: "UNPAID", dueOn: { lte: today } }, orderBy: { dueOn: "asc" }, take: 500 });
+  const rows = await prisma.invoice.findMany({
+    where: { workspaceId, status: "UNPAID", dueOn: { lte: today } },
+    select: { id: true, number: true, customerName: true, total: true, dueOn: true, remindedStages: true },
+    orderBy: [{ dueOn: "asc" }, { id: "asc" }],
+    take: MAX_INVOICES,
+  });
   const lines: string[] = [];
-  const marks: Array<{ id: string; stages: string }> = [];
+  const marks = new Map<string, { previous: string; stages: string; ids: string[] }>();
   for (const row of rows) {
     const late = daysBetween(row.dueOn, today);
     const reached = STAGES.filter((s) => late >= s).map(String);
@@ -288,14 +327,29 @@ export async function pendingInvoiceReminder(workspaceId: string, now = new Date
     if (reached.every((s) => sent.has(s))) continue;
     lines.push(`${row.number} ${row.customerName}: ${money(row.total)}, ${late === 0 ? "due today" : `${late} day${late === 1 ? "" : "s"} overdue`}`);
     for (const s of reached) sent.add(s);
-    marks.push({ id: row.id, stages: [...sent].join(",") });
+    const stages = [...sent].join(",");
+    const key = row.remindedStages + ">" + stages;
+    const group = marks.get(key) ?? { previous: row.remindedStages, stages, ids: new Array<string>() };
+    group.ids.push(row.id);
+    marks.set(key, group);
   }
   if (lines.length === 0) return null;
   const shown = lines.slice(0, 15);
   return {
     text: `Unpaid invoices\n${shown.map((l) => `• ${l}`).join("\n")}${lines.length > shown.length ? `\n…and ${lines.length - shown.length} more in NEXUS.` : ""}`,
     markSent: async () => {
-      for (const m of marks) await prisma.invoice.update({ where: { id: m.id }, data: { remindedStages: m.stages } });
+      // Mark the summary atomically, without overwriting later stages or
+      // failing if another worker settled an invoice during delivery.
+      await prisma.$transaction(async tx => {
+        for (const group of marks.values()) {
+          for (let i = 0; i < group.ids.length; i += 500) {
+            await tx.invoice.updateMany({
+              where: { workspaceId, id: { in: group.ids.slice(i, i + 500) }, status: "UNPAID", remindedStages: group.previous },
+              data: { remindedStages: group.stages },
+            });
+          }
+        }
+      });
     },
   };
 }

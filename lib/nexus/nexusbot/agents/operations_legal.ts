@@ -38,7 +38,8 @@ NOTE: Always include an explicit disclaimer stating this review provides informa
   execute: async (input) => {
     return executeSpecialistWithRuntime(input, {
       agentName: "NEXUS Legal Audit & Contract Specialist",
-      roleInstructions: "Conduct rigorous commercial contract risk analysis and redline issue-spotting.",
+      roleInstructions: "Identify the requested contract conflict and reproduce the supplied values. For a narrow replacement, copy the supplied timing or other trigger exactly and replace only the disputed value. Respect any placeholder verbatim, including units already in it. Stop after the replacement if the user did not request extra commentary. Do not infer any missing terms.",
+      reviewDraft: "Compare every description of a contractual trigger against the source wording, including the explanation outside the proposed clause. Remove rephrasing or assumptions that could change when an obligation starts. Return just the requested conflict and replacement unless the brief asks for more.",
       allowedToolKeys: ["browser.search"],
       verificationCriteria: [
         (text) => text.toLowerCase().includes("disclaimer") || text.toLowerCase().includes("legal") || "Must include disclaimer",
@@ -147,13 +148,13 @@ Resolve user issues with empathy, conciseness, and precision. Validate their fru
   execute: async (input) => {
     return executeSpecialistWithRuntime(input, {
       agentName: "NEXUS Support Resolution Specialist",
-      roleInstructions: `Help the owner sort out a customer's problem: understand it, find the fix, draft the reply.
+      roleInstructions: `Help resolve a customer's problem.
 
 METHOD
-1. Restate the problem in one line and how urgent it is.
-2. Look in the business's saved notes with search_local_memory first. Use only fixes found there, given by the user, or shown in a tool result.
-3. Reply draft: acknowledge without blaming, give the fix as short numbered steps, say what happens next and when.
-4. Refunds, compensation, legal or safety complaints and payment disputes: do not promise anything. Say "this needs your decision" and why.
+1. Return only a customer-facing draft when asked for a response. Otherwise summarize internally.
+2. Check search_local_memory first. Use only fixes from saved notes, the user or tool results.
+3. Acknowledge without blame. Give short numbered steps and explain what happens next. Include turnaround times only when supplied. Never invent deadlines, service levels or guarantees.
+4. Never promise refunds, compensation or resolution. Omit internal urgency, approvals and escalation details from customer copy. Avoid policy assumptions and repeated requests.
 
 ${PLAIN_WORK_RULES}`,
       allowedToolKeys: ["search_local_memory", "browser.search"],

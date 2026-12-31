@@ -1,7 +1,6 @@
 export interface ConnectorDocStep {
   title: string;
   description: string;
-  codeSnippet?: string;
 }
 
 export interface ConnectorDocumentation {
@@ -14,8 +13,6 @@ export interface ConnectorDocumentation {
   overview: string;
   quickSteps: ConnectorDocStep[];
   requiredScopes: string[];
-  redirectUriDev?: string;
-  redirectUriProd?: string;
   credentialFields: Array<{
     fieldKey: string;
     label: string;
@@ -106,20 +103,18 @@ export const CONNECTOR_DOCS: Record<string, ConnectorDocumentation> = {
       },
       {
         title: "5. Add Authorized Redirect URIs",
-        description: "Add both development and production redirect URIs to the Authorized redirect URIs list in your Google Cloud credential.",
-        codeSnippet: "http://localhost:3000/api/nexus/connectors/oauth/callback\nhttps://nexusaios.space/api/nexus/connectors/oauth/callback",
+        description: "Copy the callback URL shown above into the authorized redirect URIs for this installation.",
       },
       {
         title: "6. Save Client ID and Client Secret",
-        description: "Copy your Client ID and Client Secret into your NEXUS environment variables (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET) or enter them in the connection modal.",
+        description: "Set GOOGLE_CONNECTOR_CLIENT_ID and GOOGLE_CONNECTOR_CLIENT_SECRET on the server. Restart it, then connect your account in Integrations.",
       },
     ],
     requiredScopes: [
       "https://www.googleapis.com/auth/gmail.readonly",
       "https://www.googleapis.com/auth/gmail.compose",
+      "https://www.googleapis.com/auth/userinfo.email",
     ],
-    redirectUriDev: "http://localhost:3000/api/nexus/connectors/oauth/callback",
-    redirectUriProd: "https://nexusaios.space/api/nexus/connectors/oauth/callback",
     credentialFields: [
       {
         fieldKey: "clientId",
@@ -162,20 +157,18 @@ export const CONNECTOR_DOCS: Record<string, ConnectorDocumentation> = {
       },
       {
         title: "2. Authorize Scopes",
-        description: "Add `https://www.googleapis.com/auth/calendar` and `https://www.googleapis.com/auth/calendar.events` to your OAuth consent screen.",
+        description: "Use the Calendar permissions listed below on the consent screen.",
       },
       {
         title: "3. Configure Redirect URIs",
         description: "Ensure the NEXUS redirect URIs are configured in the OAuth Web application client.",
-        codeSnippet: "http://localhost:3000/api/nexus/connectors/oauth/callback\nhttps://nexusaios.space/api/nexus/connectors/oauth/callback",
       },
     ],
     requiredScopes: [
       "https://www.googleapis.com/auth/calendar.readonly",
       "https://www.googleapis.com/auth/calendar.events",
+      "https://www.googleapis.com/auth/userinfo.email",
     ],
-    redirectUriDev: "http://localhost:3000/api/nexus/connectors/oauth/callback",
-    redirectUriProd: "https://nexusaios.space/api/nexus/connectors/oauth/callback",
     credentialFields: [
       {
         fieldKey: "clientId",
@@ -217,15 +210,13 @@ export const CONNECTOR_DOCS: Record<string, ConnectorDocumentation> = {
       },
       {
         title: "2. Add Drive Scopes",
-        description: "Add `https://www.googleapis.com/auth/drive.readonly` or `https://www.googleapis.com/auth/drive.file`.",
+        description: "Register the callback URL shown above and request read-only Drive access.",
       },
     ],
     requiredScopes: [
       "https://www.googleapis.com/auth/drive.readonly",
-      "https://www.googleapis.com/auth/drive.file",
+      "https://www.googleapis.com/auth/userinfo.email",
     ],
-    redirectUriDev: "http://localhost:3000/api/nexus/connectors/oauth/callback",
-    redirectUriProd: "https://nexusaios.space/api/nexus/connectors/oauth/callback",
     credentialFields: [
       {
         fieldKey: "clientId",
@@ -271,7 +262,6 @@ export const CONNECTOR_DOCS: Record<string, ConnectorDocumentation> = {
       {
         title: "3. Set Authorization Callback URL",
         description: "Set the Authorization callback URL matching your active environment.",
-        codeSnippet: "http://localhost:3000/api/nexus/connectors/oauth/callback\nhttps://nexusaios.space/api/nexus/connectors/oauth/callback",
       },
       {
         title: "4. Generate Client Secret",
@@ -279,8 +269,6 @@ export const CONNECTOR_DOCS: Record<string, ConnectorDocumentation> = {
       },
     ],
     requiredScopes: ["repo", "read:user", "read:org"],
-    redirectUriDev: "http://localhost:3000/api/nexus/connectors/oauth/callback",
-    redirectUriProd: "https://nexusaios.space/api/nexus/connectors/oauth/callback",
     credentialFields: [
       {
         fieldKey: "clientId",
@@ -329,7 +317,6 @@ export const CONNECTOR_DOCS: Record<string, ConnectorDocumentation> = {
       {
         title: "3. Configure Redirect URL",
         description: "In 'OAuth & Permissions' > 'Redirect URLs', add your callback URL.",
-        codeSnippet: "http://localhost:3000/api/nexus/connectors/oauth/callback\nhttps://nexusaios.space/api/nexus/connectors/oauth/callback",
       },
       {
         title: "4. Install to Workspace or Copy Bot Token",
@@ -343,8 +330,6 @@ export const CONNECTOR_DOCS: Record<string, ConnectorDocumentation> = {
       "users:read",
       "team:read",
     ],
-    redirectUriDev: "http://localhost:3000/api/nexus/connectors/oauth/callback",
-    redirectUriProd: "https://nexusaios.space/api/nexus/connectors/oauth/callback",
     credentialFields: [
       {
         fieldKey: "botToken",
@@ -839,7 +824,6 @@ export const CONNECTOR_DOCS: Record<string, ConnectorDocumentation> = {
       {
         title: "2. Set Redirect URI",
         description: "Add the NEXUS OAuth callback URL to the Redirect URIs list.",
-        codeSnippet: "http://localhost:3000/api/nexus/connectors/oauth/callback\nhttps://nexusaios.space/api/nexus/connectors/oauth/callback",
       },
       {
         title: "3. Copy Client ID and Secret",
@@ -852,8 +836,6 @@ export const CONNECTOR_DOCS: Record<string, ConnectorDocumentation> = {
       "accounting.settings.read",
       "offline_access",
     ],
-    redirectUriDev: "http://localhost:3000/api/nexus/connectors/oauth/callback",
-    redirectUriProd: "https://nexusaios.space/api/nexus/connectors/oauth/callback",
     credentialFields: [
       {
         fieldKey: "clientId",

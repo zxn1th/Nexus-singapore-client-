@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { NexusButton, NexusInput } from "@/components/nexus/ui";
 import type { FriendlyError, SetupProviderCard, SetupProviderType } from "@/lib/ai/setup-guide";
-import { SETUP_PROVIDERS, getSetupProvider } from "@/lib/ai/setup-guide";
+import { SETUP_PROVIDERS, getSetupProvider, keyFromClipboard } from "@/lib/ai/setup-guide";
 
 export type WizardStep = "choose" | "key" | "paste" | "done" | "tour";
 
@@ -305,6 +305,10 @@ export function GetKeyStep({
 export interface PasteStepProps {
   card: SetupProviderCard;
   keyValue: string;
+  choices: string[];
+  onShowModels: () => void;
+  selection: string;
+  onSelectModel: (model: string) => void;
   onKeyChange: (value: string) => void;
   looksRight: boolean;
   detectedType: SetupProviderType | null;
@@ -317,10 +321,9 @@ export interface PasteStepProps {
 }
 
 /** Reads a copied key from the clipboard, only if it looks like this provider's key. */
-async function copiedKey(prefix: string): Promise<string | null> {
+async function copiedKey(type: SetupProviderType): Promise<string | null> {
   try {
-    const text = (await navigator.clipboard.readText()).trim();
-    return text.startsWith(prefix) && text.length < 300 && !/\s/.test(text) ? text : null;
+    return keyFromClipboard(type, await navigator.clipboard.readText());
   } catch {
     return null;
   }
@@ -329,6 +332,7 @@ async function copiedKey(prefix: string): Promise<string | null> {
 export function PasteStep(props: PasteStepProps) {
   const { card, keyValue, looksRight, detectedType, testing, progress, error } = props;
   const { onKeyChange } = props;
+  const prefixes = card.keyPrefixes.join(" or ");
   const [pasteNote, setPasteNote] = useState<string | null>(null);
   const latestKey = useRef(keyValue);
   useEffect(() => {
@@ -339,7 +343,7 @@ export function PasteStep(props: PasteStepProps) {
   useEffect(() => {
     if (keyValue.trim()) return;
     let cancelled = false;
-    void copiedKey(card.keyPrefix).then((k) => {
+    void copiedKey(card.type).then((k) => {
       // Only fill an empty box: never overwrite something the person typed meanwhile.
       if (!cancelled && k && !latestKey.current.trim()) {
         onKeyChange(k);
@@ -351,15 +355,15 @@ export function PasteStep(props: PasteStepProps) {
     };
     // Only when this step opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [card.keyPrefix]);
+  }, [card.type]);
 
   const pasteNow = async () => {
-    const k = await copiedKey(card.keyPrefix);
+    const k = await copiedKey(card.type);
     if (k) {
       onKeyChange(k);
       setPasteNote("Pasted. Now press Test my key.");
     } else {
-      setPasteNote(`NEXUS couldn't find a copied key starting with "${card.keyPrefix}". Copy it again on the website, then press Paste my key.`);
+      setPasteNote(`NEXUS couldn't find a copied key starting with ${prefixes}. Copy it again on the website, then press Paste my key.`);
     }
   };
   const detected = detectedType && detectedType !== card.type ? getSetupProvider(detectedType) : undefined;
@@ -384,7 +388,7 @@ export function PasteStep(props: PasteStepProps) {
           type="password"
           value={keyValue}
           onChange={(e) => props.onKeyChange(e.target.value)}
-          placeholder={`Paste it here. It starts with "${card.keyPrefix}"`}
+          placeholder={`Paste it here. It starts with ${prefixes}`}
           autoComplete="off"
           spellCheck={false}
           disabled={testing}
@@ -416,7 +420,7 @@ export function PasteStep(props: PasteStepProps) {
             }}
           >
             <AlertTriangle size={13} style={{ verticalAlign: "-2px", marginRight: "6px" }} />
-            This doesn&apos;t look like a {card.name} key. {card.name} keys start with &quot;{card.keyPrefix}&quot;.
+            This doesn&apos;t look like a {card.name} key. {card.name} keys start with {prefixes}.
             {detected ? (
               <>
                 {" "}It looks like a {detected.name} key. Switch cards to use it (the key stays filled in), or paste a {card.name} key instead.
@@ -429,6 +433,29 @@ export function PasteStep(props: PasteStepProps) {
             ) : (
               " Check you copied the whole key from the right website, then paste it again."
             )}
+          </div>
+        )}
+
+        {card.type === "GEMINI" && (
+          <div style={{ fontSize: "13px", color: MUTED, lineHeight: 1.55 }}>
+            {props.choices.length === 0 && (
+              <div style={{ marginBottom: 6 }}>
+                <NexusButton type="button" variant="secondary" size="sm" disabled={testing || !looksRight} onClick={props.onShowModels}>
+                  Choose a model
+                </NexusButton>
+              </div>
+            )}
+            {props.choices.length > 0 && (
+              <label>
+                Gemini model
+                <select value={props.selection} disabled={testing} onChange={e => props.onSelectModel(e.target.value)}
+                  style={{ display: "block", width: "100%", padding: 10, background: "#142032", color: "#fff", borderRadius: 8 }}>
+                  <option value="">Automatic</option>
+                  {props.choices.map(id => <option key={id} value={id}>{id}</option>)}
+                </select>
+              </label>
+            )}
+            {!props.selection && "Automatic setup can test up to two Flash Lite models if the first is unavailable. Only a model that replies will be saved."}
           </div>
         )}
 

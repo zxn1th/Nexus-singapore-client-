@@ -9,6 +9,9 @@ export interface NexusToolCall {
   id: string;
   name: string;
   arguments: Record<string, unknown>;
+  /** The first Gemini call carries the entire signed model turn for replay. */
+  geminiParts?: Array<Record<string, unknown>>;
+  geminiCallId?: string;
 }
 
 export interface NexusToolResult {
@@ -110,6 +113,8 @@ export interface ConnectionTestResult {
   model: string;
   message?: string;
   error?: string;
+  credentialsVerified?: boolean;
+  generationVerified?: boolean;
   toolCallingVerified?: boolean;
 }
 

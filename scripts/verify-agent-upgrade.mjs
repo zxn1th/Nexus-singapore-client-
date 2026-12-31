@@ -114,7 +114,7 @@ try {
     assert.match(found, /browser\.fetch_page/);
     assert.match(found, /I only read the public page/);
     assert.match(found, /Never promise or estimate rankings, traffic/);
-    assert.match(found, /Top 5 fixes/);
+    assert.match(found, /By default give up to five, most important first/);
     assert.match(found, /robots\.txt/);
     assert.match(found, /sitemap\.xml/);
     const reply = sourceOf(NEW_AGENTS.customer_reply_helper.file).roleInstructions;
@@ -344,7 +344,7 @@ try {
       { id: "nb-customer-support", name: "NEXUS Support Resolution Specialist", file: "lib/nexus/nexusbot/agents/operations_legal.ts", required: ["search_local_memory"], optional: ["browser.search"], allowed: ["search_local_memory", "browser.search"] },
     ];
     assert.ok(words(PLAIN_WORK_RULES) < 100, "shared rules stay short");
-    for (const rule of [/connected tools/, /NEXUS > Connections/, /Never invent figures, customers, prices or results/, /At most one short question/, /one clear next step/]) {
+    for (const rule of [/connected tools/, /NEXUS > Connections/, /Never invent figures, customers, response times, deadlines, prices or results/, /At most one short question/, /one clear next step/]) {
       assert.match(PLAIN_WORK_RULES, rule);
     }
     for (const expected of EXISTING) {

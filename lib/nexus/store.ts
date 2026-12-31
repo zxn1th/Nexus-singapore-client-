@@ -126,26 +126,17 @@ export const useNexus = create<NexusState>((set, get) => ({
   lastCompletedResult: null,
 
   cancelCurrentExecution: () => {
-    if (currentCommandAbortController) {
-      try {
-        currentCommandAbortController.abort();
-      } catch {}
-      currentCommandAbortController = null;
-    }
     const cur = get().execution;
+    if (!cur || !currentCommandAbortController || ["complete", "rejected", "review"].includes(cur.phase)) return;
+    currentCommandAbortController.abort();
+    currentCommandAbortController = null;
     const cancelledExec: Execution = {
-      ...(cur || {
-        id: crypto.randomUUID(),
-        workspaceId: get().workspaceId || "personal",
-        command: "Cancelled task",
-        kind: "attention",
-        startedAt: new Date().toISOString(),
-        agentIds: [],
-      }),
+      ...cur,
       phase: "rejected",
-      status: "FAILED",
-      label: "Task execution cancelled by user",
-      result: "Execution was stopped by user request.",
+      status: "STOP_REQUESTED",
+      label: "Stop requested",
+      result: "Stop requested. Previously started actions may still complete. Check Runs and Approvals before retrying.",
+      toolRoutes: settleOpenToolRoutes(cur.toolRoutes),
       activeEdgeIds: [],
     };
     set({
@@ -154,7 +145,7 @@ export const useNexus = create<NexusState>((set, get) => ({
       resultWindowOpen: true,
       resultWindowMinimized: false,
       lastCompletedResult: cancelledExec,
-      notice: "Specialist execution cancelled",
+      notice: "Stop requested",
     });
   },
 
@@ -689,14 +680,21 @@ export const useNexus = create<NexusState>((set, get) => ({
               // No AI connected: show the plain message with a "Set up AI" button instead of
               // jumping straight to AI Setup, so the user knows why nothing happened.
               const aiSetupHref = aiSetupHrefFromEvent(event, currentExec.workspaceId);
-              const resultFailed = failed;
+              const reviewing = Boolean(currentExec.pendingApproval?.pendingActionId);
+              const resultFailed = failed && !reviewing;
+              const resultStatus: NonNullable<Execution["status"]> = reviewing ? "NEEDS_APPROVAL"
+                : resData.status === "CANCELLED" ? "CANCELLED"
+                : resultFailed ? "FAILED"
+                : ["NEEDS_INFORMATION", "REQUIRES_CONNECTOR", "PREPARED_ACTION", "CAPABILITY_MISMATCH", "COMPLETED"].includes(resData.status)
+                  ? resData.status : "BLOCKED";
 
               const finalExec: Execution = {
                 ...currentExec,
-                phase: resultFailed ? "rejected" : "complete",
-                status: resultFailed ? "FAILED" : "COMPLETED",
+                phase: reviewing ? "review" : resultFailed ? "rejected" : "complete",
+                status: resultStatus,
                 toolRoutes: settleOpenToolRoutes(currentExec.toolRoutes),
-                label: resultFailed && finalLabel === "Work completed" ? "Execution failed" : finalLabel,
+                label: reviewing ? "Awaiting approval" : finalLabel === "Work completed" && resultStatus !== "COMPLETED"
+                  ? resultStatus.replaceAll("_", " ") : finalLabel,
                 activeEdgeIds: [],
                 result: finalContent,
                 artifacts: resData?.artifacts || currentExec.artifacts || [],
@@ -709,15 +707,15 @@ export const useNexus = create<NexusState>((set, get) => ({
                 execution: finalExec,
                 events: [logEvent, ...get().events].slice(0, 100),
                 panel: null,
-                agentWorkspaceOpen: false,
-                resultWindowOpen: true,
+                agentWorkspaceOpen: reviewing,
+                resultWindowOpen: !reviewing,
                 resultWindowMinimized: false,
-                lastCompletedResult: finalExec,
+                lastCompletedResult: reviewing ? get().lastCompletedResult : finalExec,
               });
 
-              cacheLastResult(state.accountId, finalExec);
+              if (!reviewing) cacheLastResult(state.accountId, finalExec);
 
-              if (!resultFailed && typeof resData.navigationRoute === "string" && resData.navigationRoute.startsWith("/app/") && !finalExec.aiSetupHref) {
+              if (!resultFailed && !reviewing && typeof resData.navigationRoute === "string" && resData.navigationRoute.startsWith("/app/") && !finalExec.aiSetupHref) {
                 window.location.href = resData.navigationRoute;
               }
             } else if (event.type === "command.failed") {
@@ -755,13 +753,13 @@ export const useNexus = create<NexusState>((set, get) => ({
         }
         if (done) break;
       }
-      if (stillCurrent() && !["complete", "rejected"].includes(get().execution!.phase)) {
+      if (stillCurrent() && !get().execution!.pendingApproval && !["complete", "rejected"].includes(get().execution!.phase)) {
         throw new Error("The connection closed before a result arrived. Check run history before retrying.");
       }
     } catch (err) {
       if (!stillCurrent()) return;
       const active = get().execution!;
-      if (["complete", "rejected"].includes(active.phase)) return;
+      if (active.pendingApproval || ["complete", "rejected"].includes(active.phase)) return;
       const errExec: Execution = {
         ...active,
         phase: "rejected",

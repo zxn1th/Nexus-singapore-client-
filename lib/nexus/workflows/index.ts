@@ -48,6 +48,7 @@ export async function tryExecuteSpecializedWorkflow(
   command: string,
   options?: {
     aiProvider?: Pick<AIProvider, "generate">;
+    signal?: AbortSignal;
     workspaceContext?: Record<string, unknown>;
     /** Receives the workflow's real connector calls (only the travel workflow makes any) */
     onToolEvent?: (event: ToolExecutionEvent) => void;
@@ -60,7 +61,7 @@ export async function tryExecuteSpecializedWorkflow(
     case "DOCUMENT_DATA":
       return await executeDocumentDataWorkflow({ aiProvider: options?.aiProvider });
     case "TRAVEL_PLANNING":
-      return await executeTravelPlanningWorkflow({ aiProvider: options?.aiProvider, onToolEvent: options?.onToolEvent });
+      return await executeTravelPlanningWorkflow({ signal: options?.signal, aiProvider: options?.aiProvider, onToolEvent: options?.onToolEvent });
     case "CONTENT_MARKETING":
       return await executeContentMarketingWorkflow({ aiProvider: options?.aiProvider });
   }

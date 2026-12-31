@@ -7,7 +7,7 @@ import {
   ConnectorConnectionTestResult,
   OAuthTokenResult,
 } from "../../core/types";
-import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { confirmedReceipt, connectorFetch, ConnectorHttpError } from "../../core/http-client";
 import { GoogleAuthHelper } from "./google-auth";
 import { errorMessage } from "@/lib/error-message";
 import { errorNumber, errorString } from "@/lib/error-details";
@@ -420,16 +420,16 @@ export class GoogleCalendarConnector implements NexusConnector {
             throw new ConnectorHttpError(res.status, "CREATE_EVENT_FAILED", "Failed to create event.");
           }
 
-          const created = calendarEvent.safeParse(await res.json().catch(() => null)).data;
+          const created = await confirmedReceipt(res, calendarEvent.extend({ id: z.string().trim().min(1) }), "Google Calendar");
           return {
             success: true,
             status: "SUCCESS",
             data: {
-              eventId: created?.id,
-              summary: created?.summary,
-              start: created?.start?.dateTime,
-              end: created?.end?.dateTime,
-              htmlLink: created?.htmlLink,
+              eventId: created.id,
+              summary: created.summary,
+              start: created.start?.dateTime,
+              end: created.end?.dateTime,
+              htmlLink: created.htmlLink,
               status: "CREATED",
             },
             fetchedAt: new Date().toISOString(),

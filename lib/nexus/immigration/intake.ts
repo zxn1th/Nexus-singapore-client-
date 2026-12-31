@@ -1,3 +1,4 @@
+import { localAIEnabled } from "./assistant-model";
 import { setTimeout as delay } from "node:timers/promises";
 import { randomBytes } from "node:crypto";
 import { prisma } from "../../prisma";
@@ -24,6 +25,8 @@ import {
   type EvidenceFact,
   type EvidenceFinding,
 } from "./evidence";
+import { documentLabel, extractFacts } from "./evidence/rules";
+import { original } from "./pack";
 import type { Intake } from "./types";
 
 const secret = () => randomBytes(32).toString("base64url");
@@ -38,14 +41,19 @@ export async function issue(
   c: RecordData,
   userId: string,
   ids?: string[],
+  questionnaire = false,
 ) {
-  ensure(c.confirmedAt, "Confirm the checklist first.", 409);
+  if (questionnaire) {
+    ensure(!c.confirmedAt && c.checklistVersion === 1 && !c.intakeProfile,
+      "Only a new, unedited checklist can receive a questionnaire.", 409);
+  } else ensure(c.confirmedAt, "Confirm the checklist first.", 409);
   const candidates = currentItems(c)
     .filter((i) => i.applicable)
     .map((i) => i.id);
-  const itemIds = ids ?? candidates;
+  // Empty scope is reserved for a one-time questionnaire. It grants no file access.
+  const itemIds = questionnaire ? [] : ids ?? candidates;
   ensure(
-    itemIds.length && itemIds.every((id) => candidates.includes(id)),
+    questionnaire || (itemIds.length && itemIds.every((id) => candidates.includes(id))),
     "Check the selected items.",
     400,
   );
@@ -65,7 +73,7 @@ export async function issue(
     db,
     scope,
     userId,
-    "Issued a one-hour upload link for " + itemIds.length + " item(s).",
+    questionnaire ? "Issued a one-hour questionnaire link." : "Issued a one-hour upload link for " + itemIds.length + " item(s).",
   );
   return { grant, link: caseOrigin() + "/intake#" + token };
 }
@@ -79,6 +87,7 @@ export async function checkSession(db: Tx, key: string, byToken = false) {
         select: {
           checklistVersion: true,
           confirmedAt: true,
+          revision: true,
           items: {
             select: {
               id: true,
@@ -97,7 +106,7 @@ export async function checkSession(db: Tx, key: string, byToken = false) {
     g &&
       !g.revokedAt &&
       g.expiresAt > new Date() &&
-      g.record.confirmedAt &&
+      (Array.isArray(g.itemIds) && (g.itemIds.length ? !!g.record.confirmedAt : !g.record.confirmedAt && g.checklistVersion === 1)) &&
       g.record.checklistVersion === g.checklistVersion,
     invalid,
     403,
@@ -111,11 +120,11 @@ export async function checkSession(db: Tx, key: string, byToken = false) {
       i.checklistVersion === g.checklistVersion &&
       (g.itemIds as string[]).includes(i.id),
   );
-  return { g, scope, items };
+  return { g, scope, items, questionnaire: (g.itemIds as string[]).length === 0 };
 }
 export async function session(token: string | undefined, cookie: string) {
   return prisma.$transaction(async (db) => {
-    const { g, scope, items } = await checkSession(
+    const { g, scope, items, questionnaire } = await checkSession(
       db,
       token ?? cookie,
       token !== undefined,
@@ -126,12 +135,13 @@ export async function session(token: string | undefined, cookie: string) {
         where: { id: g.id },
         data: { sessionHash: hash(sessionId) },
       });
-      await recordEvent(db, scope, "applicant", "Opened the upload page.");
+      await recordEvent(db, scope, "applicant", questionnaire ? "Opened the questionnaire." : "Opened the upload page.");
     }
     const data: Intake = {
+      ...(questionnaire && { questionnaire, localAI: localAIEnabled() }),
       items: items.map(({ id, label }) => ({ id, label })),
       expiresAt: g.expiresAt.toISOString(),
-      fixtures: fixtureMode() ? Object.keys(syntheticFixtures()) : [],
+      fixtures: !questionnaire && fixtureMode() ? Object.keys(syntheticFixtures()) : [],
       local: process.env.NEXUS_CASE_REMOTE !== "on",
     };
     return { sessionId, data };
@@ -143,6 +153,7 @@ export async function flagIssues(
   scope: Scope,
   docId: string,
   issues: string[],
+  restored = false,
 ) {
   const c = await db.immigrationCase.findUniqueOrThrow({
     where: {
@@ -181,8 +192,11 @@ export async function flagIssues(
       });
     }
   for (const flag of flags) {
-    const key = hash(JSON.stringify(flag));
-    if (c.findings.some((f) => f.key === key)) continue;
+    const base = hash(JSON.stringify(flag));
+    const previous = c.findings.filter(f => f.key === base || f.key.startsWith(base + ":"));
+    if (previous.length && (!restored || !flag.sources.some(s => s.documentId === docId) || previous.some(f => !f.resolvedAt))) continue;
+    // Keep past resolutions on record. A restored original needs fresh review.
+    const key = previous.length ? base + ":" + c.revision : base;
     await db.caseFinding.create({ data: { ...scope, key, ...flag } });
     await db.caseDocument.updateMany({
       where: { ...scope, id: { in: flag.sources.map((s) => s.documentId) } },
@@ -191,10 +205,10 @@ export async function flagIssues(
   }
 }
 async function itemAccess(db: Tx, cookie: string, itemId: string) {
-  const { scope, items } = await checkSession(db, cookie);
+  const { scope, items, g } = await checkSession(db, cookie);
   const item = items.find((i) => i.id === itemId);
   ensure(item, invalid, 403);
-  return { scope, item };
+  return { scope, item, revision: g.record.revision };
 }
 async function revise(db: Tx, scope: Scope) {
   const c = await db.immigrationCase.findUniqueOrThrow({
@@ -212,8 +226,22 @@ export async function upload(
   bytes: Buffer,
   filename: string,
   mime: string,
-) {
-  const { scope, item } = await itemAccess(prisma, cookie, itemId);
+  restoreToken?: string,
+): Promise<{ ok: true; duplicate: boolean; restoreToken?: string; restored?: boolean }> {
+  const automatic = itemId === "auto";
+  let detected: Awaited<ReturnType<typeof scanAndExtract>> | undefined;
+  if (automatic) {
+    const { items } = await checkSession(prisma, cookie);
+    ensure(items.length && !restoreToken);
+    detected = await scanAndExtract(bytes, filename, mime, fixtureMode() ? "fixture" : "clamav")
+      .catch(() => { throw new CaseError("File could not be checked. Use a supported document.", 422); });
+    const label = documentLabel(detected.pages);
+    const match = items.find(i => i.label === label);
+    ensure(match, "No clear match. Choose the requested document type below.", 422);
+    itemId = match.id;
+  }
+  const initial = await itemAccess(prisma, cookie, itemId);
+  const { scope, item } = initial;
   ensure(
     /^[a-zA-Z0-9_-]{12,100}$/.test(operation),
     "Supply an upload request ID.",
@@ -236,9 +264,24 @@ export async function upload(
     conflict,
     409,
   );
-  if (existing?.status === "STORED") return { ok: true, duplicate: true };
+  // A receipt discloses no document identifiers. Confirmation only applies to
+  // this session, the selected bytes and the case revision the applicant saw.
+  const receipt = (id: string, access: typeof initial) => ({
+    ok: true as const,
+    duplicate: true,
+    ...(!automatic && id !== access.item.currentId ? {
+      restoreToken: hash(JSON.stringify([cookie, itemId, digest, access.item.currentId, access.revision])),
+    } : {}),
+  });
+  if (existing?.status === "STORED") return receipt(existing.id, initial);
+  const stale = "The case changed. Select the file again and check before replacing it.";
+  if (restoreToken) {
+    const doc = await prisma.caseDocument.findFirst({ where: { ...scope, itemId, digest } });
+    ensure(doc && receipt(doc.id, initial).restoreToken === restoreToken, stale, 409);
+    await original(doc);
+  }
   // Bound and validate untrusted input before it can affect an existing case.
-  const parsed = await scanAndExtract(
+  const parsed = detected ? { ...detected, ...extractFacts(detected.pages, item.label) } : await scanAndExtract(
     bytes,
     filename,
     mime,
@@ -262,6 +305,9 @@ export async function upload(
       422,
     );
   });
+  const category = documentLabel(parsed.pages);
+  if (category && category.toLowerCase() !== item.label.toLowerCase())
+    parsed.issues.push("Page 1 appears to be a " + category + ". Check the selected document type.");
   const job = await prisma.$transaction(async (db) => {
     const refreshed = await itemAccess(db, cookie, itemId);
     const op = (
@@ -283,7 +329,28 @@ export async function upload(
         data: { ...key, originalOperation: prior.operation },
       });
     }
-    if (prior?.status === "STORED") return null;
+    if (prior?.status === "STORED") {
+      const match = receipt(prior.id, refreshed);
+      if (!restoreToken || op) return { receipt: match };
+      ensure(match.restoreToken === restoreToken, stale, 409);
+      ensure(!(await db.caseUpload.findFirst({
+        where: { itemId, status: "PENDING", leaseUntil: { gt: new Date() } },
+      })), busy, 409);
+      await changeContent(db, scope, refreshed.revision);
+      await db.caseUpload.updateMany({
+        where: { itemId, status: { in: ["PENDING", "FAILED"] } },
+        data: { status: "SUPERSEDED" },
+      });
+      const doc = await db.caseDocument.update({
+        where: { id: prior.id, itemId, digest },
+        data: { verifiedAt: null, verifiedBy: null },
+      });
+      await db.checklistItem.update({ where: { id: itemId }, data: { currentId: doc.id } });
+      await flagIssues(db, scope, doc.id, parsed.issues, true);
+      await recordEvent(db, scope, "applicant", "Restored " + item.label + " v" + doc.version + " for review.");
+      return { receipt: { ok: true as const, duplicate: true, restored: true } };
+    }
+    ensure(!restoreToken, stale, 409);
     if (prior?.status === "PENDING" && prior.leaseUntil > new Date())
       return { waiting: prior.id };
     ensure(
@@ -291,6 +358,8 @@ export async function upload(
       "A newer file arrived. Check before replacing it.",
       409,
     );
+    ensure(!automatic || !refreshed.item.currentId,
+      "A file already exists for this item. Choose the document type below to replace it.", 409);
     const pending = await db.caseUpload.findFirst({
       where: { itemId, status: "PENDING", leaseUntil: { gt: new Date() } },
     });
@@ -330,7 +399,10 @@ export async function upload(
           },
         });
   });
-  if (!job) return { ok: true, duplicate: true };
+  if ("receipt" in job) {
+    ensure(job.receipt, busy, 409);
+    return job.receipt;
+  }
   // The first request owns the write. Concurrent copies wait briefly for its receipt.
   if ("waiting" in job) {
     for (let i = 0; i < 25; i++) {
@@ -340,8 +412,7 @@ export async function upload(
         select: { status: true },
       });
       if (stored?.status === "STORED") {
-        await itemAccess(prisma, cookie, itemId);
-        return { ok: true, duplicate: true };
+        return receipt(job.waiting, await itemAccess(prisma, cookie, itemId));
       }
       if (stored?.status !== "PENDING") break;
     }
@@ -388,6 +459,7 @@ export async function upload(
           scan,
           pages,
           facts,
+          expiresOn: facts.filter(f => f.field === "expiry").map(f => f.value).sort()[0] ?? null,
         },
       });
       await db.checklistItem.update({
@@ -427,5 +499,5 @@ export async function upload(
           503,
         );
   }
-  return { ok: true, duplicate: false };
+  return { ok: true, duplicate: false, ...(automatic && { matched: item.label }) };
 }

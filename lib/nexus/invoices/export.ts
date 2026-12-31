@@ -1,4 +1,5 @@
 import { docx, type DocBlock } from "../office/ooxml";
+import { invoiceLineCents, invoiceTotal } from "./amounts";
 import { money, type InvoiceSettingsView, type InvoiceView } from "./invoices";
 import { payNowPayload, payNowPng } from "./paynow";
 
@@ -17,7 +18,9 @@ export function payTo(s: InvoiceSettingsView): string {
 }
 
 /** The PayNow QR text for an invoice: exact amount, invoice number as the reference, cannot be edited. */
-export function invoicePayload(inv: InvoiceView, s: InvoiceSettingsView): string {
+export function invoicePayload(inv: InvoiceView): string {
+  const s = inv.payee;
+  if (!s) throw new Error("The invoice has no saved PayNow details.");
   return payNowPayload({
     proxyType: s.proxyType,
     proxyValue: s.proxyValue,
@@ -28,11 +31,15 @@ export function invoicePayload(inv: InvoiceView, s: InvoiceSettingsView): string
   });
 }
 
-export async function invoiceQrPng(inv: InvoiceView, s: InvoiceSettingsView): Promise<Buffer> {
-  return payNowPng(invoicePayload(inv, s), QR_PX);
+export async function invoiceQrPng(inv: InvoiceView): Promise<Buffer> {
+  return payNowPng(invoicePayload(inv), QR_PX);
 }
 
-export async function invoiceDocx(inv: InvoiceView, s: InvoiceSettingsView): Promise<{ filename: string; body: Buffer }> {
+export async function invoiceDocx(inv: InvoiceView): Promise<{ filename: string; body: Buffer }> {
+  const s = inv.payee;
+  if (!s) throw new Error("The invoice has no saved PayNow details.");
+  // Keep the issued total on legacy invoices rounded under the old rule.
+  const adjustment = Math.round((inv.total - invoiceTotal(inv.items)) * 100);
   const unpaid = inv.status === "UNPAID";
   const blocks: DocBlock[] = [
     { type: "title", text: s.businessName },
@@ -52,7 +59,8 @@ export async function invoiceDocx(inv: InvoiceView, s: InvoiceSettingsView): Pro
       type: "table",
       header: ["Description", "Qty", "Unit price", "Amount"],
       rows: [
-        ...inv.items.map((i) => [i.description, String(i.quantity), money(i.unitPrice), money(Math.round(i.quantity * i.unitPrice * 100) / 100)]),
+        ...inv.items.map((i) => [i.description, String(i.quantity), money(i.unitPrice), money(invoiceLineCents(i.quantity, i.unitPrice) / 100)]),
+        ...(adjustment ? [["Rounding adjustment", "", "", money(adjustment / 100)]] : []),
         ["", "", "Total (SGD)", money(inv.total)],
       ],
       widths: [7, 1.2, 2.2, 2.2],
@@ -60,7 +68,7 @@ export async function invoiceDocx(inv: InvoiceView, s: InvoiceSettingsView): Pro
     ...(inv.notes ? ([{ type: "text", text: inv.notes }] as DocBlock[]) : []),
   ];
   if (unpaid) {
-    const png = await invoiceQrPng(inv, s);
+    const png = await invoiceQrPng(inv);
     blocks.push(
       { type: "heading", text: "Pay with PayNow" },
       { type: "text", text: `Scan with your banking app. The amount (${money(inv.total)}) and reference (${inv.number}) are filled in.` },

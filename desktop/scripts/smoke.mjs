@@ -31,7 +31,7 @@ function launch(exe, userData, env, label) {
   return new Promise((resolve) => {
     console.log(`\n[smoke] ${label}: ${exe}`);
     const started = Date.now();
-    const args = ["--smoke-test"];
+    const args = ["--smoke-test", "--disable-gpu"];
     if (process.platform === "linux" && process.env.CI === "true") args.push("--no-sandbox");
     // Exercise only the synthetic, on-device workflow in this disposable profile.
     const system = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
@@ -116,7 +116,10 @@ console.log(`\n[smoke] results and screenshots copied to ${outDir}`);
 
 const persisted = firstResult?.accountCreatedThisRun === true &&
   secondResult?.accountCreatedThisRun === false &&
-  firstResult.build?.buildId === secondResult.build?.buildId;
+  !!firstResult.build?.sourceId && !!firstResult.build?.nextVersion &&
+  firstResult.build.buildId?.startsWith(firstResult.build.sourceId + "-") &&
+  firstResult.build.commit === secondResult.build?.commit &&
+  firstResult.build.buildId === secondResult.build?.buildId;
 if (!persisted) console.error("[smoke] The same owner and application build must survive relaunch.");
 if (!(firstOk && secondOk && persisted)) {
   const serverLog = path.join(userData, "logs", "server.log");

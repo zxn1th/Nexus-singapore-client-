@@ -60,14 +60,15 @@ try {
   }
   write(".env.local", "SESSION_SECRET=" + marker);
   write(".env.example", 'SESSION_SECRET=""');
+  write("build/sites-vite-plugin.LICENSE", "MIT License");
   write("package.json", "{}");
   write("lib/keep.ts", "export const x=1;");
   const { target, entries } = await packageCleanSource(temp);
-  assert.equal(entries, 3);
-  assert.equal(await auditSourceZip(target, [marker]), 3);
+  assert.equal(entries, 4);
+  assert.equal(await auditSourceZip(target, [marker]), 4);
   write("lib/keep.ts", marker);
   await assert.rejects(packageCleanSource(temp), /Private data/);
-  assert.equal(await auditSourceZip(target, [marker]), 3);
+  assert.equal(await auditSourceZip(target, [marker]), 4);
   assert.throws(() => checkBytes("lib/keep.ts", Buffer.from(credentials)), /Credential/);
   const { zip } = await tsImport("../lib/nexus/office/ooxml.ts", import.meta.url);
   const unsafe = write("invalid.zip", zip([{ path: "lib/unsafe.ts", content: marker }]));

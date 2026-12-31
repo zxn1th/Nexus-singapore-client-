@@ -18,6 +18,6 @@ export const GET = (req: Request, ctx: Params<{ id: string }>) =>
       page === null ? undefined : Number(page),
     );
     return doc.data
-      ? attachment(doc.data, doc.mime, "original-" + id + suffix(doc.mime))
+      ? attachment(doc.data, doc.mime, doc.filename + suffix(doc.mime))
       : doc;
   });

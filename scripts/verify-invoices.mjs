@@ -156,8 +156,7 @@ try {
   await check("marking paid stops reminders; the Word invoice has the QR for the exact amount", async () => {
     const [a] = await inv.findInvoices(ws.id, "1");
     assert.equal(a.number, "INV-0001", "found by number");
-    const settings = await inv.getInvoiceSettings(ws.id);
-    const doc = await exp.invoiceDocx(a, settings);
+    const doc = await exp.invoiceDocx(a);
     assert.equal(doc.filename, "Invoice-INV-0001-Tan-Cafe.docx");
     const files = unzip(doc.body);
     const xml = files["word/document.xml"].toString("utf8");
@@ -170,10 +169,13 @@ try {
     assert.equal(tlv(top["62"])["01"], "INV-0001");
     assert.equal(tlv(top["26"])["02"], "+6591234567");
     assert.ok(xml.includes("+65 9123 4567"));
+    assert.equal(await inv.deleteInvoice(ws.id, a.id), false, "unpaid invoices need an explicit cancellation before deletion");
     const paid = await inv.setInvoiceStatus(ws.id, a.id, "PAID", undefined, NOW);
+    const replay = await inv.setInvoiceStatus(ws.id, a.id, "PAID", undefined, new Date("2026-11-19T02:00:00Z"));
+    assert.equal(replay.paidOn, paid.paidOn, "replayed payment keeps its settlement date");
     assert.equal(paid.paidOn, "2026-11-11");
     assert.equal(await inv.pendingInvoiceReminder(ws.id, new Date("2026-11-18T02:00:00Z")), null);
-    const paidDoc = unzip((await exp.invoiceDocx(paid, settings)).body);
+    const paidDoc = unzip((await exp.invoiceDocx(paid)).body);
     assert.equal(paidDoc["word/media/image1.png"], undefined, "a paid invoice has no QR");
     assert.ok(paidDoc["word/document.xml"].toString("utf8").includes("Paid on"));
   });
@@ -201,6 +203,84 @@ try {
     assert.equal(bad.error.code, "INVALID_INPUT");
     assert.deepEqual(filterConnectorToolKeysForRole("finance", ["invoice.create", "safety.ra_create"]), ["invoice.create"]);
     assert.deepEqual(filterConnectorToolKeysForRole("travel_planning", ["invoice.create"]), []);
+  });
+
+  await check("per-line half-up cents agree with the persisted total, Word lines and decoded QR", async () => {
+    assert.equal(inv.invoiceTotal([{ quantity: 1.005, unitPrice: 1 }]), 1.01);
+    assert.equal(inv.invoiceTotal([{ quantity: 0.1, unitPrice: 10.05 }]), 1.01);
+    assert.equal(inv.invoiceTotal([{ quantity: 5e-7, unitPrice: 10000 }]), 0.01);
+    const items = Array.from({ length: 3 }, (_, i) => ({ description: "Item " + i, quantity: 0.333, unitPrice: 1 }));
+    const invoice = await inv.createInvoice(ws.id, user.id, { customerName: "Sample Cafe", items }, NOW);
+    assert.equal(invoice.total, 0.99);
+    const saved = await inv.getInvoice(ws.id, invoice.id);
+    const files = unzip((await exp.invoiceDocx(saved)).body);
+    const xml = files["word/document.xml"].toString("utf8");
+    assert.equal(xml.split("$0.33").length - 1, 3);
+    assert.ok(xml.includes("$0.99"));
+    assert.equal(tlv(decodeQr(files["word/media/image1.png"]))["54"], "0.99");
+    const legacy = unzip((await exp.invoiceDocx({ ...saved, total: 1 })).body);
+    assert.ok(legacy["word/document.xml"].toString("utf8").includes("Rounding adjustment"));
+    assert.equal(tlv(decodeQr(legacy["word/media/image1.png"]))["54"], "1.00");
+  });
+
+  await check("changed settings never redirect existing Word, QR, phone or payment reminder destinations", async () => {
+    const { handleInvoice } = await import("../lib/nexus/app-chat/business.ts");
+    const { owingCustomers, reminderDraft } = await import("../lib/nexus/money/chaser-rules.ts");
+    const [invoice] = await inv.findInvoices(ws.id, "Sample Cafe");
+    const payload = exp.invoicePayload(invoice);
+    const settings = await inv.saveInvoiceSettings(ws.id, { businessName: "New Bakery", proxyType: "UEN", proxyValue: "201234567A" });
+    const reloaded = await inv.getInvoice(ws.id, invoice.id);
+    assert.equal(exp.invoicePayload(reloaded), payload);
+    const files = unzip((await exp.invoiceDocx(reloaded)).body);
+    assert.equal(decodeQr(files["word/media/image1.png"]), payload);
+    assert.ok(files["word/document.xml"].toString("utf8").includes("Demo Bakery"));
+    const [phone] = await handleInvoice({ workspaceId: ws.id }, invoice.id);
+    assert.match(phone.item.payTo, /Demo Bakery/);
+    assert.equal(decodeQr(Buffer.from(phone.item.qrPng, "base64")), payload);
+    const [original] = owingCustomers([reloaded], "2027-01-01");
+    assert.match(reminderDraft(original, settings).body, /Demo Bakery/);
+    const next = await inv.createInvoice(ws.id, user.id, { customerName: "Sample Cafe", items: invoice.items }, NOW);
+    assert.equal(tlv(tlv(exp.invoicePayload(next))["26"])["02"], settings.proxyValue);
+    const [mixed] = owingCustomers([reloaded, next], "2027-01-01");
+    const draft = reminderDraft(mixed, settings);
+    assert.match(draft.body, /each original invoice/);
+    assert.ok(!draft.body.includes(settings.proxyValue));
+    assert.throws(() => exp.invoicePayload({ ...next, payee: null }), /no saved/);
+  });
+
+  await check("over 500 newer paid invoices cannot hide an older unpaid invoice or change totals", async () => {
+    const [old] = await inv.listInvoices(other.id);
+    await prisma.invoice.createMany({ data: Array.from({ length: 501 }, (_, i) => ({
+      workspaceId: other.id, number: "PAID-" + i, status: "PAID", customerName: "Fixture",
+      issuedOn: old.issuedOn, dueOn: old.dueOn, createdAt: new Date(Date.now() + 10000),
+      itemsJson: JSON.stringify(old.items), total: 5, payeeJson: JSON.stringify(old.payee),
+    })) });
+    const first = await inv.invoicePage(other.id, "ALL", 1, "2027-01-01");
+    assert.equal(first.pages, 11);
+    assert.equal(first.invoices.length, 50);
+    assert.ok(first.invoices.every((i) => i.status === "PAID"));
+    assert.deepEqual(first.summary, { unpaidCount: 1, overdueCount: 1, owed: 5 });
+    const last = await inv.invoicePage(other.id, "ALL", 500, "2027-01-01");
+    assert.equal(last.page, first.pages);
+    assert.equal(last.invoices.at(-1).id, old.id);
+    const unpaid = await inv.invoicePage(other.id, "UNPAID", 1, "2027-01-01");
+    assert.equal(unpaid.pages, 1);
+    assert.equal(unpaid.invoices[0].id, old.id);
+    assert.deepEqual(unpaid.summary, first.summary);
+  });
+
+  await check("older reminders cannot hide a later due date or overwrite newer delivery stages", async () => {
+    const [target] = await inv.listInvoices(other.id, { status: "UNPAID" });
+    await prisma.invoice.updateMany({
+      where: { workspaceId: other.id, status: "PAID" },
+      data: { status: "UNPAID", dueOn: "2026-01-01", remindedStages: "0,1,7,14,30" },
+    });
+    const due = await inv.pendingInvoiceReminder(other.id, new Date(target.dueOn + "T01:00:00Z"));
+    assert.ok(due.text.includes(target.number));
+    const later = await inv.pendingInvoiceReminder(other.id, new Date("2027-01-01T01:00:00Z"));
+    await later.markSent();
+    await due.markSent();
+    assert.equal(await inv.pendingInvoiceReminder(other.id, new Date("2027-01-01T01:00:00Z")), null);
   });
 } finally {
   await prisma.$disconnect();

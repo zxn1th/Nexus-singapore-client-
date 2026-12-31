@@ -4,6 +4,7 @@ import { requireWorkspaceAccess } from "@/lib/workspaces/authorization";
 import { hasActiveAgentAccess } from "@/lib/workspaces/agent.service";
 import { agentCapabilities, publicAgentSettings } from "@/lib/workspaces/agent-settings";
 import { prisma } from "@/lib/prisma";
+import { RunUsage } from "@/lib/nexus/execution/run-usage";
 import { runAgent } from "@/lib/nexus/execution/agent-runner";
 import { trackUsage } from "@/lib/nexus/telemetry/client";
 
@@ -64,8 +65,12 @@ export async function POST(
       return { cmd, runRecord };
     });
 
+    const usage = new RunUsage();
     try {
       const result = await runAgent({
+        usage,
+        agentRunId: runRecord.id,
+        signal: req.signal,
         deploymentId: deployment.id,
         agentKey: deployment.agentDefinition.key,
         agentName: deployment.displayName || deployment.agentDefinition.name,
@@ -86,19 +91,20 @@ export async function POST(
         userId: user.id,
         commandId: cmd.id,
       });
-
+      req.signal.throwIfAborted();
 
       const latencyMs = Date.now() - startTime;
 
       const failed = result.status === "FAILED";
-      const status = failed ? "FAILED" : "COMPLETED";
+      const status = result.status;
       const finishedAt = new Date();
-      const timestamps = failed ? { failedAt: finishedAt } : { completedAt: finishedAt };
+      const timestamps = failed ? { failedAt: finishedAt } : status === "COMPLETED" ? { completedAt: finishedAt } : {};
       await prisma.$transaction([
         prisma.agentRun.update({
           where: { id: runRecord.id },
           data: {
             status,
+            ...usage.fields(),
             outputSummary: result.summary.slice(0, 255),
             outputData: JSON.stringify(result),
             ...timestamps,
@@ -114,10 +120,10 @@ export async function POST(
           },
         }),
       ]);
-      if (!failed) trackUsage("first_task");
+      if (status === "COMPLETED") trackUsage("first_task");
 
       return json({
-        success: result.status !== "FAILED",
+        success: status === "COMPLETED",
         status: result.status,
         summary: result.summary,
         content: result.content,
@@ -129,28 +135,31 @@ export async function POST(
         agentName: deployment.displayName || deployment.agentDefinition.name,
       });
     } catch {
-      const failedAt = new Date();
-      const errorMessage = "Agent execution failed. Check the AI connection and try again.";
+      const cancelled = req.signal.aborted;
+      const outcome = cancelled
+        ? { status: "CANCELLED", errorCode: "CANCELLED" } as const
+        : { status: "FAILED", errorCode: "EXECUTION_ERROR", failedAt: new Date() } as const;
+      const errorMessage = cancelled ? "Test cancelled. Actions already started may still complete." : "Agent execution failed. Check the AI connection and try again.";
       await prisma.$transaction([
         prisma.agentRun.update({
           where: { id: runRecord.id },
-          data: { status: "FAILED", errorCode: "EXECUTION_ERROR", failedAt },
+          data: { ...outcome, ...usage.fields() },
         }),
         prisma.nexusCommand.update({
           where: { id: cmd.id },
-          data: { status: "FAILED", errorCode: "EXECUTION_ERROR", failedAt },
+          data: outcome,
         }),
       ]);
 
       return json(
         {
           success: false,
-          status: "FAILED",
+          status: outcome.status,
           error: errorMessage,
-          summary: "Execution Error",
+          summary: cancelled ? "Test cancelled" : "Execution Error",
           content: errorMessage,
         },
-        500
+        cancelled ? 499 : 500
       );
     }
   } catch (err) {

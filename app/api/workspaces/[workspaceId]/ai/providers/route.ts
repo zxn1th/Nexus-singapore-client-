@@ -1,7 +1,6 @@
 import { apiUser, assertOrigin, failure, json, readJson } from "@/lib/auth/http";
 import { requireWorkspaceAccess, requireWorkspaceRole } from "@/lib/workspaces/authorization";
-import { connectionService } from "@/lib/ai/connection.service";
-import type { LLMProviderType } from "@prisma/client";
+import { connectionService, ProviderVerificationError, type SaveConnectionInput } from "@/lib/ai/connection.service";
 
 export const runtime = "nodejs";
 
@@ -31,27 +30,13 @@ export async function POST(
     const { workspaceId } = await props.params;
     await requireWorkspaceRole(user.id, workspaceId, ["OWNER", "ADMIN"]);
 
-    const body = await readJson<{
-      id?: string;
-      name: string;
-      providerType: LLMProviderType;
-      baseUrl?: string;
-      apiKey?: string;
-      defaultModel?: string;
-      isDefault?: boolean;
-      priority?: number;
-      models?: Array<{
-        modelId: string;
-        displayName?: string;
-        temperature?: number;
-        supportsTools?: boolean;
-        supportsStreaming?: boolean;
-      }>;
-    }>(request);
-
+    const body = await readJson<SaveConnectionInput>(request);
     const saved = await connectionService.saveConnection(workspaceId, user.id, body);
     return json({ connection: saved, success: true });
   } catch (error) {
+    if (error instanceof ProviderVerificationError) {
+      return json({ error: error.message, validationError: error.friendly }, 422);
+    }
     return failure(error);
   }
 }

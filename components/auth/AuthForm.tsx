@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import {
   createUserWithEmailAndPassword,
   confirmPasswordReset,
@@ -19,6 +19,8 @@ import s from "./auth.module.css";
 import { authMessage, clientAuth } from "@/lib/auth/client";
 import { absoluteUrl } from "@/lib/config/site";
 import { safeReturnPath } from "@/lib/auth/types";
+const subscribeToHydration = () => () => {};
+
 type Mode = "login" | "signup" | "forgot-password";
 
 /**
@@ -45,6 +47,7 @@ export default function AuthForm({
   requireVerifiedEmail?: boolean;
   resetCode?: string;
 }) {
+  const hydrated = useSyncExternalStore(subscribeToHydration, () => true, () => false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState(false);
@@ -93,7 +96,7 @@ export default function AuthForm({
   }, [resendCooldown]);
 
   /** Establish NEXUS server session from an authenticated Firebase user */
-  async function establishSession(user: User) {
+  async function establishSession(user: User, afterVerification = false) {
     const idToken = await user.getIdToken(true);
     const response = await fetch("/api/auth/session", {
       method: "POST",
@@ -104,6 +107,12 @@ export default function AuthForm({
       error?: string;
       user?: { isAdmin?: boolean };
     };
+    // A verification email can take longer to arrive than the five-minute
+    // sign-in freshness window. Reauthenticate instead of retrying the stale token.
+    if (afterVerification && response.status === 401) {
+      window.location.replace("/login?verified=1");
+      return;
+    }
     if (!response.ok)
       throw new Error(result.error || "NEXUS could not load your profile.");
     setSuccess(true);
@@ -137,7 +146,7 @@ export default function AuthForm({
         setError("Your email is still unverified. Open the verification link and try again.");
         return;
       }
-      await establishSession(user);
+      await establishSession(user, true);
     } catch (error) {
       setError(authMessage(error));
     } finally {
@@ -388,6 +397,7 @@ export default function AuthForm({
           }}>
             Use a different account
           </button>
+          {signup && <Link className={s.link} href="/login">Back to sign in</Link>}
         </div>
       )}
 
@@ -406,7 +416,7 @@ export default function AuthForm({
               <button
                 className={s.secondary}
                 type="button"
-                disabled={busy}
+                disabled={!hydrated || busy}
                 onClick={continueWithGoogle}
               >
                 <svg
@@ -437,7 +447,8 @@ export default function AuthForm({
               <div className={s.divider}>or</div>
             </>
           )}
-          <form className={s.form} onSubmit={submit} aria-busy={busy}>
+          <form method="post" className={s.form} onSubmit={submit} aria-busy={busy}>
+            <noscript>Enable JavaScript to use your account.</noscript>
             {signup && (
               <div className={s.field}>
                 <label htmlFor="account-name">Full name</label>
@@ -484,7 +495,7 @@ export default function AuthForm({
                 {error}
               </p>
             )}
-            <button type="submit" className={s.primary} disabled={busy}>
+            <button type="submit" className={s.primary} disabled={!hydrated || busy}>
               {busy ? busyLabel : action}
               {!busy && <ArrowRight size={17} />}
             </button>

@@ -10,7 +10,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { execSync } from "node:child_process";
+import { buildIdentity } from "../../scripts/build-identity.cjs";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
@@ -97,6 +97,9 @@ if (!fs.existsSync(path.join(standalone, "server.js"))) {
   fail(`${standalone}/server.js not found. Run "npm run build" first (next.config.ts has output: "standalone").`);
 }
 
+const { commit, sourceId } = buildIdentity(root);
+const buildId = fs.readFileSync(path.join(standalone, ".next", "BUILD_ID"), "utf8").trim();
+if (!buildId.startsWith(sourceId + "-")) fail("Stale standalone server. Run npm run build with this source before packaging.");
 console.log("[prepare] copying public/ and .next/static into the standalone tree");
 copyDir(path.join(root, "public"), path.join(standalone, "public"), (rel) => rel.startsWith("artifacts/"));
 copyDir(path.join(root, ".next", "static"), path.join(standalone, ".next", "static"));
@@ -174,12 +177,10 @@ if (findings.length) {
   fail(`${findings.length} finding(s). Nothing was packaged.`);
 }
 
-let commit = "unknown";
-try {
-  commit = execSync("git rev-parse --short HEAD", { cwd: root, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
-} catch {}
 const buildInfo = {
-  buildId: fs.readFileSync(path.join(standalone, ".next", "BUILD_ID"), "utf8").trim(),
+  buildId,
+  sourceId,
+  nextVersion: JSON.parse(fs.readFileSync(path.join(standalone, "node_modules/next/package.json"), "utf8")).version,
   appVersion: JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version,
   desktopVersion: JSON.parse(fs.readFileSync(path.join(root, "desktop", "package.json"), "utf8")).version,
   commit,

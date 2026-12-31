@@ -14,7 +14,7 @@ const secretPatterns = [
   /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----(?:\s|\\n|\\r)*[A-Za-z0-9+/=]{40,}/,
   /\b(?:sk-ant-|sk-proj-|sk-or-v1-|sk_live_|whsec_|gh[pousr]_|github_pat_|GOCSPX-|ya29\.|xox[baprs]-)[a-zA-Z0-9_-]{20,}/,
   /\b(?:AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{32,})\b/,
-  /(?:^|\n)\s*(?:NEXUS_CASE_DRIVE_TOKEN|NEXUS_CREDENTIAL_ENCRYPTION_KEY|SESSION_SECRET|FIREBASE_PRIVATE_KEY|GOOGLE_CONNECTOR_CLIENT_SECRET)\s*=\s*["']?[a-zA-Z0-9_./+-]{24,}/,
+  /(?:^|\n)\s*(?:NEXUS_CASE_DRIVE_TOKEN|NEXUS_WA_SECRET|NEXUS_WA_VERIFY|NEXUS_CREDENTIAL_ENCRYPTION_KEY|SESSION_SECRET|FIREBASE_PRIVATE_KEY|GOOGLE_CONNECTOR_CLIENT_SECRET)\s*=\s*["']?[a-zA-Z0-9_./+-]{24,}/,
 ];
 // Exact token-shaped strings used by existing redaction tests. These
 // exceptions apply only to the named source tests, never compiled output.
@@ -38,8 +38,8 @@ const sourceDirs = new Set([".github", "app", "build", "components", "db", "desk
   "examples", "hooks", "lib", "prisma", "public", "scripts", "tests", "vendor"]);
 const sourceFiles = new Set([".env.example", ".gitignore", ".npmrc", "START-NEXUS-WORKFORCE.cmd", "firebase.json",
   "tsconfig.json", "components.json", "package.json", "package-lock.json", "desktop/package.json", "desktop/package-lock.json",
-  "docs/nexusbot/source-repository-coverage.json", "drizzle/meta/_journal.json", "docs/immigration-pilot/SOURCE-INVENTORY.tsv",
-  "desktop/build/icon.png"]);
+  "drizzle/meta/_journal.json",
+  "build/sites-vite-plugin.LICENSE", "desktop/build/icon.png"]);
 const normalize = name => name.replaceAll("\\", "/");
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 
@@ -73,7 +73,7 @@ export function knownSecrets(root) {
   for (const env of lists) {
     for (const [key, value] of Object.entries(env)) {
       if (key.startsWith("NEXT_PUBLIC_") || !value || value.length < 12) continue;
-      if (/^(?:NEXUS_DISTRIBUTION_SENTINEL|NEXUS_CASE_WA_VERIFY|SESSION_SECRET|JWT_SECRET|ENCRYPTION_SECRET|(?:NEXUS|GOOGLE|FIREBASE|STRIPE|MICROSOFT|OPENAI|ANTHROPIC|WHATSAPP|META|XERO)_[A-Z0-9_]*(?:SECRET|TOKEN|KEY|PASSWORD))$/.test(key)) {
+      if (/^(?:NEXUS_DISTRIBUTION_SENTINEL|NEXUS_CASE_WA_VERIFY|NEXUS_WA_VERIFY|SESSION_SECRET|JWT_SECRET|ENCRYPTION_SECRET|(?:NEXUS|GOOGLE|FIREBASE|STRIPE|MICROSOFT|OPENAI|ANTHROPIC|WHATSAPP|META|XERO)_[A-Z0-9_]*(?:SECRET|TOKEN|KEY|PASSWORD))$/.test(key)) {
         values.add(value);
       }
     }

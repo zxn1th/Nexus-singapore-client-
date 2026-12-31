@@ -6,7 +6,7 @@ import {
   ConnectorToolResult,
   ConnectorConnectionTestResult,
 } from "../../core/types";
-import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { confirmedReceipt, connectorFetch, ConnectorHttpError } from "../../core/http-client";
 import { errorMessage } from "@/lib/error-message";
 import { errorNumber, errorString } from "@/lib/error-details";
 
@@ -374,7 +374,9 @@ export class NotionConnector implements NexusConnector {
 
           if (!res.ok) throw new ConnectorHttpError(res.status, "NOTION_PAGE_CREATE_FAILED", "Failed to create page.");
 
-          const created = (await res.json()) as NotionItem;
+          const created = await confirmedReceipt(res, z.object({
+            id: z.string().trim().min(1), url: z.string().optional(),
+          }), "Notion");
           return {
             success: true,
             status: "SUCCESS",

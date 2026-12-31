@@ -6,6 +6,7 @@ import path from "node:path";
 import { chromium } from "playwright";
 import { startDemo } from "./lib/synthetic-demo.mjs";
 
+const noStubs = process.argv.includes("--no-stubs");
 let phase = "browser startup";
 const check = label => {
   phase = label;
@@ -45,10 +46,10 @@ async function startMcpFixture() {
 }
 
 async function run(publicEntry) {
-  const mcpFixture = publicEntry ? await startMcpFixture() : undefined;
+  const mcpFixture = publicEntry && !noStubs ? await startMcpFixture() : undefined;
   let env;
   try {
-    env = await startDemo({ publicEntry, mcpFixtureEndpoint: mcpFixture?.endpoint });
+    env = await startDemo({ publicEntry, isolateFiles: noStubs, mcpFixtureEndpoint: mcpFixture?.endpoint });
     const context = await browser.newContext({
       baseURL: env.origin, reducedMotion: "reduce", serviceWorkers: "block",
       viewport: { width: 1280, height: 830 },
@@ -135,34 +136,42 @@ async function run(publicEntry) {
       await page.waitForURL(/\/app\/w\/demo-consultancy$/);
 
       await inspect("Workspace home", [1280, 375, 320]);
-      check("Display a streamed result from the command box");
-      await page.setViewportSize({ width: 1280, height: 830 });
-      const resultMessage = "Fixture result reached the execution window.";
-      await page.route("**/api/nexus/command?stream=true", (route) => route.fulfill({
-        contentType: "text/event-stream",
-        body: `data: ${JSON.stringify({
-          type: "command.result",
-          result: { result: { content: resultMessage, status: "COMPLETED" } },
-        })}\n\n`,
-      }));
-      await page.getByRole("textbox", { name: "Your instruction to NEXUS" }).fill("Verify the execution window");
-      await page.getByRole("button", { name: "Send instruction" }).click();
-      const resultWindow = page.locator(".nexus-result-window");
-      await resultWindow.getByText(resultMessage, { exact: true }).waitFor();
-      assert.equal(await resultWindow.getByText(/verified|verification checks/i).count(), 0);
-      assert.equal(await resultWindow.getByText("Live Preview", { exact: true }).count(), 0);
-      await inspect("Command result", [1280, 375, 320]);
-      const inView = await resultWindow.evaluate(element => {
-        const bounds = element.getBoundingClientRect();
-        return bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight;
-      });
-      assert.ok(inView, "The entire result window fits on a narrow phone");
-      await resultWindow.getByRole("button", { name: "Close Window", exact: true }).click();
-      await resultWindow.waitFor({ state: "hidden" });
-      // The execution panels may still be finishing their closing animation.
-      await page.waitForTimeout(500);
-      assert.equal(await resultWindow.count(), 0, "A dismissed result stays closed");
-      assert.equal(await page.locator(".nexus-floating-modular-panel").count(), 0, "A finished run leaves the workspace accessible");
+      if (!noStubs) {
+        check("Display a streamed result from the command box");
+        await page.setViewportSize({ width: 1280, height: 830 });
+        const resultMessage = "Fixture result reached the execution window.";
+        await page.route("**/api/nexus/command?stream=true", (route) => route.fulfill({
+          contentType: "text/event-stream",
+          body: `data: ${JSON.stringify({
+            type: "command.result",
+            result: { result: { content: resultMessage, status: "COMPLETED" } },
+          })}\n\n`,
+        }));
+        await page.getByRole("textbox", { name: "Your instruction to NEXUS" }).fill("Verify the execution window");
+        await page.getByRole("button", { name: "Send instruction" }).click();
+        const resultWindow = page.locator(".nexus-result-window");
+        await resultWindow.getByText(resultMessage, { exact: true }).waitFor();
+        assert.equal(await resultWindow.getByText(/verified|verification checks/i).count(), 0);
+        assert.equal(await resultWindow.getByText("Live Preview", { exact: true }).count(), 0);
+        await resultWindow.getByRole("button", { name: "Minimize Window", exact: true }).press("Enter");
+        const restore = page.getByRole("button", { name: "Restore result window", exact: true });
+        await restore.waitFor();
+        assert.ok(await restore.evaluate(el => document.activeElement === el));
+        await restore.press("Space");
+        await resultWindow.getByText(resultMessage, { exact: true }).waitFor();
+        await inspect("Command result", [1280, 375, 320]);
+        const inView = await resultWindow.evaluate(element => {
+          const bounds = element.getBoundingClientRect();
+          return bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight;
+        });
+        assert.ok(inView, "The entire result window fits on a narrow phone");
+        await resultWindow.getByRole("button", { name: "Close Window", exact: true }).click();
+        await resultWindow.waitFor({ state: "hidden" });
+        // The execution panels may still be finishing their closing animation.
+        await page.waitForTimeout(500);
+        assert.equal(await resultWindow.count(), 0, "A dismissed result stays closed");
+        assert.equal(await page.locator(".nexus-floating-modular-panel").count(), 0, "A finished run leaves the workspace accessible");
+      }
 
       await page.setViewportSize({ width: 1280, height: 830 });
       await page.getByRole("button", { name: /Today.*Your morning summary/ }).click();
@@ -315,60 +324,67 @@ async function run(publicEntry) {
       const search = page.getByRole("searchbox", { name: "Search integrations" });
       await search.fill("WhatsApp");
       await page.getByRole("heading", { name: "WhatsApp Business Cloud" }).waitFor();
-      let submitted;
-      await page.route("**/api/workspaces/*/connectors", (route) => {
-        if (route.request().method() !== "POST") return route.fallback();
-        submitted = route.request().postDataJSON();
-        return route.fulfill({ status: 400, json: { error: "Fixture could not verify this test account." } });
-      });
-      await page.getByRole("button", { name: "Connect", exact: true }).click();
-      const connectorDialog = page.getByRole("dialog");
-      await connectorDialog.getByLabel("WhatsApp Phone Number ID").fill("109876543210987");
-      await connectorDialog.getByLabel("System User Access Token").fill("mock-credential-no-provider");
-      await connectorDialog.getByRole("button", { name: "Verify and connect" }).click();
-      await connectorDialog.getByText("Fixture could not verify this test account.").waitFor();
-      assert.deepEqual(submitted.config, { phoneNumberId: "109876543210987" });
-      assert.deepEqual(submitted.credentials, { accessToken: "mock-credential-no-provider" });
-      await inspect("WhatsApp setup", [375, 320]);
-      await connectorDialog.getByRole("button", { name: "Cancel" }).click();
+      if (!noStubs) {
+        let submitted;
+        await page.route("**/api/workspaces/*/connectors", (route) => {
+          if (route.request().method() !== "POST") return route.fallback();
+          submitted = route.request().postDataJSON();
+          return route.fulfill({ status: 400, json: { error: "Fixture could not verify this test account." } });
+        });
+        await page.getByRole("button", { name: "Connect", exact: true }).click();
+        const connectorDialog = page.getByRole("dialog");
+        await connectorDialog.getByLabel("WhatsApp Phone Number ID").fill("109876543210987");
+        await connectorDialog.getByLabel("System User Access Token").fill("mock-credential-no-provider");
+        await connectorDialog.getByRole("button", { name: "Verify and connect" }).click();
+        await connectorDialog.getByText("Fixture could not verify this test account.").waitFor();
+        assert.deepEqual(submitted.config, { phoneNumberId: "109876543210987" });
+        assert.deepEqual(submitted.credentials, { accessToken: "mock-credential-no-provider" });
+        await inspect("WhatsApp setup", [375, 320]);
+        await connectorDialog.getByRole("button", { name: "Cancel" }).click();
 
-      check("Review Google Drive permissions and recover from a provider error");
-      await search.fill("Google Drive");
-      await page.getByRole("button", { name: "Connect", exact: true }).click();
-      await connectorDialog.getByText(/Reads your Drive files/).waitFor();
-      await page.route("**/api/connectors/oauth/authorize/google_drive?*", (route) =>
-        route.fulfill({ status: 400, json: { error: "Fixture provider sign-in blocked." } }));
-      await connectorDialog.getByRole("button", { name: "Continue to Google Drive" }).click();
-      await connectorDialog.getByText("Fixture provider sign-in blocked.").waitFor();
-      await connectorDialog.getByRole("button", { name: "Cancel" }).click();
+        check("Review Google Drive permissions and recover from a provider error");
+        await search.fill("Google Drive");
+        await page.getByRole("button", { name: "Connect", exact: true }).click();
+        await connectorDialog.getByText(/Reads your Drive files/).waitFor();
+        await page.route("**/api/connectors/oauth/authorize/google_drive?*", (route) =>
+          route.fulfill({ status: 400, json: { error: "Fixture provider sign-in blocked." } }));
+        await connectorDialog.getByRole("button", { name: "Continue to Google Drive" }).click();
+        await connectorDialog.getByText("Fixture provider sign-in blocked.").waitFor();
+        await connectorDialog.getByRole("button", { name: "Cancel" }).click();
 
-      check("Connect MCP using a local Streamable HTTP server");
-      await page.unroute("**/api/workspaces/*/connectors");
-      await search.fill("MCP");
-      await page.getByRole("heading", { name: /Model Context Protocol/ }).waitFor();
-      await page.getByRole("button", { name: "Connect", exact: true }).click();
-      await connectorDialog.getByLabel("MCP server URL").fill(mcpFixture.endpoint);
-      await connectorDialog.getByLabel("Bearer token (optional)").waitFor();
-      await inspect("MCP setup", [375, 320]);
-      const connectionResponse = page.waitForResponse((response) =>
-        response.url().endsWith("/connectors") && response.request().method() === "POST");
-      await connectorDialog.getByRole("button", { name: "Verify and connect" }).click();
-      const connected = await connectionResponse;
-      assert.equal(connected.ok(), true);
-      assert.deepEqual(connected.request().postDataJSON().credentials, {});
-      assert.deepEqual(mcpFixture.methods, ["server/discover", "tools/list"]);
-      await connectorDialog.waitFor({ state: "hidden" });
+        check("Connect MCP using a local Streamable HTTP server");
+        await page.unroute("**/api/workspaces/*/connectors");
+        await search.fill("MCP");
+        await page.getByRole("heading", { name: /Model Context Protocol/ }).waitFor();
+        await page.getByRole("button", { name: "Connect", exact: true }).click();
+        await connectorDialog.getByLabel("MCP server URL").fill(mcpFixture.endpoint);
+        await connectorDialog.getByLabel("Bearer token (optional)").waitFor();
+        await inspect("MCP setup", [375, 320]);
+        const connectionResponse = page.waitForResponse((response) =>
+          response.url().endsWith("/connectors") && response.request().method() === "POST");
+        await connectorDialog.getByRole("button", { name: "Verify and connect" }).click();
+        const connected = await connectionResponse;
+        assert.equal(connected.ok(), true);
+        assert.deepEqual(connected.request().postDataJSON().credentials, {});
+        assert.deepEqual(mcpFixture.methods, ["server/discover", "tools/list"]);
+        await connectorDialog.waitFor({ state: "hidden" });
 
-      check("Grant a workspace agent permission to list MCP tools");
-      await page.getByRole("button", { name: "Add server", exact: true }).waitFor();
-      await page.getByRole("button", { name: "Permissions", exact: true }).click();
-      await connectorDialog.getByText("No access", { exact: true }).first().waitFor();
-      await connectorDialog.getByText("List MCP tools", { exact: true }).first().click();
-      assert.equal(await connectorDialog.getByRole("checkbox", { name: "List MCP tools" }).first().isChecked(), true);
-      await connectorDialog.getByRole("button", { name: "Save permissions" }).click();
-      await connectorDialog.waitFor({ state: "hidden" });
+        check("Grant a workspace agent permission to list MCP tools");
+        await page.getByRole("button", { name: "Add server", exact: true }).waitFor();
+        await page.getByRole("button", { name: "Permissions", exact: true }).click();
+        await connectorDialog.getByText("No access", { exact: true }).first().waitFor();
+        await connectorDialog.getByText("List MCP tools", { exact: true }).first().click();
+        assert.equal(await connectorDialog.getByRole("checkbox", { name: "List MCP tools" }).first().isChecked(), true);
+        await connectorDialog.getByRole("button", { name: "Save permissions" }).click();
+        await connectorDialog.waitFor({ state: "hidden" });
+      }
       await page.getByRole("link", { name: "Setup guides", exact: true }).click();
       await page.getByRole("heading", { name: "Integration setup guides" }).waitFor();
+      for (const key of ["google_gmail", "google_calendar", "google_drive"]) {
+        await page.getByRole("searchbox", { name: "Search setup guides" }).fill(key);
+        const callback = page.getByRole("region", { name: "OAuth callback" }).locator("code");
+        assert.equal(await callback.textContent(), env.origin + "/api/connectors/oauth/callback/" + key);
+      }
       await page.getByRole("searchbox", { name: "Search setup guides" }).fill("WhatsApp");
       await page.getByRole("heading", { name: "WhatsApp Business Cloud" }).waitFor();
       await inspect("Integration setup guides", [1280, 375, 320]);

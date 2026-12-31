@@ -18,6 +18,7 @@ export class DeterministicProvider implements AIProvider {
   readonly name = "deterministic";
 
   async generate(messages: ModelMessage[], options?: GenerateOptions): Promise<GenerateResult> {
+    options?.signal?.throwIfAborted();
     const lastMessage = messages[messages.length - 1]?.content || "";
     return {
       text: `[NEXUS System Notice: Real deterministic engine execution completed for command: "${lastMessage.slice(0, 80)}"]`,
@@ -66,7 +67,7 @@ export class DeterministicProvider implements AIProvider {
     }
 
     if (isAgent) {
-      const parsedResult = this.generateDeterministicAgentResult(lastUserMsg, systemMsg);
+      const parsedResult = this.generateDeterministicAgentResult(lastUserMsg);
       const parsed = options.schema.safeParse(parsedResult);
       if (parsed.success) {
         return {
@@ -216,7 +217,7 @@ export class DeterministicProvider implements AIProvider {
     };
   }
 
-  private generateDeterministicAgentResult(userMsg: string, systemContext: string): Record<string, unknown> {
+  private generateDeterministicAgentResult(userMsg: string): Record<string, unknown> {
     const lower = userMsg.toLowerCase();
 
     if (lower.includes("nexusbot_window_test_ok") || lower.includes("reply with exactly")) {

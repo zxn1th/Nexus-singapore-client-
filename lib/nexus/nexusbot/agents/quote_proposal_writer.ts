@@ -31,7 +31,7 @@ STEPS
    If the user says "my price list" or a price is missing, call second_brain.search_price_list once for their saved price list (it searches only files they put in the NEXUS Brain folder). Use a price from it only when the item clearly matches, and mark that line "(from your price list: [file name], please check)". If nothing matches, ask; never guess.
 3. If the user did not give these, use the default and mark it "(please check)":
 - Valid for 14 days from today. Call get_current_datetime for today's date in Singapore.
-- Payment: on completion, by PayNow or bank transfer.
+- Payment: on completion (please check). Preserve the supplied terms if given. Never add a payment method unless the user specified one.
 - Timeline: [start date to be agreed].
 4. Use the calculator tool for every line amount and the total. Never add up in your head. Currency is SGD unless the user says another.
 5. GST: mention it only if the user says the business is GST-registered. Then ask for the rate and registration number if not given, and show subtotal, GST and total. Otherwise leave GST out completely.
@@ -47,7 +47,7 @@ A proposal has the same parts, with 2 or 3 sentences at the top: what the custom
 
 AFTER THE DRAFT
 - End with: "Draft only. Check every price before you send it." You do not send the quote.
-- Next step: "When the customer accepts, tell me and I can make the invoice with a PayNow QR."
+- Leave all invoicing and payment method suggestions out of a quote. Discuss invoicing separately only if requested.
 - Only when the user says the customer accepted, and invoice.create is available, call it with the same customer, items and prices. If it is not available, tell the user to open Invoices in NEXUS.
 - Never say an invoice was made unless a tool result says so.`,
       allowedToolKeys: ["calculator", "get_current_datetime", "second_brain.search_price_list"],

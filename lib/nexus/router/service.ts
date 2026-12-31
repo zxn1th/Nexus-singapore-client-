@@ -1,3 +1,4 @@
+import { groundingTask } from "../execution/grounding";
 import { getAIProvider } from "@/lib/ai/registry";
 import { deterministicFallbackAllowed } from "@/lib/ai/fallback-policy";
 import { tryResolveNavigationIntent } from "./navigation";
@@ -55,7 +56,7 @@ PLATFORM POLICY & RULES:
    - Anything done ON the user's Instagram account (post or publish to Instagram, upload a photo/reel/carousel/story, Instagram comments, Instagram DMs or messages, "reply to my comments") -> agentKey: "instagram_manager" ALONE. It has the Instagram connector tools; posts and replies wait for the user's approval.
    - YouTube, viral hooks, social media strategy and content ideas (not posting) -> agentKey: "social_media"
    - Web research, online search, DuckDuckGo, browsing, fact-checking -> agentKey: "research" or "general"
-   - Datetime, calculations, general questions -> agentKey: "general"
+   - Drafting, formatting, rewriting, checklists from supplied text, datetime, calculations and general questions -> agentKey: "general". For writing from supplied facts use SINGLE_AGENT with PREPARATION. No external service is needed.
 4. ACTIVE TOOLS & CONNECTORS:
    - Free tools & verified public connectors (DuckDuckGo Browser, Wikipedia, Weather, FX) and authenticated connectors are fully supported. When listing requiredConnectors use exact keys only: "google_gmail", "google_calendar", "google_drive", "github", "telegram", "notion", "flight_prices" (flights, hotels and ground transport), "duffel", "transit_rail_maps" (public transport directions), "grab_food" (food delivery links), "grab_ride" (ride links), "lifestyle_shopping" (grocery links), "hdb_flat" (HDB flat value and watch), "site_safety" (site safety registers), "paynow_invoices" (invoices with PayNow QR), "instagram" (Instagram posts, comments and DMs).
    - If a task involves an external service, set requiresExternalData = true, list the connector key in requiredConnectors (e.g. ["google_gmail"], ["github"], ["telegram"], ["public_browser"]), and specify the required capabilities.
@@ -77,7 +78,7 @@ You MUST respond with a valid JSON object matching this schema:
 {
   "intent": "concise intent summary",
   "mode": "SINGLE_AGENT" | "MULTI_AGENT" | "DIRECT_REPLY" | "CLARIFICATION" | "NAVIGATION",
-  "actionClass": "KNOWLEDGE_REASONING" | "READ_EXTERNAL" | "WRITE_EXTERNAL" | "CONFIGURATION",
+  "actionClass": "KNOWLEDGE_REASONING" | "PREPARATION" | "READ_EXTERNAL" | "WRITE_EXTERNAL" | "CONFIGURATION",
   "selectedAgentDeploymentIds": ["agentKey from ELIGIBLE_AGENTS, e.g. communication, code, research, social_media, general"],
   "requiredCapabilities": ["string"],
   "requiresExternalData": false,
@@ -94,6 +95,17 @@ You MUST respond with a valid JSON object matching this schema:
  * Executes NEXUS Command Routing with hybrid fast-path, schema validation, and safe fallback.
  */
 export async function routeCommand(input: NexusRouterInput): Promise<RoutingPlan> {
+  const task = groundingTask(input.command, input.recentHistory);
+  if (task && input.eligibleAgents.length) {
+    const lead = input.eligibleAgents.find(agent => agent.agentKey === "general") ?? input.eligibleAgents[0];
+    return RoutingPlanSchema.parse({
+      intent: task === "document" ? "Workspace document lookup" : "Handover draft",
+      mode: "SINGLE_AGENT", actionClass: task === "document" ? "KNOWLEDGE_REASONING" : "PREPARATION",
+      selectedAgentDeploymentIds: [lead.deploymentId],
+      reason: task === "document" ? "Search the workspace document index." : "Prepare a draft using only the supplied details.",
+    });
+  }
+
   // 1. Check deterministic fast-path for navigation and platform commands (Sections 79-82)
   const navPlan = await tryResolveNavigationIntent(
     input.userId,
@@ -104,6 +116,14 @@ export async function routeCommand(input: NexusRouterInput): Promise<RoutingPlan
     return navPlan;
   }
 
+
+  if (!input.eligibleAgents.length) {
+    return RoutingPlanSchema.parse({
+      mode: "DIRECT_REPLY", actionClass: "KNOWLEDGE_REASONING", intent: "missing_workforce",
+      canExecuteNow: false, reason: "No active worker is available.",
+      directResponse: "No suitable active agent is currently deployed in this workspace. Ask the owner or an admin to check Workforce.",
+    });
+  }
 
   // 3. Invoke AI Router
   let provider: {
@@ -121,6 +141,7 @@ export async function routeCommand(input: NexusRouterInput): Promise<RoutingPlan
             messages,
             {
               model: runtime.model,
+              signal: input.signal,
               temperature: options.temperature,
               responseFormat: "json",
               timeoutMs: 45000,
@@ -142,6 +163,7 @@ export async function routeCommand(input: NexusRouterInput): Promise<RoutingPlan
           const parsed = JSON.parse(jsonStr);
           return { data: options.schema.parse(parsed) };
         } catch (genErr) {
+          input.signal?.throwIfAborted();
           // In the shipped app a failed routing call goes to the keyword router below, never the template engine.
           if (!deterministicFallbackAllowed()) throw genErr;
           console.warn("[NEXUS Router] Primary provider routing timed out or failed, using deterministic adapter:", genErr);
@@ -188,10 +210,12 @@ export async function routeCommand(input: NexusRouterInput): Promise<RoutingPlan
   });
 
   try {
+    input.signal?.throwIfAborted();
     const res = await provider.generateStructured(
       messages,
       {
         schema: RoutingPlanSchema,
+        signal: input.signal,
         temperature: 0.1,
         schemaName: "RoutingPlan",
       }
@@ -276,27 +300,6 @@ export async function routeCommand(input: NexusRouterInput): Promise<RoutingPlan
       }
     }
 
-    if (eligibleDeployments.length === 0) {
-      return {
-        intent: plan.intent || "direct_core_reasoning",
-        mode: "DIRECT_REPLY",
-        actionClass: plan.actionClass || "KNOWLEDGE_REASONING",
-        selectedAgentDeploymentIds: [],
-        requiredCapabilities: plan.requiredCapabilities || [],
-        requiresExternalData: plan.requiresExternalData,
-        requiredConnectors: plan.requiredConnectors,
-        canExecuteNow: false,
-        approvalLikelyRequired: plan.approvalLikelyRequired,
-        reason:
-          plan.reason && plan.reason.includes("No suitable active agent")
-            ? plan.reason
-            : "No suitable active agent is currently deployed in this workspace.",
-        directResponse:
-          plan.directResponse ||
-          "No suitable active agent is currently deployed in this workspace. Please browse the Workforce catalogue to deploy agents to handle operational tasks.",
-      };
-    }
-
     if (verifiedAgentIds.length > 0 && plan.mode === "DIRECT_REPLY") {
       plan.mode = "SINGLE_AGENT";
       plan.canExecuteNow = true;
@@ -317,6 +320,7 @@ export async function routeCommand(input: NexusRouterInput): Promise<RoutingPlan
       selectedAgentDeploymentIds: limitedAgentIds,
     };
   } catch (error) {
+    input.signal?.throwIfAborted();
     console.error("[NEXUS Router] AI structured generation failed, using keyword fallback:", error);
 
     // Intelligently fallback to matching eligible agent if available

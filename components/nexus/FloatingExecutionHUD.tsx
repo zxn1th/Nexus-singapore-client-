@@ -22,7 +22,7 @@ import type { Artifact } from "@/lib/nexus/types";
 import {
   decidePendingAction,
   describeDecidedAction,
-  executionAfterDecision,
+  decisionUpdate,
   type ApprovalDecision,
 } from "@/lib/nexus/pending-approval-client";
 
@@ -215,12 +215,10 @@ export default function FloatingExecutionHUD() {
     try {
       const action = await decidePendingAction({ workspaceId: execution.workspaceId, pendingActionId, decision });
       const outcome = describeDecidedAction(action);
-      setApprovalFeedback(outcome.ok ? outcome.message : `Error: ${outcome.message}`);
+      setApprovalFeedback(outcome.message);
       // Leave the outcome on screen briefly, then close the approval tag.
       setTimeout(() => {
-        useNexus.setState((s) => ({
-          execution: s.execution ? executionAfterDecision(s.execution, decision, outcome.message) : null,
-        }));
+        useNexus.setState(s => decisionUpdate(s.execution, action));
         setApprovalFeedback(null);
       }, APPROVAL_OUTCOME_VISIBLE_MS);
     } catch (e) {
@@ -649,7 +647,7 @@ export default function FloatingExecutionHUD() {
               )}
 
               {approvalFeedback && (
-                <div style={{ fontSize: "11px", color: approvalFeedback.includes("Error") ? "#ff5252" : "#69F0AE", margin: "4px 0 8px" }}>
+                <div style={{ fontSize: "11px", color: approvalFeedback.startsWith("Error") ? "#ff5252" : "#ffb300", margin: "4px 0 8px" }}>
                   {approvalFeedback}
                 </div>
               )}

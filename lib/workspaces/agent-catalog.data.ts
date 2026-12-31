@@ -317,7 +317,7 @@ export const MODERN_AGENT_CATALOGUE: AgentCatalogueSeedDefinition[] = [
   },
   {
     key: "social_media",
-    name: "NEXUS Social Media",
+    name: "NEXUS Social Media (alias)",
     shortDescription: "Real-time social research, trend intelligence, scriptwriting & content production",
     longDescription: "Production-ready Social Media Intelligence Agent. Conducts multi-channel social research via Agent-Reach, YouTube metadata & transcript extraction, long-form scriptwriting, Shorts/Reels packages, competitor audits, and 7-day content calendars.",
     category: "BUSINESS",

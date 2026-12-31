@@ -29,6 +29,7 @@ export interface OperationalAgentSummary {
 }
 
 export interface NexusRouterInput {
+  signal?: AbortSignal;
   userId: string;
   command: string;
   contextType: "GLOBAL" | "WORKSPACE";

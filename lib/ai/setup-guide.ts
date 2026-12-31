@@ -17,8 +17,8 @@ export interface SetupProviderCard {
   /** Extra plain-words caution shown under the card, if any. */
   note?: string;
   recommended?: boolean;
-  /** Every key from this provider starts with this. */
-  keyPrefix: string;
+  /** Format hints only. The provider still verifies the supplied credentials. */
+  keyPrefixes: string[];
   site: { label: string; url: string };
   /** Numbered steps on the "Get your key" screen. */
   steps: string[];
@@ -33,14 +33,14 @@ export const SETUP_PROVIDERS: SetupProviderCard[] = [
     privacy:
       "On the free tier Google uses what you send to improve its products. Don't upload private business documents until you switch to a paid key.",
     recommended: true,
-    keyPrefix: "AIza",
+    keyPrefixes: ["AQ.", "AIza"],
     site: { label: "Google AI Studio", url: "https://aistudio.google.com/apikey" },
     steps: [
       "Press the green \"Open Google for me\" button above. It opens in your web browser.",
       "Sign in with your Google account (the one you use for Gmail is fine).",
       "If Google asks, accept its terms for AI Studio.",
       "Press \"Create API key\". If it asks for a project, pick the one it suggests.",
-      "Press the copy button next to the new key. It starts with \"AIza\".",
+      "Press the copy button next to the new key. It starts with \"AQ.\" or \"AIza\".",
       "Come back to NEXUS and press \"I have my key\".",
     ],
   },
@@ -52,7 +52,7 @@ export const SETUP_PROVIDERS: SetupProviderCard[] = [
     goodFor: "Trying many different AI models with one key.",
     privacy:
       "Depends on the model provider. Each model on OpenRouter has its own rules, so check the model's page before sending private documents.",
-    keyPrefix: "sk-or-",
+    keyPrefixes: ["sk-or-"],
     site: { label: "OpenRouter", url: "https://openrouter.ai/keys" },
     steps: [
       "Press the green \"Open OpenRouter for me\" button above. It opens in your web browser.",
@@ -69,7 +69,7 @@ export const SETUP_PROVIDERS: SetupProviderCard[] = [
     goodFor: "Trying free open models.",
     privacy: "See NVIDIA's terms for its free developer service before sending private documents.",
     note: "NVIDIA's free tier is for trying things out, not for running a business on.",
-    keyPrefix: "nvapi-",
+    keyPrefixes: ["nvapi-"],
     site: { label: "NVIDIA Build", url: "https://build.nvidia.com" },
     steps: [
       "Press the green \"Open NVIDIA Build for me\" button above. It opens in your web browser.",
@@ -86,7 +86,7 @@ export const SETUP_PROVIDERS: SetupProviderCard[] = [
     goodFor: "The best results with agents and longer tasks.",
     privacy:
       "Covered by Anthropic's commercial terms; not used for training by default. See Anthropic's terms for the details.",
-    keyPrefix: "sk-ant-",
+    keyPrefixes: ["sk-ant-"],
     site: { label: "Anthropic Console", url: "https://console.anthropic.com/settings/keys" },
     steps: [
       "Press the green \"Open Anthropic Console for me\" button above. It opens in your web browser.",
@@ -135,14 +135,20 @@ export function keyLooksLike(providerType: string, key: string | null | undefine
   if (!cleaned) return false;
   const card = getSetupProvider(providerType);
   if (!card) return true; // No known shape for this provider, so nothing to warn about.
-  return cleaned.startsWith(card.keyPrefix);
+  return card.keyPrefixes.some((prefix) => cleaned.startsWith(prefix));
+}
+
+/** Never auto-fill unrelated clipboard text or a key for a different provider. */
+export function keyFromClipboard(type: SetupProviderType, raw: string): string | null {
+  const text = raw.trim();
+  return text.length < 300 && !/\s/.test(text) && keyLooksLike(type, text) ? normaliseKey(text) : null;
 }
 
 /** Which wizard card a key appears to belong to, or null if it matches none. */
 export function detectProviderFromKey(key: string | null | undefined): SetupProviderType | null {
   const cleaned = normaliseKey(key);
   if (!cleaned) return null;
-  return SETUP_PROVIDERS.find((p) => cleaned.startsWith(p.keyPrefix))?.type ?? null;
+  return SETUP_PROVIDERS.find((p) => keyLooksLike(p.type, cleaned))?.type ?? null;
 }
 
 /** The friendly model name for the success screen, without notes like "(free)". */

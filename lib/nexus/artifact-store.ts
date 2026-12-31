@@ -1,3 +1,4 @@
+import { dataRoot } from "@/lib/storage/data-root";
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -14,7 +15,7 @@ function legacyDir(): string {
 }
 
 export function artifactsDir(): string {
-  return path.join(process.cwd(), "data", "artifacts");
+  return path.join(dataRoot(), "artifacts");
 }
 
 /** A file name with no folders in it and only plain characters; null when nothing usable is left. */
@@ -36,7 +37,7 @@ let legacyMoved = false;
  */
 export function ensureArtifactsDir(): string {
   const dir = artifactsDir();
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (legacyMoved) return dir;
   legacyMoved = true;
   try {

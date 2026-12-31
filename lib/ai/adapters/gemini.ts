@@ -1,3 +1,4 @@
+import { validateAndNormalizeBaseUrl } from "../security";
 import { z } from "zod";
 import type {
   UniversalLLMAdapter,
@@ -10,20 +11,36 @@ import type {
   NexusToolCall,
 } from "../types";
 import { GEMINI_DEFAULT_MODEL } from "../starter-models";
-import { errorMessage } from "@/lib/error-message";
-import { errorString } from "@/lib/error-details";
 
-type GeminiPart =
-  | { text: string }
-  | { functionResponse: { name: string; response: { content: string } } }
-  | { functionCall: { name: string; args: NexusToolCall["arguments"] } };
+class GeminiRequestError extends Error {
+  readonly statusCode = 422;
+
+  constructor(readonly status: number, readonly invalidKey: boolean) {
+    super(invalidKey ? "Invalid Gemini API key." : "Gemini API HTTP " + status);
+  }
+
+  static async from(response: Response) {
+    // Do not echo the upstream error, which can include sensitive input.
+    const body = response.status === 400 ? await response.json().catch(() => null) : null;
+    const details = (body as { error?: { details?: unknown } } | null)?.error?.details;
+    const invalidKey = response.status === 401 || (Array.isArray(details) &&
+      details.some((item) => item?.reason === "API_KEY_INVALID"));
+    return new GeminiRequestError(response.status, invalidKey);
+  }
+}
 
 const geminiResponse = z.object({
+  modelVersion: z.string().optional(),
   candidates: z.array(z.object({
     content: z.object({
-      parts: z.array(z.object({
+      parts: z.array(z.looseObject({
         text: z.string().optional(),
-        functionCall: z.object({ name: z.string(), args: z.record(z.string(), z.unknown()).optional() }).optional(),
+        thought: z.boolean().optional(),
+        functionCall: z.looseObject({
+          name: z.string(),
+          id: z.string().optional(),
+          args: z.record(z.string(), z.unknown()).optional(),
+        }).optional(),
       })).optional(),
     }).optional(),
     finishReason: z.string().optional(),
@@ -40,140 +57,83 @@ export class GeminiAdapter implements UniversalLLMAdapter {
   name = "Google Gemini";
 
   private getBaseUrl(config: AdapterConfig): string {
-    return config.baseUrl || "https://generativelanguage.googleapis.com/v1beta";
+    return validateAndNormalizeBaseUrl(config.baseUrl || "https://generativelanguage.googleapis.com/v1beta");
   }
 
   async testConnection(config: AdapterConfig): Promise<ConnectionTestResult> {
     const start = Date.now();
-    if (!config.apiKey || config.apiKey.trim().length === 0) {
-      return {
-        success: false,
-        latencyMs: 0,
-        status: "NOT_CONFIGURED",
-        model: config.defaultModel || GEMINI_DEFAULT_MODEL,
-        error: "Gemini API key is missing.",
-      };
-    }
+    const model = config.defaultModel?.trim() || GEMINI_DEFAULT_MODEL;
+    const failed = (status: ConnectionTestResult["status"], error: string): ConnectionTestResult => ({
+      success: false,
+      latencyMs: Date.now() - start,
+      status,
+      model,
+      credentialsVerified: status === "INVALID_KEY" || status === "NOT_CONFIGURED" ? false : undefined,
+      generationVerified: false,
+      toolCallingVerified: false,
+      error,
+    });
 
-    const baseUrl = this.getBaseUrl(config);
-    const timeout = config.timeoutMs || 15000;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeout);
-
+    if (!config.apiKey?.trim()) return failed("NOT_CONFIGURED", "Gemini API key is missing.");
     try {
-      const response = await fetch(`${baseUrl}/models?key=${config.apiKey.trim()}`, {
-        method: "GET",
-        headers: { Accept: "application/json" },
-        signal: controller.signal,
-      });
-
-      const latencyMs = Date.now() - start;
-
-      if (response.status === 400 || response.status === 403) {
-        return {
-          success: false,
-          latencyMs,
-          status: "INVALID_KEY",
-          model: config.defaultModel || GEMINI_DEFAULT_MODEL,
-          error: "Invalid Gemini API key or unauthorized request.",
-        };
-      }
-
-      if (response.status === 429) {
-        return {
-          success: false,
-          latencyMs,
-          status: "RATE_LIMITED",
-          model: config.defaultModel || GEMINI_DEFAULT_MODEL,
-          error: "Gemini API rate limit or quota exceeded.",
-        };
-      }
-
-      if (!response.ok) {
-        const errText = await response.text().catch(() => "");
-        return {
-          success: false,
-          latencyMs,
-          status: "ERROR",
-          model: config.defaultModel || GEMINI_DEFAULT_MODEL,
-          error: `Gemini returned HTTP ${response.status}: ${errText.slice(0, 200)}`,
-        };
-      }
-
-      const data = (await response.json()) as { models?: Array<{ name: string }> };
-      const modelCount = data.models?.length || 0;
+      const reply = await this.generate(
+        [{ role: "user", content: "Reply with only the word READY." }],
+        { model, maxTokens: 512, signal: AbortSignal.timeout(config.timeoutMs || 30000) },
+        config
+      );
+      if (!reply.text.trim()) return failed("ERROR", "Gemini returned no text for the selected model.");
 
       return {
         success: true,
-        latencyMs,
+        latencyMs: Date.now() - start,
         status: "CONNECTED",
-        model: config.defaultModel || GEMINI_DEFAULT_MODEL,
-        message: `Gemini connected successfully. ${modelCount} models discovered.`,
-        toolCallingVerified: true,
+        model,
+        credentialsVerified: true,
+        generationVerified: true,
+        toolCallingVerified: false,
+        message: "Gemini accepted the key and generated text with " + model + ". Tool calling was not tested.",
       };
     } catch (err) {
-      const latencyMs = Date.now() - start;
-      const isAbort = errorString(err, "name") === "AbortError";
-      return {
-        success: false,
-        latencyMs,
-        status: isAbort ? "UNREACHABLE" : "ERROR",
-        model: config.defaultModel || GEMINI_DEFAULT_MODEL,
-        error: isAbort ? "Connection timed out." : errorMessage(err, "Failed to reach Gemini API."),
-      };
-    } finally {
-      clearTimeout(timer);
+      if (err instanceof GeminiRequestError) {
+        if (err.invalidKey) return failed("INVALID_KEY", "Gemini rejected the API key.");
+        if (err.status === 403) return failed("MISCONFIGURED", "Gemini denied access. Check your key and model permissions (HTTP 403).");
+        if (err.status === 429) return failed("RATE_LIMITED", "Gemini API rate limit or quota exceeded.");
+        if (err.status === 404) return failed("MISCONFIGURED", "The selected Gemini model is unavailable.");
+        return failed("ERROR", err.message);
+      }
+      if (err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError")) {
+        return failed("UNREACHABLE", "Connection timed out.");
+      }
+      return failed("ERROR", "Failed to reach Gemini or read its response.");
     }
   }
 
   async listModels(config: AdapterConfig): Promise<ModelDescriptor[]> {
-    if (!config.apiKey) return this.getDefaultModels();
-    const baseUrl = this.getBaseUrl(config);
+    if (!config.apiKey?.trim()) throw new Error("Gemini API key is missing.");
+    const response = await fetch(this.getBaseUrl(config) + "/models?pageSize=1000", {
+      headers: { Accept: "application/json", "x-goog-api-key": config.apiKey.trim() },
+      signal: AbortSignal.timeout(config.timeoutMs || 15000),
+    });
+    if (!response.ok) throw await GeminiRequestError.from(response);
 
-    try {
-      const response = await fetch(`${baseUrl}/models?key=${config.apiKey.trim()}`, {
-        method: "GET",
-        headers: { Accept: "application/json" },
-      });
-
-      if (!response.ok) return this.getDefaultModels();
-
-      const data = (await response.json()) as {
-        models?: Array<{
-          name: string;
-          displayName?: string;
-          description?: string;
-          inputTokenLimit?: number;
-          supportedGenerationMethods?: string[];
-        }>;
-      };
-
-      if (!data.models || !Array.isArray(data.models)) return this.getDefaultModels();
-
-      return data.models
-        .filter((m) => m.supportedGenerationMethods?.includes("generateContent"))
-        .map((m) => {
-          const cleanId = m.name.replace(/^models\//, "");
-          return {
-            id: cleanId,
-            displayName: m.displayName || cleanId,
-            contextWindow: m.inputTokenLimit,
-            supportsTools: true,
-            supportsStreaming: true,
-            description: m.description,
-          };
-        });
-    } catch {
-      return this.getDefaultModels();
-    }
-  }
-
-  private getDefaultModels(): ModelDescriptor[] {
-    return [
-      { id: "gemini-3.6-flash", displayName: "Gemini 3.6 Flash", supportsTools: true, supportsStreaming: true },
-      { id: "gemini-3.5-flash-lite", displayName: "Gemini 3.5 Flash-Lite", supportsTools: true, supportsStreaming: true },
-      { id: "gemini-3.1-flash-lite", displayName: "Gemini 3.1 Flash-Lite", supportsTools: true, supportsStreaming: true },
-    ];
+    const data = await response.json() as {
+      models?: Array<{
+        name: string;
+        displayName?: string;
+        description?: string;
+        inputTokenLimit?: number;
+        supportedGenerationMethods?: string[];
+      }>;
+    };
+    if (!Array.isArray(data.models)) throw new Error("Gemini returned an invalid model list.");
+    return data.models
+      .filter((m) => m.supportedGenerationMethods?.includes("generateContent"))
+      .map((m) => ({
+        id: m.name.replace(/^models\//, ""),
+        displayName: m.displayName || m.name,
+        contextWindow: m.inputTokenLimit,
+        description: m.description,
+      }));
   }
 
   async generate(
@@ -190,32 +150,35 @@ export class GeminiAdapter implements UniversalLLMAdapter {
     const model = rawModel.replace(/^models\//, "");
 
     // Convert messages to Gemini format
-    const contents: Array<{ role: "user" | "model"; parts: GeminiPart[] }> = [];
+    const contents: Array<{ role: "user" | "model"; parts: Array<Record<string, unknown>> }> = [];
+    const callIds = new Map<string, string>();
     let systemInstruction: string | undefined;
 
     for (const msg of messages) {
       if (msg.role === "system") {
         systemInstruction = msg.content;
       } else if (msg.role === "tool") {
-        contents.push({
-          role: "user",
-          parts: [
-            {
-              functionResponse: {
-                name: msg.name || "tool",
-                response: { content: msg.content },
-              },
-            },
-          ],
-        });
-      } else if (msg.role === "assistant" && msg.toolCalls && msg.toolCalls.length > 0) {
+        const part = {
+          functionResponse: {
+            id: msg.toolCallId ? callIds.get(msg.toolCallId) : undefined,
+            name: msg.name || "tool",
+            response: { content: msg.content },
+          },
+        };
+        // Return parallel results together, in the same order as their calls.
+        const previous = contents.at(-1);
+        if (previous?.parts[0]?.functionResponse) previous.parts.push(part);
+        else contents.push({ role: "user", parts: [part] });
+      } else if (msg.role === "assistant" && msg.toolCalls?.length) {
+        for (const call of msg.toolCalls) {
+          if (call.geminiCallId) callIds.set(call.id, call.geminiCallId);
+        }
+        // Gemini binds each thought signature to the original part, including
+        // any text interleaved with calls. Rebuilding only the calls loses it.
         contents.push({
           role: "model",
-          parts: msg.toolCalls.map((tc) => ({
-            functionCall: {
-              name: tc.name,
-              args: tc.arguments,
-            },
+          parts: msg.toolCalls[0].geminiParts ?? msg.toolCalls.map((call) => ({
+            functionCall: { name: call.name, args: call.arguments },
           })),
         });
       } else {
@@ -257,17 +220,14 @@ export class GeminiAdapter implements UniversalLLMAdapter {
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const response = await fetch(`${baseUrl}/models/${model}:generateContent?key=${config.apiKey.trim()}`, {
+      const response = await fetch(`${baseUrl}/models/${encodeURIComponent(model)}:generateContent`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-goog-api-key": config.apiKey.trim() },
         body: JSON.stringify(payload),
         signal: options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal,
       });
 
-      if (!response.ok) {
-        const errorText = await response.text().catch(() => "");
-        throw new Error(`Gemini API HTTP ${response.status}: ${errorText.slice(0, 300)}`);
-      }
+      if (!response.ok) throw await GeminiRequestError.from(response);
 
       const data = geminiResponse.parse(await response.json());
       const candidate = data.candidates?.[0];
@@ -277,7 +237,7 @@ export class GeminiAdapter implements UniversalLLMAdapter {
       const toolCalls: NexusToolCall[] = [];
 
       for (const part of parts) {
-        if (part.text) {
+        if (part.text && !part.thought) {
           text += part.text;
         }
         if (part.functionCall) {
@@ -285,6 +245,8 @@ export class GeminiAdapter implements UniversalLLMAdapter {
             id: `call_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
             name: part.functionCall.name,
             arguments: part.functionCall.args || {},
+            geminiCallId: part.functionCall.id,
+            geminiParts: toolCalls.length === 0 ? parts : undefined,
           });
         }
       }
@@ -293,12 +255,12 @@ export class GeminiAdapter implements UniversalLLMAdapter {
         text,
         toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
         finishReason: candidate?.finishReason,
-        model,
+        model: data.modelVersion || model,
         provider: "Gemini",
         usage: data.usageMetadata ? {
           promptTokens: data.usageMetadata.promptTokenCount || 0,
           completionTokens: data.usageMetadata.candidatesTokenCount || 0,
-          totalTokens: data.usageMetadata.totalTokenCount || 0,
+          totalTokens: data.usageMetadata.totalTokenCount ?? ((data.usageMetadata.promptTokenCount ?? 0) + (data.usageMetadata.candidatesTokenCount ?? 0)),
         } : undefined,
       };
     } finally {

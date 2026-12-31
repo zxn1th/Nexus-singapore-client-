@@ -21,6 +21,7 @@ import {
   listUsersForAdmin,
 } from "../lib/auth/admin-service.ts";
 
+process.env.STRIPE_PRICE_ID = "price_monthly_29";
 const db = new PrismaClient();
 
 async function runTests() {
@@ -211,6 +212,7 @@ async function runTests() {
       lines: {
         data: [
           {
+            type: "subscription",
             price: { id: "price_monthly_29" },
             period: {
               start: Math.floor(Date.now() / 1000),
@@ -304,6 +306,7 @@ async function runTests() {
       hosted_invoice_url: `https://invoice.stripe.com/i/${failedInvoiceId}`,
       period_start: Math.floor(Date.now() / 1000),
       period_end: Math.floor(Date.now() / 1000) + 60 * 24 * 3600, // Attempted renewal
+      lines: mockPaidInvoice.lines,
       last_finalization_error: {
         message: "Your card was declined.",
       },

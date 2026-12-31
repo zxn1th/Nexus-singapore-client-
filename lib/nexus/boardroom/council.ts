@@ -21,7 +21,7 @@ import {
  */
 
 export type CouncilMessage = { role: "system" | "user"; content: string };
-export type AskResult = { ok: true; text: string } | { ok: false; error: string };
+export type AskResult = { ok: true; text: string } | { ok: false; error: string; retryable?: boolean };
 export type Ask = (messages: CouncilMessage[], maxTokens: number) => Promise<AskResult>;
 
 export const OPENINGS_TOKENS = 1800;
@@ -47,9 +47,17 @@ export interface CouncilResult {
 export async function runCouncil(input: PromptInput, mode: CouncilMode, today: string, ask: Ask): Promise<CouncilResult> {
   const rounds: CouncilRound[] = [];
   let calls = 0;
+  let retried = false;
   const call = async (messages: CouncilMessage[], tokens: number): Promise<string> => {
     calls += 1;
-    const reply = await ask(messages, tokens);
+    let reply = await ask(messages, tokens);
+    // One extra read-only request per session, only on a confirmed HTTP 503.
+    if (!reply.ok && reply.retryable && !retried) {
+      retried = true;
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      calls += 1;
+      reply = await ask(messages, tokens);
+    }
     if (!reply.ok) throw new CouncilError(reply.error, calls, rounds);
     return reply.text;
   };

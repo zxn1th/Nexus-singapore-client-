@@ -59,7 +59,7 @@ const S256 = (v) => crypto.createHash("sha256").update(v).digest("base64url");
 try {
   await check("no client id anywhere: a plain message instead of 'environment variable is missing'", async () => {
     clients.NEXUS_OAUTH_CLIENTS.microsoft = "";
-    await assert.rejects(ms.getAuthorizationUrl({ state: "s1", redirectUri: "http://localhost:3000/api/connectors/oauth/callback/microsoft_365" }), /isn't available in this version of NEXUS/);
+    await assert.rejects(ms.getAuthorizationUrl({ state: "s1", redirectUri: "http://localhost:3000/api/connectors/oauth/callback/microsoft_365" }), /Microsoft 365 sign-in isn't available in this version of NEXUS/);
   });
 
   await check("shipped client id: PKCE challenge on the sign-in URL, verifier (not a secret) on the code exchange; refresh without a secret", async () => {
@@ -105,7 +105,7 @@ try {
 
   await check("Google: no client anywhere gives a plain message, not 'environment variable is missing'", async () => {
     const gmail = new GoogleGmailConnector();
-    await assert.rejects(gmail.getAuthorizationUrl({ state: "g0", redirectUri: "http://localhost:3000/cb" }), /isn't available in this version of NEXUS/);
+    await assert.rejects(gmail.getAuthorizationUrl({ state: "g0", redirectUri: "http://localhost:3000/cb" }), /Google sign-in is not configured/);
   });
 
   await check("Google one tap: shipped client, PKCE on the sign-in URL, read + drafts only, verifier and client secret on the exchange", async () => {

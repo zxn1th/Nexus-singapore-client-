@@ -17,6 +17,29 @@ Open [the synthetic workspace](http://127.0.0.1:3000/demo) using the printed add
 
 The synthetic database, private keys and files live together in `~/.nexus-workforce-synthetic-v1`. Use fictional information only. The scanner in this launcher accepts only exact bundled examples. `npm run demo` preserves prior work. After stopping the server, `npm run demo:reset` intentionally clears the marked synthetic installation and starts over. Never use that command for recovery. On a machine with multiple environments, run only one launcher per demo directory.
 
+## Try the case assistant
+
+Use fictional records only. The following steps apply to a new source build. An older packaged app will need rebuilding. The launcher applies the database migration to its separate demo store.
+
+1. Open **New case** and enter Sam Tan, a unique reference and the sample contact. Before editing or confirming the checklist, choose **Create questionnaire link**. Open it in a separate signed-out browser on this Mac. A questionnaire expires after an hour and cannot upload files. A completed questionnaire, checklist edit or confirmation closes access to the original proposal.
+2. Enter Example Studio and Designer. Choose **Yes** for a previous name. Submit once. The consultant can inspect the proposed name change record alongside the original three items. A job change and translation request each add their own proposed item. These are illustrative prompts for review. Staff can edit or remove them before confirming. Staff can also use the manual workflow without the questionnaire.
+3. Confirm the checklist and create a separate upload link. Use **Automatic matching** with `profile-letter.pdf` and `name-change.pdf`. It checks the first page for a single known heading and only fills an empty authorised item. Choose the item manually for replacements, ambiguous headings or scans. Try `expired-passport.pdf`, then replace it with `passport.pdf`. Only explicit labelled YYYY-MM-DD dates are parsed. Check other formats, missing dates and older documents manually. The expiry check runs against the Singapore calendar day when a case or export is read.
+4. With the payslip still missing, select **Schedule draft**. Choose 24, 48 or 72 hours. When the server is running the outbox checks for due work every five seconds. It checks access again and prepares one draft for the remaining required files. It skips an empty request or an existing pending reminder. For an immediate preview choose **Draft reminder** instead. Admin approval is required within the one-hour link lifetime. Delivery stays in the local test inbox or configured WhatsApp sandbox.
+5. On **Home**, use **Ask Nexus**. Select an individual case from the dropdown or use all assigned cases. Try “Which clients have outstanding documents?” or “Who needs a follow-up today?” The latter includes unscheduled outstanding requests, drafts, due schedules and delivery checks. In progress counts assigned cases that have yet to reach consultant review readiness. The assistant has no submission capability.
+6. Submit `corrected-payslip.pdf` and review the originals. Resolve any findings and verify the current versions. The review ZIP includes a draft `cover-letter.txt` with placeholders, verified notes and evidence citations. Review all text before use. Downloads use document category, version and opaque identifier. Drive sandbox objects retain opaque names under the case folder.
+
+### Optional on-device model
+
+The default demo needs no model. For local AI use an approved, already installed local Ollama model on the server at loopback port 11434. An example launch command is
+
+```sh
+NEXUS_CASE_LOCAL_MODEL=qwen2.5:0.5b npm run demo
+```
+
+The server accepts local tags in the llama3, qwen2.5, gemma2 and phi3 families. It makes no model downloads or cloud fallback requests. With the option enabled, applicants can choose **Suggest work details** for a short sentence. A reviewer can use **Compare with local AI** on a current employment letter for an applicant who completed the questionnaire. The local service receives up to 4,000 characters of the letter for that action. Check any returned phrases on the linked pages. Unknown dashboard questions can be sent to the local service for classification. Answers use the assigned case data in the dashboard. No model response changes verification, reminders or readiness.
+
+Leave the option unset if local processing and logging have not been approved. The service requires the app and its server to be running. Continuous hosting, live Drive and WhatsApp, other application routes and real applicant use remain outside this evaluation.
+
 ## Walk through DEMO-001
 
 1. Select **New case**. Use Sam Tan, DEMO-001, email `sam@example.test`, individual EP, no family, and the signed-in consultant as owner. Confirm the checklist only after reviewing all three illustrative items. At this point three are missing and zero are verified.
@@ -79,5 +102,3 @@ The first command verifies the checker using temporary fixtures. The second chec
 3. Use the repository migration command. Confirm readiness, login, workspace selection, isolated upload, review and restart before routing traffic. Roll back by stopping writers and restoring the previous code, data and keys as a matched set. Reconcile any external handoffs before resuming.
 4. For suspected exposure, isolate intake and delivery, revoke affected grants and provider tokens, and preserve audit and provider evidence under restricted access. Notify the designated incident owner. Review downloaded copies separately. Restore only after investigating the incident and validating access.
 5. Before real applicants, obtain consultant approval of the versioned checklist, an appropriate Singapore privacy review, a signed-off access and retention schedule, a tested deletion process covering local, Drive and backup copies, and a named reviewer for provider reconciliation. Complete a licensed installation test and an uncoached consultant walkthrough.
-
-For current execution evidence see [implementation status](IMPLEMENTATION-STATUS.md).

@@ -1,3 +1,4 @@
+import { retryInitialization, initializationTimeouts } from "./initialization";
 import crypto from "node:crypto";
 import { cache } from "react";
 import { db } from "../auth/db";
@@ -64,18 +65,15 @@ export function serializeWorkspace(
  * Uses atomic transaction to guarantee no duplicate personal workspaces.
  */
 export async function ensurePersonalWorkspace(userId: string): Promise<WorkspaceViewModel> {
-  const existing = await db.workspace.findFirst({
-    where: {
-      ownerId: userId,
-      type: "PERSONAL",
-    },
-    include: {
-      settings: true,
-      members: {
-        where: { userId },
-      },
-    },
+  return retryInitialization(() => initializePersonalWorkspace(userId));
+}
+
+async function initializePersonalWorkspace(userId: string): Promise<WorkspaceViewModel> {
+  const findPersonal = (client: Prisma.TransactionClient) => client.workspace.findFirst({
+    where: { ownerId: userId, type: "PERSONAL" },
+    include: { settings: true, members: { where: { userId } } },
   });
+  const existing = await findPersonal(db);
 
   if (existing) {
     const role = existing.members[0]?.role ?? "OWNER";
@@ -85,18 +83,7 @@ export async function ensurePersonalWorkspace(userId: string): Promise<Workspace
   // Atomically create Personal workspace + settings + OWNER membership
   const created = await db.$transaction(async (tx: Prisma.TransactionClient) => {
     // Re-check inside transaction to eliminate race conditions
-    const check = await tx.workspace.findFirst({
-      where: {
-        ownerId: userId,
-        type: "PERSONAL",
-      },
-      include: {
-        settings: true,
-        members: {
-          where: { userId },
-        },
-      },
-    });
+    const check = await findPersonal(tx);
 
     if (check) {
       return check;
@@ -142,7 +129,7 @@ export async function ensurePersonalWorkspace(userId: string): Promise<Workspace
     });
 
     return ws;
-  });
+  }, initializationTimeouts);
 
   const memberRole = created.members[0]?.role ?? "OWNER";
   return serializeWorkspace(created, memberRole);
@@ -269,7 +256,7 @@ export async function getWorkspaceById(
   userId: string,
   workspaceId: string
 ): Promise<WorkspaceViewModel> {
-  const { member, workspace } = await requireWorkspaceAccess(userId, workspaceId);
+  const { member, workspace } = await requireWorkspaceAccess(userId, workspaceId, { allowArchived: true });
   return serializeWorkspace(workspace, member.role);
 }
 
@@ -422,7 +409,7 @@ export async function restoreWorkspace(
   userId: string,
   workspaceId: string
 ): Promise<WorkspaceViewModel> {
-  const { member } = await requireWorkspaceRole(userId, workspaceId, ["OWNER"]);
+  const { member } = await requireWorkspaceRole(userId, workspaceId, ["OWNER"], { allowArchived: true });
 
   const updated = await db.workspace.update({
     where: { id: workspaceId },

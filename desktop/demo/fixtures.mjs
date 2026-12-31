@@ -24,6 +24,7 @@ export function syntheticEnvironment(dir, reset = false) {
     "synthetic.db-journal",
     "local.json",
     "case-files",
+    "workspace-data",
   ];
   for (const name of names) {
     const file = path.join(dir, name);
@@ -46,6 +47,7 @@ export function syntheticEnvironment(dir, reset = false) {
   const url = "file:" + path.join(dir, "synthetic.db");
   return {
     DATABASE_URL: url,
+    NEXUS_DATA_DIR: path.join(dir, "workspace-data"),
     SESSION_SECRET: keys.session,
     NEXUS_CREDENTIAL_ENCRYPTION_KEY: keys.encryption,
     NEXUS_IMMIGRATION: "on",

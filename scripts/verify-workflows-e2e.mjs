@@ -45,14 +45,14 @@ async function runEndToEndWorkflowsVerification() {
 
   // Deploy agents to business: Operations, Marketing, Finance
   await grantAgentEntitlement(businessWs.id, "operations", user.id);
-  const opsDep = await deployAgent(businessWs.id, "operations", user.id);
+  await deployAgent(businessWs.id, "operations", user.id);
 
   await grantAgentEntitlement(businessWs.id, "marketing", user.id);
-  const mktgDep = await deployAgent(businessWs.id, "marketing", user.id);
+  await deployAgent(businessWs.id, "marketing", user.id);
 
   // Deploy agents to personal: Travel Planning
   await grantAgentEntitlement(personalWs.id, "travel_planning", user.id);
-  const travelDep = await deployAgent(personalWs.id, "travel_planning", user.id);
+  await deployAgent(personalWs.id, "travel_planning", user.id);
 
   console.log("✓ Test environment initialized with entitled agents.\n");
 

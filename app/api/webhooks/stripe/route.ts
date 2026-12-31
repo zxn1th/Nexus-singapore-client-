@@ -1,27 +1,13 @@
 import "server-only";
 import { NextResponse } from "next/server";
-import type Stripe from "stripe";
-import { getStripeClient, getStripeWebhookSecret } from "@/lib/stripe/client";
+import { readStripeWebhook } from "@/lib/stripe/webhook";
 import { processStripeWebhookEvent } from "@/lib/stripe/service";
 
 export const runtime = "nodejs";
 
 export async function POST(req: Request) {
-  const signature = req.headers.get("stripe-signature");
-  if (!signature) {
-    return new Response("Missing stripe-signature header", { status: 400 });
-  }
-
-  const rawBody = await req.text();
-  let event: Stripe.Event;
-
-  try {
-    const stripe = getStripeClient();
-    const webhookSecret = getStripeWebhookSecret();
-    event = stripe.webhooks.constructEvent(rawBody, signature, webhookSecret);
-  } catch {
-    return new Response("Webhook signature verification failed", { status: 400 });
-  }
+  const event = await readStripeWebhook(req);
+  if (event instanceof Response) return event;
 
   try {
     const outcome = await processStripeWebhookEvent(event);

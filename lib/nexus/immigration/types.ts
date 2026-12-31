@@ -18,6 +18,11 @@ export type CaseSummary = {
   verified: number;
   required: number;
   missing: number;
+  missingItems: string[];
+  profileReceived: boolean;
+  followUpAt: string | null;
+  followUp: string | null;
+  expiredItems: string[];
   needsReview: boolean;
   ready: boolean;
   nextAction: string;
@@ -27,6 +32,7 @@ export type CaseDocument = {
   id: string;
   version: number;
   current: boolean;
+  expiresOn: string | null;
   createdAt: string;
   mime: string;
   pages: number;
@@ -76,6 +82,7 @@ export type Reminder = {
   testInbox: boolean;
 };
 export type CaseDetail = CaseSummary & {
+  profile: import("./profile").Profile | null;
   channel: "EMAIL" | "WHATSAPP";
   contact: string;
   checklistVersion: number;
@@ -96,6 +103,7 @@ export type CaseDetail = CaseSummary & {
   packId: string | null;
 };
 export type Dashboard = {
+  localAI: boolean;
   workspaceName: string;
   userId: string;
   userName: string;
@@ -116,6 +124,8 @@ export type ActionResult = {
   packId?: string;
 };
 export type Intake = {
+  questionnaire?: boolean;
+  localAI?: boolean;
   items: { id: string; label: string }[];
   expiresAt: string;
   fixtures: string[];

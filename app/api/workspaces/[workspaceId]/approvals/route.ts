@@ -4,17 +4,19 @@ import { pendingActions, type PendingActionStatus } from "@/lib/nexus/connectors
 
 export const runtime = "nodejs";
 
-const STATUSES: PendingActionStatus[] = ["PENDING", "APPROVED", "REJECTED", "EXECUTED", "FAILED", "EXPIRED"];
+const STATUSES: PendingActionStatus[] = ["PENDING", "APPROVED", "EXECUTING", "REVIEW_REQUIRED", "REJECTED", "EXECUTED", "FAILED", "EXPIRED"];
 
 export async function GET(request: Request, props: { params: Promise<{ workspaceId: string }> }) {
   try {
     const user = await apiUser();
     const { workspaceId } = await props.params;
-    await requireWorkspaceAccess(user.id, workspaceId);
+    const { member } = await requireWorkspaceAccess(user.id, workspaceId);
 
     const requested = new URL(request.url).searchParams.get("status")?.toUpperCase();
     const status = STATUSES.find((s) => s === requested);
-    const actions = await pendingActions.list(workspaceId, status);
+    const rows = await pendingActions.list(workspaceId, status);
+    const actions = ["OWNER", "ADMIN"].includes(member.role) ? rows :
+      rows.filter(row => !row.summary.startsWith("Customer work ·"));
     return json({ actions, pendingCount: actions.filter((a) => a.status === "PENDING").length });
   } catch (error) {
     return failure(error);

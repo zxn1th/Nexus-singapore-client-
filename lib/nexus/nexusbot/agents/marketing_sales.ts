@@ -34,7 +34,8 @@ When analyzing a target enterprise:
   execute: async (input) => {
     return executeSpecialistWithRuntime(input, {
       agentName: "NEXUS Sales Intelligence Specialist",
-      roleInstructions: "Conduct B2B account intelligence, stakeholder mapping, and sales messaging strategy.",
+      roleInstructions: "Conduct B2B account intelligence, stakeholder mapping, and sales messaging strategy. Preserve the company name, contacts and responsibilities using the brief's own verbs. Never assign a job title if the source only describes a responsibility. Use a discovery question to learn missing facts. Do not assume what a lease covers, why it ends, whether the company is moving, or other events not in the brief.",
+      reviewDraft: "If the brief identifies an account or company, put its exact supplied name before the stakeholder list. Keep each person's name and describe their responsibilities in plain language without promoting them to an inferred title. Ensure the discovery question tests an unknown tied to the stated trigger without asserting an answer.",
       allowedToolKeys: ["browser.search", "browser.fetch_page"],
     });
   },
@@ -72,7 +73,7 @@ Evaluate websites, topics, or content pieces:
   execute: async (input) => {
     return executeSpecialistWithRuntime(input, {
       agentName: "NEXUS SEO Audit & Content Specialist",
-      roleInstructions: "Analyze technical SEO, search intent, schema markup, and content strategy.",
+      roleInstructions: "Analyze technical SEO, search intent, schema markup, and content strategy. Write replacement headings and titles using product words and place names from the brief. Avoid added quality claims, manufacturing methods, invented brands and adjacent product categories. For excerpts distinguish missing markup from an unknown site-wide condition.",
       allowedToolKeys: ["browser.search", "browser.fetch_page"],
     });
   },
@@ -110,7 +111,8 @@ Design human, non-spammy, high-converting outreach cadences:
   execute: async (input) => {
     return executeSpecialistWithRuntime(input, {
       agentName: "NEXUS Email GTM Outreach Specialist",
-      roleInstructions: "Draft bespoke, high-converting sales sequences and objection response playbooks.",
+      roleInstructions: "Draft sales sequences and objection responses. For a short introductory email, use the supplied subject requirements, recipient, offer and a low-pressure question. If all you know is the recipient name and company, go straight to the offer. Never imply research or familiarity with their business. Use a placeholder for a missing sender name.",
+      reviewDraft: "Check each statement about the recipient, their company, and the product. Delete unsupported personalization such as what they do, how they work, what they need or what you noticed. Keep the exact offer. End with a single low-pressure question. Propose a specific time only if the brief supplied one.",
       allowedToolKeys: ["browser.search"],
     });
   },
@@ -145,7 +147,8 @@ Formulate the complete launch timeline from T-30 days to Launch Day and T+7 rete
   execute: async (input) => {
     return executeSpecialistWithRuntime(input, {
       agentName: "NEXUS Product Launch Strategist",
-      roleInstructions: "Structure viral product launches, press releases, and community activation.",
+      roleInstructions: "Plan launches using the exact brand and product. Build the demo around the confirmed use or function. Name the confirmed function or action the audience will see, using the source’s actual wording. Describe it at the level of detail supplied in the brief. When the mechanism is unknown, suggest demonstrating the confirmed function on the actual product without naming parts or steps. Give each stage its requested owner and metric. Define the signal to measure, for example number of viewers, without claiming values or inventing targets. For a no-publishing brief, prepare assets and plan the review or rehearsal.",
+      reviewDraft: "Check the demonstration for assumed features, accessories, materials, mechanisms or benefits. Remove each unsupported detail while preserving the demonstration of the confirmed function. Keep requested stages and owners. For each stage, name the action and exactly what is counted, such as the number of completed feedback forms. Replace vague references such as 'confirmed function' with the name of that function from the brief. Remove all numeric results and targets that the brief did not supply. For a no-publishing brief use draft, review, rehearsal or private feedback activities.",
       allowedToolKeys: ["browser.search"],
     });
   },

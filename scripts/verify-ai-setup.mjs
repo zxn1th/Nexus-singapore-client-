@@ -43,6 +43,9 @@ function withNodeEnv(value, fn) {
 
 // Make the no-provider checks independent of any real Ollama installation on the machine.
 const { universalProviderRegistry } = await import("../lib/ai/universal-registry.ts");
+const gemini = universalProviderRegistry.getAdapter("GEMINI");
+const fixtureKey = "AQ.example-only-fixture";
+const geminiReply = (parts) => Response.json({ candidates: [{ content: { role: "model", parts }, finishReason: "STOP" }] });
 const ollama = universalProviderRegistry.getAdapter("OLLAMA");
 const testOllama = ollama.testConnection;
 ollama.testConnection = async () => ({ success: false, latencyMs: 0, status: "UNREACHABLE" });
@@ -107,6 +110,143 @@ try {
     assert.deepEqual(again.models.map((m) => m.modelId), ["gemini-3.6-flash"]);
     assert.equal(again.isDefault, false, "an update without isDefault keeps the flag");
     await ai.connectionService.deleteConnection(first.id, workspaceId);
+  });
+
+  await check("Gemini tests the selected model and never reports discovery or tool verification on a failed probe", async () => {
+    const originalFetch = globalThis.fetch;
+    const requests = [];
+    const config = { apiKey: fixtureKey, defaultModel: "gemini-does-not-exist" };
+    try {
+      globalThis.fetch = async (url, init) => {
+        requests.push({ url, init });
+        return new Response(null, { status: 404 });
+      };
+      const missing = await gemini.testConnection(config);
+      assert.equal(missing.success, false);
+      assert.equal(missing.status, "MISCONFIGURED");
+      assert.equal(missing.generationVerified, false);
+      assert.equal(missing.toolCallingVerified, false);
+      assert.equal(requests.length, 1);
+      assert.ok(requests[0].url.endsWith("/models/gemini-does-not-exist:generateContent"));
+      assert.equal(requests[0].url.includes(fixtureKey), false);
+      assert.equal(requests[0].init.method, "POST");
+      assert.equal(new Headers(requests[0].init.headers).get("x-goog-api-key"), fixtureKey);
+
+      globalThis.fetch = async () => Response.json({ error: {
+        message: "Invalid key " + fixtureKey, details: [{ reason: "API_KEY_INVALID" }],
+      } }, { status: 400 });
+      const rejected = await gemini.testConnection(config);
+      assert.equal(rejected.credentialsVerified, false);
+      assert.equal(rejected.status, "INVALID_KEY");
+      assert.ok(!JSON.stringify(rejected).includes(fixtureKey));
+      await assert.rejects(gemini.listModels(config), /Invalid Gemini API key/);
+      globalThis.fetch = async () => new Response(null, { status: 403 });
+      await assert.rejects(gemini.listModels(config), /HTTP 403/);
+      globalThis.fetch = async () => Response.json({ models: [
+        { name: "models/usable", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/embedding", supportedGenerationMethods: ["embedContent"] },
+      ] });
+      const discovered = await gemini.listModels(config);
+      assert.deepEqual(discovered.map((m) => m.id), ["usable"]);
+      assert.equal(discovered[0].supportsTools, undefined);
+
+      globalThis.fetch = async () => geminiReply([{ text: "  " }]);
+      assert.equal((await gemini.testConnection(config)).success, false);
+      globalThis.fetch = async () => geminiReply([{ text: "READY" }]);
+      const passed = await gemini.testConnection({ ...config, defaultModel: "usable" });
+      assert.equal(passed.status, "CONNECTED");
+      assert.equal(passed.credentialsVerified, true);
+      assert.equal(passed.generationVerified, true);
+      assert.equal(passed.toolCallingVerified, false);
+      assert.match(passed.message, /Tool calling was not tested/);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  await check("Gemini replays signed parts and ordered parallel calculator results before returning the final answer", async () => {
+    const { toolExecutor } = await import("../lib/ai/tools/executor.ts");
+    const originalFetch = globalThis.fetch;
+    const parts = [
+      { text: "Calculating." },
+      { functionCall: { id: "a", name: "calculator", args: { expression: "7*6" } }, thoughtSignature: "test-signature-a" },
+      { functionCall: { id: "b", name: "calculator", args: { expression: "13+4" } } },
+      { text: "", thoughtSignature: "test-signature-b" },
+    ];
+    const bodies = [];
+    try {
+      globalThis.fetch = async (_url, init) => {
+        bodies.push(JSON.parse(init.body));
+        return geminiReply(bodies.length === 1 ? parts : [{ text: "42 and 17" }]);
+      };
+      const result = await toolExecutor.runToolLoop({
+        adapter: gemini,
+        config: { apiKey: fixtureKey },
+        messages: [{ role: "user", content: "Calculate 7*6 and 13+4." }],
+        options: { model: "gemini-3.1-flash-lite" },
+        context: { workspaceId, userId },
+        allowedToolKeys: ["calculator"],
+      });
+      assert.equal(bodies.length, 2);
+      assert.equal(result.finalText, "42 and 17");
+      assert.deepEqual(result.executedTools.map((t) => t.data?.result), [42, 17]);
+      assert.deepEqual(bodies[1].contents[1], { role: "model", parts });
+      assert.equal(bodies[1].contents.length, 3);
+      const responses = bodies[1].contents[2].parts.map((part) => part.functionResponse);
+      assert.deepEqual(responses.map((r) => [r.id, r.name, JSON.parse(r.response.content).result]), [
+        ["a", "calculator", 42], ["b", "calculator", 17],
+      ]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  await check("failed reconnects keep the working default, key, model and test status intact", async () => {
+    const originalFetch = globalThis.fetch;
+    const { connectionService } = ai;
+    const candidate = {
+      name: "Test Gemini", providerType: "GEMINI", apiKey: fixtureKey,
+      defaultModel: "old-model", isDefault: true, verifyBeforeSave: true,
+    };
+    let id;
+    try {
+      globalThis.fetch = async () => geminiReply([{ text: "READY" }]);
+      const saved = await connectionService.saveConnection(workspaceId, userId, candidate);
+      id = saved.id;
+      assert.equal(saved.status, "CONNECTED");
+      assert.ok(saved.isDefault && saved.lastSuccessfulAt);
+      const lookup = () => prisma.lLMProviderConnection.findUniqueOrThrow({ where: { id }, include: { models: true } });
+      const before = await lookup();
+      const replacement = { ...candidate, id, apiKey: "AQ.fake-replacement", defaultModel: "new-model" };
+      let attempted;
+      globalThis.fetch = async (url, init) => {
+        attempted = { url, key: new Headers(init.headers).get("x-goog-api-key") };
+        return new Response(null, { status: 404 });
+      };
+      await assert.rejects(connectionService.saveConnection(workspaceId, userId, replacement), ai.ProviderVerificationError);
+      assert.ok(attempted.url.endsWith("/models/new-model:generateContent"));
+      assert.equal(attempted.key, replacement.apiKey);
+      assert.deepEqual(await lookup(), before);
+      await assert.rejects(connectionService.saveConnection(workspaceId, userId, {
+        ...replacement, id: undefined,
+      }), ai.ProviderVerificationError);
+      assert.equal(await prisma.lLMProviderConnection.count({ where: { workspaceId } }), 1);
+      await assert.rejects(connectionService.saveConnection(workspaceId, userId, {
+        ...candidate, id: "missing-connection", verifyBeforeSave: false,
+      }));
+      assert.deepEqual(await lookup(), before, "failed writes roll back the default flag");
+      globalThis.fetch = async () => geminiReply([{ text: "READY" }]);
+      const replaced = await connectionService.saveConnection(workspaceId, userId, replacement);
+      assert.equal(replaced.id, id);
+      assert.ok(replaced.isDefault && replaced.lastSuccessfulAt);
+      assert.equal(replaced.status, "CONNECTED");
+      assert.equal(replaced.lastErrorMessage, null);
+      assert.deepEqual(replaced.models.map((m) => m.modelId), ["new-model"]);
+      assert.notEqual((await lookup()).encryptedApiKey, before.encryptedApiKey);
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (id) await connectionService.deleteConnection(id, workspaceId);
+    }
   });
 
   await check("the error says what to do in plain words", () => {

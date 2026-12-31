@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { applyActionCode } from "firebase/auth";
+import { applyActionCode, checkActionCode } from "firebase/auth";
 import { authMessage, clientAuth } from "@/lib/auth/client";
 import s from "./auth.module.css";
 
@@ -13,13 +13,25 @@ export default function VerifyEmail({ code }: { code: string }) {
     async function verify() {
       try {
         const auth = clientAuth();
+        const action = await checkActionCode(auth, code);
+        if (!active) return;
+        if (action.operation !== "VERIFY_EMAIL" || !action.data.email) {
+          setMessage("This link cannot verify an email address. Request a new verification email.");
+          return;
+        }
         await applyActionCode(auth, code);
         if (!active) return;
         const user = auth.currentUser;
-        if (user) {
+        // The browser may have been signed in to a different account while
+        // the person was checking their inbox.
+        if (user && user.email === action.data.email) {
           try {
             await user.reload();
             if (!active) return;
+            if (auth.currentUser?.uid !== user.uid || !user.emailVerified || user.email !== action.data.email) {
+              window.location.replace("/login?verified=1&next=/app");
+              return;
+            }
             const idToken = await user.getIdToken(true);
             const response = await fetch("/api/auth/session", {
               method: "POST",

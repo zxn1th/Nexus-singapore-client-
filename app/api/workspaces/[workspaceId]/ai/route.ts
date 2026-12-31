@@ -1,3 +1,4 @@
+import { settingsInput } from "@/lib/ai/settings-input";
 import { apiUser, assertOrigin, failure, json, readJson } from "@/lib/auth/http";
 import { requireWorkspaceAccess, requireWorkspaceRole } from "@/lib/workspaces/authorization";
 import { getStoredSettings, saveStoredSettings, resetStoredSettings, maskApiKey, ClientAISettingsViewModel } from "@/lib/ai/store";
@@ -51,14 +52,7 @@ export async function POST(
     const { workspaceId } = await props.params;
     await requireWorkspaceRole(user.id, workspaceId, ["OWNER", "ADMIN"]);
 
-    const body = await readJson<{
-      provider?: "auto" | "gemini" | "openai" | "deterministic";
-      model?: string;
-      apiKey?: string;
-      baseUrl?: string;
-      temperature?: number;
-      timeoutMs?: number;
-    }>(request);
+    const body = settingsInput.parse(await readJson(request));
 
     const updated = saveStoredSettings(workspaceId, {
       provider: body.provider,

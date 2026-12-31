@@ -1,3 +1,4 @@
+import "./lib/test-db.mjs";
 import assert from "node:assert/strict";
 import { nexusDb } from "../lib/auth/db.ts";
 import { executeNexusCommand } from "../lib/nexus/orchestration/service.ts";
@@ -24,6 +25,7 @@ async function runEndToEndVerification() {
       firebaseUid: `uid-window-test-${timestamp}`,
       email: `window-test-${timestamp}@nexus.os`,
       displayName: "Nexus Operator",
+      accessStatus: "ACTIVE", subscriptionStatus: "ACTIVE", subscriptionExpiresAt: new Date(Date.now() + 86400000),
       settings: { create: {} },
     },
   });
@@ -127,6 +129,7 @@ async function runEndToEndVerification() {
         firebaseUid: `uid-intruder-${timestamp}`,
         email: `intruder-${timestamp}@nexus.os`,
         displayName: "Intruder",
+        accessStatus: "ACTIVE", subscriptionStatus: "ACTIVE", subscriptionExpiresAt: new Date(Date.now() + 86400000),
         settings: { create: {} },
       },
     });

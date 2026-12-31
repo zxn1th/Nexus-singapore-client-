@@ -2,7 +2,7 @@ import { errorMessage } from "@/lib/error-message";
 import { errorString } from "@/lib/error-details";
 import { prisma } from "../../prisma";
 import { toolRegistry } from "./registry";
-import type { NexusToolContext, ToolPermission } from "./types";
+import { needsToolApproval, type NexusToolContext, type ToolPermission } from "./types";
 import { defaultGrantedPermissions, missingPermissions } from "./permissions";
 import { requireActiveSubscription } from "@/lib/auth/subscription";
 import type {
@@ -34,7 +34,7 @@ export interface ToolExecutionEvent {
  * from where it left off (up to `maxRounds` times) and return the stitched text.
  */
 async function continueIfTruncated(
-  adapter: UniversalLLMAdapter,
+  adapter: Pick<UniversalLLMAdapter, "generate">,
   config: AdapterConfig,
   conversation: ModelMessage[],
   options: GenerateOptions,
@@ -376,7 +376,7 @@ export class ToolExecutor {
         agentRunId: options?.agentRunId,
         workspaceId: context.workspaceId,
         toolKey,
-        status: "COMPLETED",
+        status: needsToolApproval(output) ? "APPROVAL_REQUIRED" : "COMPLETED",
         safeInputSummary: safeAuditSlice(JSON.stringify(toolCall.arguments), 500),
         safeOutputSummary: safeAuditSlice(JSON.stringify(output) ?? "null", 1000),
         durationMs,
@@ -429,7 +429,8 @@ export class ToolExecutor {
    * 4. Repeat until model returns final text or MAX_TOOL_ROUNDS is reached
    */
   async runToolLoop(params: {
-    adapter: UniversalLLMAdapter;
+    agentRunId?: string;
+    adapter: Pick<UniversalLLMAdapter, "generate">;
     config: AdapterConfig;
     messages: ModelMessage[];
     options: GenerateOptions;
@@ -538,6 +539,7 @@ export class ToolExecutor {
 
           const toolStartedAt = Date.now();
           const result = await this.executeTool(call, params.context, {
+            agentRunId: params.agentRunId,
             allowedToolKeys,
             grantedPermissions,
           });
@@ -562,6 +564,15 @@ export class ToolExecutor {
           toolCallId: call.id,
           content,
         });
+      }
+      // The approval is persisted. A further model turn could lose the result
+      // on failure or queue another version before the owner has responded.
+      if (executedTools.some(result => result.success && needsToolApproval(result.data))) {
+        generateOpts.signal?.throwIfAborted();
+        return {
+          finalText: "Review the pending action in Approvals. It has not been executed.",
+          messages: conversation, executedTools, rounds, usage,
+        };
       }
     }
 

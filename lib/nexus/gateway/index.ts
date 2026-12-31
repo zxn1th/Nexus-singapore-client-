@@ -163,7 +163,7 @@ export class NexusIntegrationGateway {
     }
 
     // 3. RBAC & Agent Permission Check (Section 8 of Client Spec)
-    const permCheck = checkAgentPermission(agentKey, integration.key, action);
+    const permCheck = checkAgentPermission(agentKey, integration.key);
     if (!permCheck.permitted) {
       await logAudit(
         "PERMISSION_DENIED",

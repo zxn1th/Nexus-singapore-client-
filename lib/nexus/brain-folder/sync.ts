@@ -1,3 +1,4 @@
+import { dataRoot } from "@/lib/storage/data-root";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -31,7 +32,7 @@ const MAX_DIRS = 2000;
 const RETRY_FAILED_MS = 24 * 3600 * 1000; // a file that failed is tried again when it changes, or after a day
 const RETRY_LOCKED_MS = 15 * 60 * 1000; // a file that couldn't be opened (still copying) is tried again sooner
 const LOCKED_MESSAGE = "Couldn't open the file (it may still be copying). NEXUS will try again.";
-const DATA_DIR = path.join(process.cwd(), "data");
+const DATA_DIR = dataRoot();
 
 export interface SyncResult {
   added: number;

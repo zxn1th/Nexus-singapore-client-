@@ -6,7 +6,7 @@ import {
   ConnectorToolResult,
   ConnectorConnectionTestResult,
 } from "../../core/types";
-import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { confirmedReceipt, connectorFetch, ConnectorHttpError } from "../../core/http-client";
 import { errorMessage } from "@/lib/error-message";
 import { errorNumber, errorString } from "@/lib/error-details";
 
@@ -162,9 +162,16 @@ export class DuffelFlightsConnector implements NexusConnector {
         riskLevel: "CRITICAL",
         requiredScopes: [],
         inputSchema: z.object({
-          offerId: z.string().describe("Offer ID to book (off_...)"),
+          offerId: z.string().trim().min(1).describe("Offer ID to book (off_...)"),
           passengers: z.array(passengerSchema).min(1).max(9),
         }),
+        prepareApproval: async (context, input) => {
+          const booking = await this.bookingTerms(context, input);
+          return {
+            input: { offerId: input.offerId, passengers: booking.travellers, fare: booking.fare },
+            summary: booking.summary,
+          };
+        },
       },
       {
         key: "duffel.get_order",
@@ -178,6 +185,32 @@ export class DuffelFlightsConnector implements NexusConnector {
         }),
       },
     ];
+  }
+
+  private async bookingTerms(context: ConnectorExecutionContext, input: Record<string, unknown>) {
+    const travellers = z.array(passengerSchema).min(1).max(9).parse(input.passengers);
+    const id = z.string().trim().min(1).parse(input.offerId);
+    const res = await connectorFetch(`${DuffelFlightsConnector.BASE_URL}/air/offers/${encodeURIComponent(id)}`, {
+      headers: this.getHeaders(context.credentials),
+    });
+    if (!res.ok) throw new Error("The flight offer is no longer available.");
+    const { data: offer } = z.object({ data: z.object({
+      id: z.literal(id),
+      total_amount: z.string().regex(/^\d+(?:\.\d+)?$/),
+      total_currency: z.string().regex(/^[A-Z]{3}$/),
+      expires_at: z.iso.datetime({ offset: true }),
+      live_mode: z.boolean(),
+      passengers: z.array(z.object({ id: z.string().min(1) })).length(travellers.length),
+    }) }).parse(await res.json());
+    if (Date.parse(offer.expires_at) <= Date.now() || offer.live_mode !== this.isLiveToken(context.credentials)) {
+      throw new Error("The flight offer expired or its payment mode changed.");
+    }
+    const fare = {
+      amount: offer.total_amount, currency: offer.total_currency, expiresAt: offer.expires_at,
+      liveMode: offer.live_mode, passengerIds: offer.passengers.map(p => p.id),
+    };
+    const summary = `${fare.liveMode ? "Charge Duffel balance" : "Test booking"} ${fare.amount} ${fare.currency} for ${travellers.length} traveller(s). Offer ${id} expires ${fare.expiresAt}.`;
+    return { travellers, fare, summary };
   }
 
   private summariseOffer(offer: DuffelOffer) {
@@ -290,47 +323,24 @@ export class DuffelFlightsConnector implements NexusConnector {
         }
 
         case "duffel.book_flight": {
-          // Re-fetch the offer so the approval summary carries the current fare
-          const offerRes = await connectorFetch(`${base}/air/offers/${encodeURIComponent(String(input.offerId))}`, { headers });
-          if (!offerRes.ok) throw new ConnectorHttpError(offerRes.status, "NOT_FOUND", `Offer ${input.offerId} not found or expired.`);
-          const { data: offer }: { data?: DuffelOffer } = await offerRes.json();
-          if (!offer?.total_amount || !offer.total_currency) throw new Error("The flight offer did not include a fare.");
-          const travellers = z.array(passengerSchema).min(1).max(9).parse(input.passengers);
-          const summary = this.summariseOffer(offer);
-          const liveMode = this.isLiveToken(context.credentials);
-          const passengerNames = travellers.map((p) => `${p.givenName} ${p.familyName}`);
-
-          const preparedPayload = {
-            action: "BOOK_FLIGHT",
-            offerId: input.offerId,
-            airline: summary.airline,
-            totalAmount: summary.totalAmount,
-            currency: summary.currency,
-            passengers: passengerNames,
-            liveMode,
-            connectionId: context.connectionId,
-          };
-
+          // Legacy approvals have no recorded fare. Never charge an unreviewed
+          // price, even when the original offer ID still resolves.
+          const { fare, travellers, summary } = await this.bookingTerms(context, input);
           if (!input.__nexus_approved) {
             return {
               success: false,
               status: "APPROVAL_REQUIRED",
-              preparedPayload,
-              data: {
-                message: liveMode
-                  ? "Booking charges real money from your Duffel balance and requires explicit confirmation."
-                  : "TEST mode booking (no real money) still requires explicit confirmation.",
-                preparedSummary: `Book ${summary.airline} for ${passengerNames.join(", ")} at ${summary.totalAmount} ${summary.currency} (offer expires ${summary.expiresAt}).`,
-                offer: summary,
-              },
+              preparedPayload: { action: "BOOK_FLIGHT", offerId: input.offerId, fare },
+              data: { preparedSummary: summary },
               fetchedAt: new Date().toISOString(),
               isLive: true,
             };
           }
-
-          const offerPassengers = Array.isArray(offer.passengers) ? offer.passengers : [];
+          if (JSON.stringify(input.fare) !== JSON.stringify(fare)) {
+            throw new ConnectorHttpError(409, "OFFER_CHANGED", "The booking terms changed. Review a fresh offer before booking.");
+          }
           const passengers = travellers.map((p, i) => ({
-            id: offerPassengers[i]?.id,
+            id: fare.passengerIds[i],
             type: "adult",
             given_name: p.givenName,
             family_name: p.familyName,
@@ -346,7 +356,7 @@ export class DuffelFlightsConnector implements NexusConnector {
               type: "instant",
               selected_offers: [input.offerId],
               passengers,
-              payments: [{ type: "balance", amount: offer.total_amount, currency: offer.total_currency }],
+              payments: [{ type: "balance", amount: fare.amount, currency: fare.currency }],
             },
           };
 
@@ -357,10 +367,14 @@ export class DuffelFlightsConnector implements NexusConnector {
             timeoutMs: 60000,
           });
           if (!orderRes.ok) {
-            const text = await orderRes.text().catch(() => "");
-            throw new ConnectorHttpError(orderRes.status, "DUFFEL_BOOKING_FAILED", `Booking failed (HTTP ${orderRes.status}): ${text.slice(0, 300)}`);
+            throw new ConnectorHttpError(orderRes.status, "DUFFEL_BOOKING_FAILED", `Booking failed (HTTP ${orderRes.status}).`);
           }
-          const { data: order }: { data: DuffelOrder } = await orderRes.json();
+          const { data: order } = await confirmedReceipt(orderRes, z.object({ data: z.object({
+            id: z.string().trim().min(1), booking_reference: z.string().optional(),
+            total_amount: z.string(), total_currency: z.string(), live_mode: z.boolean(),
+            passengers: z.array(z.object({ given_name: z.string(), family_name: z.string() })).optional(),
+            documents: z.unknown().optional(),
+          }) }), "Duffel");
           return {
             success: true,
             status: "SUCCESS",

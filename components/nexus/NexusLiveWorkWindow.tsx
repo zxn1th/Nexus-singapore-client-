@@ -160,7 +160,10 @@ export default function NexusLiveWorkWindow() {
   // Minimized floating pill state
   if (isMinimized) {
     return (
-      <div
+      <button
+        type="button"
+        autoFocus
+        aria-label="Restore live work window"
         className="nexus-live-window-minimized"
         onClick={() => setIsMinimized(false)}
         style={{
@@ -200,12 +203,11 @@ export default function NexusLiveWorkWindow() {
           {formattedTimer}
         </span>
         <Maximize2 size={14} style={{ color: "rgba(255,255,255,0.7)" }} />
-      </div>
+      </button>
     );
   }
 
   const isCompleted = execution.phase === "complete" || execution.status === "COMPLETED";
-  const isExecuting = execution.phase === "executing" || execution.status === "RUNNING";
 
   return (
     <div

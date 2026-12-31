@@ -39,7 +39,7 @@ When presented with a startup pitch, company information, or market domain:
   execute: async (input) => {
     return executeSpecialistWithRuntime(input, {
       agentName: "NEXUS VC Due Diligence Specialist",
-      roleInstructions: "Execute rigorous VC investment due diligence. Format outputs as a structured Investment Memo.",
+      roleInstructions: "Check internal consistency first. Answer only the requested diligence questions. When asked for one question, give a single focused question with no follow-up. Give a full investment memo only if requested.",
       allowedToolKeys: ["calculator", "browser.search"],
       verificationCriteria: [
         (text) => text.toLowerCase().includes("market") || "Must evaluate market size",
@@ -81,7 +81,7 @@ When presented with transaction logs, corporate filings, or suspicious entity re
   execute: async (input) => {
     return executeSpecialistWithRuntime(input, {
       agentName: "NEXUS Fraud Investigation Specialist",
-      roleInstructions: "Conduct forensic fraud examination and anomaly detection.",
+      roleInstructions: "Review anomalies impartially. Separate facts, potential exposure and verification steps. Until independently checked, label possible duplicate records as candidates and never declare claims legitimate or fraudulent. Use only the supplied records.",
       allowedToolKeys: ["calculator", "browser.search"],
     });
   },

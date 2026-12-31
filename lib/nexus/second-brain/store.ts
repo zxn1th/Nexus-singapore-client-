@@ -1,3 +1,4 @@
+import { dataRoot } from "@/lib/storage/data-root";
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
@@ -11,7 +12,7 @@ import type {
 import { parseDocumentContent, computeContentHash } from "./parsers";
 import { errorMessage } from "@/lib/error-message";
 
-const DATA_ROOT = path.join(process.cwd(), "data", "second-brain");
+const DATA_ROOT = path.join(dataRoot(), "second-brain");
 const formats = new Set<SupportedFileFormat>(["pdf", "docx", "xlsx", "csv", "pptx", "txt", "md", "html"]);
 const statuses = new Set<DocumentLifecycleStatus>(["UPLOADED", "PROCESSING", "INDEXED", "FAILED", "REINDEX_REQUIRED"]);
 type DocumentIndex = Record<string, KnowledgeDocument>;

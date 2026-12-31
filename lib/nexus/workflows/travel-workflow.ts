@@ -65,6 +65,7 @@ export interface TravelPreferences {
 }
 
 export async function executeTravelPlanningWorkflow(options?: {
+  signal?: AbortSignal;
   preferences?: Partial<TravelPreferences>;
   aiProvider?: Pick<AIProvider, "generate">;
   onToolEvent?: (event: ToolExecutionEvent) => void;
@@ -82,6 +83,7 @@ export async function executeTravelPlanningWorkflow(options?: {
   let eurToSgdRate = INDICATIVE_EUR_SGD_RATE;
   let fxIsLive = false;
   try {
+    options?.signal?.throwIfAborted();
     const fxInput = { from: "EUR", to: "SGD", amount: 1 };
     const fxRes = await reportedConnectorCall("fx.convert", "travel_fx", fxInput, options?.onToolEvent, () =>
       fxConnector.executeTool(
@@ -104,6 +106,7 @@ export async function executeTravelPlanningWorkflow(options?: {
       fxIsLive = true;
     }
   } catch (err) {
+    options?.signal?.throwIfAborted();
     console.warn("[TravelWorkflow] FX rate lookup fallback:", err);
   }
 
@@ -136,6 +139,7 @@ export async function executeTravelPlanningWorkflow(options?: {
       query: "Vienna to Hallstatt train ÖBB Attnang-Puchheim ferry schedule",
       maxResults: 3,
     };
+    options?.signal?.throwIfAborted();
     const searchRes = await reportedConnectorCall("browser.search", "travel_search", searchInput, options?.onToolEvent, () =>
       publicBrowserConnector.executeTool(
         "browser.search",
@@ -158,6 +162,7 @@ export async function executeTravelPlanningWorkflow(options?: {
       }
     }
   } catch (err) {
+    options?.signal?.throwIfAborted();
     console.warn("[TravelWorkflow] Search query fallback to verified links:", err);
   }
 

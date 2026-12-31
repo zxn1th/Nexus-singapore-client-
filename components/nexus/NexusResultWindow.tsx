@@ -27,6 +27,7 @@ import {
   X,
 } from "lucide-react";
 import type { Artifact } from "@/lib/nexus/types";
+import TaskNextStep from "./TaskNextStep";
 import { readBrowserResults } from "./browser-results";
 import { safeHttpUrl } from "@/lib/nexus/tool-routes";
 import ExecutionTerminalTab from "./execution-lab/ExecutionTerminalTab";
@@ -295,12 +296,17 @@ export default function NexusResultWindow({ labEnabled = false }: { labEnabled?:
 
   // Status mapping
   const isFailed = activeResult?.phase === "rejected" || activeResult?.status === "FAILED";
-  const verified = !isFailed && activeResult?.verification?.verified && activeResult.verification.checks.length > 0;
+  const actionLabel = activeResult?.status && !["VERIFIED", "COMPLETED", "FAILED"].includes(activeResult.status)
+    ? activeResult.status.replaceAll("_", " ") : "";
+  const verified = !actionLabel && !isFailed && activeResult?.verification?.verified && activeResult.verification.checks.length > 0;
 
   // Minimized dock state
   if (resultWindowMinimized && activeResult) {
     return (
-      <div
+      <button
+        type="button"
+        autoFocus
+        aria-label="Restore result window"
         className="nexus-floating-dock-pill result-dock-pill"
         onClick={() => setResultWindowMinimized(false)}
         title="Restore Result Window"
@@ -311,7 +317,7 @@ export default function NexusResultWindow({ labEnabled = false }: { labEnabled?:
           {activeResult.label || "Completed Result"}
         </span>
         <Maximize2 size={13} style={{ opacity: 0.7 }} />
-      </div>
+      </button>
     );
   }
 
@@ -336,17 +342,18 @@ export default function NexusResultWindow({ labEnabled = false }: { labEnabled?:
       {/* Header */}
       <header className="nexus-window-header result-window-header" onPointerDown={handleDragPointerDown}>
         <div className="header-identity">
-          <div className={`specialist-avatar ${isFailed ? "avatar-failed" : "avatar-success"}`}>
-            {isFailed ? <ShieldAlert size={17} /> : <FileCheck2 size={17} />}
+          <div className={`specialist-avatar ${isFailed || actionLabel ? "avatar-failed" : "avatar-success"}`}>
+            {isFailed || actionLabel ? <ShieldAlert size={17} /> : <FileCheck2 size={17} />}
           </div>
           <div className="specialist-titles">
             <div className="specialist-name-row">
               <strong className="specialist-name">
                 {activeResult.label || "Task Deliverable Finalized"}
               </strong>
-              <span className={`status-chip ${isFailed ? "chip-failed" : "chip-success"}`}>
+              <span className={`status-chip ${isFailed ? "chip-failed" : actionLabel ? "" : "chip-success"}`}
+                style={actionLabel ? { color: "#f5c477", borderColor: "#f5c477" } : undefined}>
                 <span className="status-indicator-dot" />
-                {isFailed ? "EXECUTION FAILED" : verified ? "CHECKS PASSED" : "COMPLETED"}
+                {actionLabel || (isFailed ? "EXECUTION FAILED" : verified ? "CHECKS PASSED" : "COMPLETED")}
               </span>
             </div>
             <p className="specialist-role">
@@ -461,6 +468,7 @@ export default function NexusResultWindow({ labEnabled = false }: { labEnabled?:
       </>}
       <div style={{ display: !labEnabled || activeTab === "results" ? "flex" : "none", flex: 1, minHeight: 0, overflow: "hidden", flexDirection: "column" }}>
         <div className="nexus-window-body">
+          <TaskNextStep status={activeResult.status} workspaceId={activeResult.workspaceId} />
           {/* Original Directive Intake */}
           <div className="task-objective-card">
             <div className="task-objective-eyebrow">

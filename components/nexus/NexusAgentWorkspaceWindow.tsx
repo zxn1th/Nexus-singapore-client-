@@ -203,7 +203,10 @@ export default function NexusAgentWorkspaceWindow() {
   // If window is minimized, render the compact floating dock pill
   if (agentWorkspaceMinimized && execution) {
     return (
-      <div
+      <button
+        type="button"
+        autoFocus
+        aria-label="Restore agent workspace"
         className="nexus-floating-dock-pill"
         onClick={() => setAgentWorkspaceMinimized(false)}
         title="Restore Agent Floating Workspace"
@@ -215,7 +218,7 @@ export default function NexusAgentWorkspaceWindow() {
         </span>
         <span className="dock-timer">{formattedTimer}</span>
         <Maximize2 size={13} style={{ opacity: 0.7 }} />
-      </div>
+      </button>
     );
   }
 

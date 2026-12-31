@@ -1,3 +1,4 @@
+import { friendlyError, keyLooksLike, type FriendlyError } from "./setup-guide";
 import { prisma } from "../prisma";
 import type { Prisma, LLMProviderType, LLMConnectionStatus, LLMProviderConnection } from "@prisma/client";
 import { encryptApiKey, decryptApiKey, maskApiKey } from "./crypto";
@@ -52,6 +53,7 @@ export interface SaveConnectionInput {
   baseUrl?: string;
   apiKey?: string; // Raw user key to be encrypted
   defaultModel?: string;
+  verifyBeforeSave?: boolean;
   isDefault?: boolean;
   priority?: number;
   models?: Array<{
@@ -73,6 +75,19 @@ export interface ResolvedProviderRuntime {
   providerType: LLMProviderType | "DETERMINISTIC";
   supportsTools: boolean;
   source: "AGENT_OVERRIDE" | "WORKSPACE_DEFAULT" | "USER_DEFAULT" | "SYSTEM_ENV";
+}
+
+export class ProviderVerificationError extends Error {
+  readonly friendly: FriendlyError;
+
+  constructor(result: ConnectionTestResult, providerType: LLMProviderType) {
+    const friendly = providerType === "GEMINI" &&
+      (result.status === "UNREACHABLE" || /HTTP 5\d\d\b/.test(result.error ?? ""))
+      ? { kind: "network" as const, title: "Google did not complete the model test", nextStep: "Choose another model or try again later. Your saved connection is unchanged." }
+      : friendlyError(result, providerType);
+    super(friendly.title);
+    this.friendly = friendly;
+  }
 }
 
 export class ConnectionService {
@@ -135,13 +150,66 @@ export class ConnectionService {
   ): Promise<SafeConnectionViewModel> {
     const normalizedBaseUrl = input.baseUrl
       ? validateAndNormalizeBaseUrl(input.baseUrl, {
-          allowLocalhost: input.providerType === "OLLAMA" || input.providerType === "OPENAI_COMPATIBLE",
+          allowLocalhost: input.providerType === "OLLAMA" || input.providerType === "OPENAI_COMPATIBLE" || input.providerType === "CUSTOM",
         })
       : null;
 
+    // Validate the proposed key and model together, before touching any saved
+    // credentials. Never hold a database transaction open during provider I/O.
+    let verifiedAt: Date | undefined;
+    let expectedVersion: Date | undefined;
+    if (input.verifyBeforeSave) {
+      const apiKey = input.apiKey?.trim();
+      const defaultModel = input.defaultModel?.trim();
+      if (!apiKey || !defaultModel || input.models?.length) {
+        throw new Error("Verification requires a key and one selected model.");
+      }
+      if (input.id) {
+        const current = await prisma.lLMProviderConnection.findFirstOrThrow({
+          where: { id: input.id, workspaceId },
+          select: { updatedAt: true },
+        });
+        expectedVersion = current.updatedAt;
+      }
+      const result = await this.testConnection(workspaceId, {
+        providerType: input.providerType,
+        apiKey,
+        defaultModel,
+        baseUrl: normalizedBaseUrl ?? undefined,
+      });
+      if (!result.success || result.status !== "CONNECTED") {
+        throw new ProviderVerificationError(result, input.providerType);
+      }
+      input = { ...input, defaultModel };
+      verifiedAt = new Date();
+    }
+
+    const saved = await prisma.$transaction((tx) =>
+      this.persistConnection(tx, workspaceId, userId, input, normalizedBaseUrl, verifiedAt, expectedVersion)
+    );
+    if (verifiedAt) trackUsage("ai_ready");
+    return saved;
+  }
+
+  private async persistConnection(
+    tx: Prisma.TransactionClient,
+    workspaceId: string,
+    userId: string | undefined,
+    input: SaveConnectionInput,
+    normalizedBaseUrl: string | null,
+    verifiedAt?: Date,
+    expectedVersion?: Date
+  ): Promise<SafeConnectionViewModel> {
+    const verified = verifiedAt ? {
+      status: "CONNECTED" as const,
+      lastTestedAt: verifiedAt,
+      lastSuccessfulAt: verifiedAt,
+      lastErrorCode: null,
+      lastErrorMessage: null,
+    } : {};
     if (input.isDefault) {
-      await prisma.lLMProviderConnection.updateMany({
-        where: { workspaceId },
+      await tx.lLMProviderConnection.updateMany({
+        where: { workspaceId, isDefault: true, id: input.id ? { not: input.id } : undefined },
         data: { isDefault: false },
       });
     }
@@ -150,19 +218,23 @@ export class ConnectionService {
 
     if (input.id) {
       // Tenant check: ensure connection belongs to this workspace
-      const existing = await prisma.lLMProviderConnection.findFirst({
-        where: { id: input.id, workspaceId },
+      const existing = await tx.lLMProviderConnection.findFirst({
+        where: { id: input.id, workspaceId, updatedAt: expectedVersion },
       });
       if (!existing) {
         throw new Error("Connection not found or unauthorized for this workspace.");
       }
 
+      const changedEndpoint = existing.providerType !== input.providerType || existing.baseUrl !== normalizedBaseUrl;
+      if (changedEndpoint && existing.encryptedApiKey && input.apiKey === undefined) {
+        throw Object.assign(new Error("Enter a new key or clear the old key when changing AI endpoints."), { statusCode: 400 });
+      }
       let encryptedApiKey = existing.encryptedApiKey;
       if (input.apiKey !== undefined) {
         encryptedApiKey = input.apiKey.trim().length > 0 ? encryptApiKey(input.apiKey.trim()) : null;
       }
 
-      connection = await prisma.lLMProviderConnection.update({
+      connection = await tx.lLMProviderConnection.update({
         where: { id: input.id },
         data: {
           name: input.name,
@@ -171,6 +243,11 @@ export class ConnectionService {
           encryptedApiKey,
           isDefault: input.isDefault ?? existing.isDefault,
           priority: input.priority ?? existing.priority,
+          ...((changedEndpoint || input.apiKey !== undefined) && !verifiedAt ? {
+            status: "NOT_CONFIGURED" as const, lastTestedAt: null, lastSuccessfulAt: null,
+            lastErrorCode: null, lastErrorMessage: null,
+          } : {}),
+          ...verified,
           updatedAt: new Date(),
         },
       });
@@ -178,7 +255,7 @@ export class ConnectionService {
       const encryptedApiKey =
         input.apiKey && input.apiKey.trim().length > 0 ? encryptApiKey(input.apiKey.trim()) : null;
 
-      connection = await prisma.lLMProviderConnection.create({
+      connection = await tx.lLMProviderConnection.create({
         data: {
           workspaceId,
           userId: userId || null,
@@ -189,6 +266,7 @@ export class ConnectionService {
           isDefault: input.isDefault ?? false,
           priority: input.priority ?? 0,
           status: "NOT_CONFIGURED",
+          ...verified,
         },
       });
     }
@@ -196,12 +274,12 @@ export class ConnectionService {
     // Save or update model profiles if supplied
     if (input.models && input.models.length > 0) {
       for (const m of input.models) {
-        const existingModel = await prisma.lLMModelProfile.findFirst({
+        const existingModel = await tx.lLMModelProfile.findFirst({
           where: { providerConnectionId: connection.id, modelId: m.modelId },
         });
 
         if (existingModel) {
-          await prisma.lLMModelProfile.update({
+          await tx.lLMModelProfile.update({
             where: { id: existingModel.id },
             data: {
               displayName: m.displayName || m.modelId,
@@ -213,7 +291,7 @@ export class ConnectionService {
             },
           });
         } else {
-          await prisma.lLMModelProfile.create({
+          await tx.lLMModelProfile.create({
             data: {
               providerConnectionId: connection.id,
               modelId: m.modelId,
@@ -230,26 +308,28 @@ export class ConnectionService {
     } else if (input.defaultModel) {
       // The chosen default becomes the connection's only model, so re-saving with a different
       // model (the setup wizard does) can't leave an older profile that callers read as models[0].
-      await prisma.lLMModelProfile.deleteMany({
+      await tx.lLMModelProfile.deleteMany({
         where: { providerConnectionId: connection.id, modelId: { not: input.defaultModel } },
       });
-      const existingModel = await prisma.lLMModelProfile.findFirst({
+      const existingModel = await tx.lLMModelProfile.findFirst({
         where: { providerConnectionId: connection.id, modelId: input.defaultModel },
       });
-      if (!existingModel) {
-        await prisma.lLMModelProfile.create({
+      if (existingModel && verifiedAt && !existingModel.enabled) {
+        await tx.lLMModelProfile.update({ where: { id: existingModel.id }, data: { enabled: true } });
+      } else if (!existingModel) {
+        await tx.lLMModelProfile.create({
           data: {
             providerConnectionId: connection.id,
             modelId: input.defaultModel,
             displayName: input.defaultModel,
-            supportsTools: true,
-            supportsStreaming: true,
+            supportsTools: input.providerType !== "GEMINI",
+            supportsStreaming: input.providerType !== "GEMINI",
           },
         });
       }
     }
 
-    const full = await prisma.lLMProviderConnection.findUniqueOrThrow({
+    const full = await tx.lLMProviderConnection.findUniqueOrThrow({
       where: { id: connection.id },
       include: { models: true },
     });
@@ -318,6 +398,7 @@ export class ConnectionService {
     let baseUrl: string | undefined;
     let defaultModel: string | undefined;
     let connectionId: string | undefined;
+    let testedVersion: Date | undefined;
 
     if (typeof connectionIdOrConfig === "string") {
       connectionId = connectionIdOrConfig;
@@ -332,6 +413,7 @@ export class ConnectionService {
       apiKey = conn.encryptedApiKey ? decryptApiKey(conn.encryptedApiKey) : "";
       baseUrl = conn.baseUrl || undefined;
       defaultModel = conn.models[0]?.modelId;
+      testedVersion = conn.updatedAt;
     } else {
       providerType = connectionIdOrConfig.providerType;
       apiKey = connectionIdOrConfig.apiKey || "";
@@ -350,17 +432,17 @@ export class ConnectionService {
 
     // If connection exists in DB, update status and timestamps
     if (connectionId) {
-      await prisma.lLMProviderConnection.update({
-        where: { id: connectionId },
+      const updated = await prisma.lLMProviderConnection.updateMany({
+        where: { id: connectionId, workspaceId, updatedAt: testedVersion },
         data: {
           status: result.status,
           lastTestedAt: new Date(),
           lastSuccessfulAt: result.success ? new Date() : undefined,
           lastErrorCode: result.status !== "CONNECTED" ? result.status : null,
-          lastErrorMessage: result.error || result.message || null,
+          lastErrorMessage: result.success ? null : result.error || result.message || null,
         },
       });
-      if (result.status === "CONNECTED") trackUsage("ai_ready");
+      if (updated.count && result.status === "CONNECTED") trackUsage("ai_ready");
     }
 
     return result;
@@ -478,7 +560,7 @@ export class ConnectionService {
       const rawUrl = stored.baseUrl?.trim();
       const baseUrl = rawUrl && rawUrl.length > 0 ? rawUrl : undefined;
 
-      if (stored.provider === "gemini" || key.startsWith("AIzaSy")) {
+      if (stored.provider === "gemini" || keyLooksLike("GEMINI", key)) {
         provType = "GEMINI";
       } else if (baseUrl && baseUrl.includes("openrouter.ai")) {
         provType = "OPENROUTER";

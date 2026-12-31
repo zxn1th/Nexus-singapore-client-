@@ -11,7 +11,17 @@
     "install:ci": "node scripts/install-ci.mjs",
     "dev": "next dev --port 3000",
     "build": "prisma generate && next build --webpack",
-    "start": "next start --port 3000",
+    "postbuild": "node scripts/clean-standalone.mjs",
+    "start": "next start --port 3000 --hostname 127.0.0.1",
+    "bind:product": "node scripts/bind-product.mjs",
+    "preflight:hosted": "node --import tsx scripts/hosted.mjs",
+    "start:hosted": "node --import tsx scripts/hosted.mjs --start",
+    "test:customer-work": "node --import tsx scripts/verify-customer-work.mjs",
+    "test:production": "node --import tsx scripts/verify-production.mjs",
+    "test:stripe-subscription": "node --import tsx scripts/verify-stripe-subscription.mjs",
+    "test:stripe-amounts": "node --import tsx scripts/verify-stripe-amounts.mjs",
+    "test:worker-rules": "node --import tsx scripts/verify-worker-rules.mjs",
+    "test:worker-browser": "node --import tsx scripts/verify-worker-audit.mjs",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "db:generate": "prisma generate",
     "typecheck": "tsc --noEmit",
@@ -196,6 +206,7 @@
     "brace-expansion@^1.1.0": "^1.1.22",
     "vinext": {
       "image-size": "^2.4.0"
-    }
+    },
+    "tar": "^8.2.1"
   }
 }

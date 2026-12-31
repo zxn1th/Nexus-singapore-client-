@@ -9,9 +9,6 @@ for Windows, macOS and Linux, built from the `desktop` branch.
 | macOS (Apple Silicon and Intel) | `macos/NEXUS-AI-OS-<version>-mac-arm64.dmg`, `macos/NEXUS-AI-OS-<version>-mac-x64.dmg` (+ `.zip`) | GitHub Actions only |
 | Linux x64 | `linux/NEXUS-AI-OS-<version>-linux-x64.AppImage`, `linux/NEXUS-AI-OS-<version>-linux-x64.deb` | GitHub Actions only |
 
-`BUILD_REPORT.md` next to this file records exactly which builds were produced and tested, with
-checksums and the automated test output. Read it before distributing anything.
-
 ## What the app is
 
 The desktop app is the full NEXUS web application running locally:

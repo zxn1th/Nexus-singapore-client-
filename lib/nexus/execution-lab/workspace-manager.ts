@@ -1,3 +1,4 @@
+import { dataRoot } from "../../storage/data-root";
 import fs from "fs";
 import path from "path";
 import zlib from "zlib";
@@ -7,10 +8,7 @@ export class ExecutionLabWorkspaceManager {
   private baseDir: string;
 
   constructor() {
-    this.baseDir = path.resolve(process.cwd(), "data", "execution-lab");
-    if (!fs.existsSync(this.baseDir)) {
-      fs.mkdirSync(this.baseDir, { recursive: true });
-    }
+    this.baseDir = path.join(dataRoot(), "execution-lab");
   }
 
   /**
@@ -35,7 +33,7 @@ export class ExecutionLabWorkspaceManager {
   ensureWorkspace(workspaceId: string, runId: string): string {
     const root = this.getWorkspaceRoot(workspaceId, runId);
     if (!fs.existsSync(root)) {
-      fs.mkdirSync(root, { recursive: true });
+      fs.mkdirSync(root, { recursive: true, mode: 0o700 });
     }
     return root;
   }

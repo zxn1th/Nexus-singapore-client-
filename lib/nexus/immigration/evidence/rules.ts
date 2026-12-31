@@ -1,6 +1,6 @@
 export type EvidencePage = { page: number; text: string };
 export type EvidenceFact = {
-  field: "name" | "amountCents" | "currency" | "period" | "basis";
+  field: "name" | "amountCents" | "currency" | "period" | "basis" | "expiry";
   value: string;
   page: number;
   excerpt: string;
@@ -40,6 +40,14 @@ export function extractFacts(pages: EvidencePage[], itemLabel = "") {
       if (name && /^[\p{L}\p{M} .'’\-]+$/u.test(name[1]) && /\p{L}/u.test(name[1])) {
         add("name", name[1].trim().replace(/\s+/g, " "));
       }
+      const expiry = /^(?:date of expiry|expir(?:y|ation)(?: date)?|expires(?: on)?|valid until)\s*:\s*(.*)$/.exec(line);
+      if (expiry) {
+        const value = expiry[1];
+        const date = new Date(value);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(date.getTime()) && date.toISOString().startsWith(value)) {
+          add("expiry", value);
+        } else issues.push(`Page ${page} has an unclear expiry date. Check the original.`);
+      }
       const period = /^(?:pay )?period\s*:\s*(.+)$/.exec(line);
       if (period && periodPattern.test(period[1])) add("period", period[1]);
       const basis = /^(?:pay )?basis\s*:\s*((?:monthly |annual |weekly )?(?:basic|base|gross|net))$/.exec(line);
@@ -59,7 +67,7 @@ export function extractFacts(pages: EvidencePage[], itemLabel = "") {
   if (payDocument && PAY_FIELDS.some(field => !facts.some(f => f.field === field))) {
     issues.push("Check the amount, currency, pay period and basis. The document could not be fully read.");
   }
-  for (const field of ["name", ...PAY_FIELDS]) {
+  for (const field of ["name", "expiry", ...PAY_FIELDS]) {
     const values = new Set(facts.filter(f => f.field === field).map(f => normalize(f.value)));
     if (values.size > 1) issues.push(`Several values appear for ${field === "amountCents" ? "the amount" : field}. Review the original.`);
   }
@@ -111,4 +119,19 @@ export function compareEvidence(documents: SourceDocument[], applicantName = "")
     }
   }
   return findings;
+}
+
+// A filename is applicant-controlled. Match only an unambiguous document heading.
+export function documentLabel(pages: EvidencePage[]) {
+  const headings = pages[0]?.text.split(/\r?\n/).slice(0, 8).map(normalize) ?? [];
+  const known = [
+    ["Passport", /^passport(?: details(?: \(illustrative\))?)?$/],
+    ["Employment letter", /^(?:employment letter|letter of employment)$/],
+    ["Payslip", /^pay ?slip$/],
+    ["Name change record", /^name change record$/],
+    ["Previous employment record", /^previous employment record$/],
+    ["Translated document", /^translated document$/],
+  ] as const;
+  const matches = known.filter(([, pattern]) => headings.some(line => pattern.test(line)));
+  return matches.length === 1 ? matches[0][0] : undefined;
 }

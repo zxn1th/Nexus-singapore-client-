@@ -11,6 +11,7 @@ export type NexusEventType =
   | "agent.selected"
   | "agent.started"
   | "agent.completed"
+  | "agent.waiting"
   | "agent.failed"
   | "agent.tools.resolved"
   | "tool.invoking"
@@ -23,6 +24,7 @@ export type NexusEventType =
   | "artifact.generated"
   | "synthesis.started"
   | "command.completed"
+  | "command.waiting"
   | "command.failed";
 
 export interface NexusLifecycleEvent {

@@ -1,3 +1,4 @@
+import { initializationTimeouts, retryInitialization } from "./initialization";
 import type { AgentEntitlement, Prisma } from "@prisma/client";
 import { agentCapabilities, publicAgentSettings, storedAgentSettings } from "./agent-settings";
 import { agentAvailable } from "../nexus/product-profile";
@@ -45,6 +46,10 @@ export function hasActiveAgentAccess(deployment: {
  * Idempotently seeds the official NEXUS agent catalogue definitions into the database.
  */
 export async function seedAgentDefinitions(db = nexusDb): Promise<void> {
+  return retryInitialization(() => syncCatalogue(db));
+}
+
+async function syncCatalogue(db: typeof nexusDb) {
   const combinedCatalogue = [
     ...OFFICIAL_AGENT_CATALOGUE,
     ...MODERN_AGENT_CATALOGUE,
@@ -62,17 +67,22 @@ export async function seedAgentDefinitions(db = nexusDb): Promise<void> {
     });
   }
 
+  const additions: Prisma.AgentDefinitionCreateManyInput[] = [];
   for (const def of combinedCatalogue) {
     const current = existing.get(def.key);
     if (current?.status === "DISABLED" || current?.status === "RETIRED") continue;
     const values = { ...def, capabilities: JSON.stringify(def.capabilities) };
-    if (current && Object.entries(values).every(([key, value]) => current[key as keyof typeof values] === value)) continue;
-    await db.agentDefinition.upsert({
-      where: { key: def.key },
-      create: values,
-      update: values,
+    if (!current) {
+      additions.push(values);
+      continue;
+    }
+    if (Object.entries(values).every(([key, value]) => current[key as keyof typeof values] === value)) continue;
+    await db.agentDefinition.updateMany({
+      where: { key: def.key, status: { notIn: ["DISABLED", "RETIRED"] } },
+      data: values,
     });
   }
+  if (additions.length) await db.agentDefinition.createMany({ data: additions });
 }
 
 /**
@@ -664,7 +674,7 @@ async function provisionMissingAgents(
 
   // Serialize concurrent first loads. A second request sees the first request's
   // rows inside the transaction instead of partially provisioning a duplicate team.
-  return db.$transaction(async tx => {
+  return retryInitialization(() => db.$transaction(async tx => {
     const workspace = await tx.workspace.findFirst({
       where: { id: workspaceId, status: "ACTIVE", members: { some: { userId, status: "ACTIVE", role: { in: ["OWNER", "ADMIN"] } } } },
       select: { type: true },
@@ -672,38 +682,36 @@ async function provisionMissingAgents(
     if (!workspace) return 0;
     const existing = await tx.agentDeployment.findMany({ where: { workspaceId }, select: { agentDefinitionId: true } });
     const deployed = new Set(existing.map(d => d.agentDefinitionId));
-    let added = 0;
-    for (const def of missing) {
-      if (deployed.has(def.id) || (def.workspaceType !== "BOTH" && def.workspaceType !== workspace.type)) continue;
-      const entitlement = await tx.agentEntitlement.upsert({
-        where: { workspaceId_agentDefinitionId: { workspaceId, agentDefinitionId: def.id } },
-        create: {
-          workspaceId,
-          agentDefinitionId: def.id,
-          status: "ACTIVE",
-          source: "CUSTOM_QUOTE",
-          grantedBy,
-          grantedAt: new Date(),
-          startsAt: new Date(),
-          notes: "Included with the NEXUS workforce",
-        },
-        update: {},
+    const eligible = missing.filter(def => !deployed.has(def.id) &&
+      (def.workspaceType === "BOTH" || def.workspaceType === workspace.type));
+    if (!eligible.length) return 0;
+
+    const grants = await tx.agentEntitlement.findMany({
+      where: { workspaceId, agentDefinitionId: { in: eligible.map(def => def.id) } },
+    });
+    const byDefinition = new Map(grants.map(grant => [grant.agentDefinitionId, grant]));
+    const ungranted = eligible.filter(def => !byDefinition.has(def.id));
+    if (ungranted.length) {
+      const now = new Date();
+      const created = await tx.agentEntitlement.createManyAndReturn({
+        data: ungranted.map(def => ({
+          workspaceId, agentDefinitionId: def.id, status: "ACTIVE", source: "CUSTOM_QUOTE",
+          grantedBy, grantedAt: now, startsAt: now, notes: "Included with the NEXUS workforce",
+        })),
       });
-      if (currentEntitlement(entitlement) !== "ACTIVE") continue;
-      await tx.agentDeployment.create({
-        data: {
-          workspaceId,
-          agentDefinitionId: def.id,
-          entitlementId: entitlement.id,
-          deployedById: userId,
-          displayName: def.name,
-          status: "DEPLOYED",
-        },
-      });
-      added++;
+      for (const grant of created) byDefinition.set(grant.agentDefinitionId, grant);
     }
-    return added;
-  });
+    const deployments: Prisma.AgentDeploymentCreateManyInput[] = [];
+    for (const def of eligible) {
+      const grant = byDefinition.get(def.id);
+      if (!grant || currentEntitlement(grant) !== "ACTIVE") continue;
+      deployments.push({
+        workspaceId, agentDefinitionId: def.id, entitlementId: grant.id,
+        deployedById: userId, displayName: def.name, status: "DEPLOYED",
+      });
+    }
+    return deployments.length ? (await tx.agentDeployment.createMany({ data: deployments })).count : 0;
+  }, initializationTimeouts));
 }
 
 /** The phone and workspace tools need names and readiness only. Never query configuration or instructions here. */
@@ -773,7 +781,8 @@ function formatDeploymentViewModel(d: Prisma.AgentDeploymentGetPayload<{ include
     agentDefinitionId: d.agentDefinitionId,
     agentKey: d.agentDefinition.key,
     name: d.agentDefinition.name,
-    displayName: d.displayName,
+    displayName: d.agentDefinition.key === "social_media" && d.displayName === "NEXUS Social Media"
+      ? d.agentDefinition.name : d.displayName,
     role: d.agentDefinition.shortDescription,
     status: d.status,
     category: d.agentDefinition.category,

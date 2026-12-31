@@ -13,7 +13,7 @@ export const GET = (req: Request, ctx: { params: Promise<{ name: string }> }) =>
   handle(req, async () => {
     limit("samples", 140);
     ensure(fixtureMode());
-    await checkSession(prisma, await uploadSession());
+    ensure(!(await checkSession(prisma, await uploadSession())).questionnaire);
     const { name } = await ctx.params;
     const files = syntheticFixtures();
     ensure(Object.hasOwn(files, name));

@@ -38,7 +38,7 @@ export function isProduction(): boolean {
  * In production:
  *   - Rejects empty or invalid URLs
  *   - Strictly rejects localhost, 127.0.0.1, or plain http
- *   - Enforces https://nexusaios.space
+ *   - Requires a bare HTTPS origin, with the canonical origin as default
  */
 export function validateAppUrl(rawUrl?: string): { valid: boolean; error?: string; url?: string } {
   const urlToTest = rawUrl || process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || process.env.APP_ORIGIN;
@@ -54,13 +54,13 @@ export function validateAppUrl(rawUrl?: string): { valid: boolean; error?: strin
       const isLoopback =
         parsed.hostname === "localhost" ||
         parsed.hostname === "127.0.0.1" ||
-        parsed.hostname === "::1" ||
+        parsed.hostname === "[::1]" ||
         parsed.hostname.endsWith(".local");
 
-      if (isLoopback || parsed.protocol === "http:") {
+      if (isLoopback || parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash) {
         return {
           valid: false,
-          error: `[NEXUS CONFIG ERROR] Production APP_URL cannot use insecure or loopback origin "${urlToTest}". Canonical production domain is ${PRODUCTION_ORIGIN}.`,
+          error: `[NEXUS CONFIG ERROR] Production APP_URL cannot use insecure or loopback origin. Canonical production domain is ${PRODUCTION_ORIGIN}.`,
         };
       }
 
@@ -68,7 +68,7 @@ export function validateAppUrl(rawUrl?: string): { valid: boolean; error?: strin
     } catch {
       return {
         valid: false,
-        error: `[NEXUS CONFIG ERROR] Invalid APP_URL format: "${urlToTest}".`,
+        error: `[NEXUS CONFIG ERROR] Invalid APP_URL format.`,
       };
     }
   }

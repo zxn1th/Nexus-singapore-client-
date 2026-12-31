@@ -10,21 +10,7 @@ import WorkspaceSubpageHeader from "@/components/nexus/WorkspaceSubpageHeader";
 import { NexusButton, useNexusToast } from "@/components/nexus/ui";
 import ReelSchedulePanel from "./ReelSchedulePanel";
 
-interface ApprovalAction {
-  id: string;
-  connectorKey: string;
-  toolKey: string;
-  toolName: string;
-  summary: string;
-  input: Record<string, unknown>;
-  status: "PENDING" | "APPROVED" | "REJECTED" | "EXECUTED" | "FAILED" | "EXPIRED";
-  result: unknown;
-  errorMessage: string | null;
-  createdAt: string;
-  decidedAt: string | null;
-  executedAt: string | null;
-  expiresAt: string;
-}
+import type { PendingActionView as ApprovalAction } from "@/lib/nexus/connectors/pending-actions";
 
 const POLL_MS = 15000;
 const IMAGE_KEYS = ["imageUrl", "image_url", "mediaUrl", "media_url", "coverUrl"];
@@ -32,6 +18,8 @@ const IMAGE_KEYS = ["imageUrl", "image_url", "mediaUrl", "media_url", "coverUrl"
 const STATUS_STYLE: Record<ApprovalAction["status"], { label: string; color: string }> = {
   PENDING: { label: "Waiting for you", color: "#fbbf24" },
   APPROVED: { label: "Approved", color: "#38bdf8" },
+  EXECUTING: { label: "Running", color: "#38bdf8" },
+  REVIEW_REQUIRED: { label: "Check with provider", color: "#fbbf24" },
   EXECUTED: { label: "Done", color: "#34d399" },
   FAILED: { label: "Failed", color: "#f87171" },
   REJECTED: { label: "Rejected", color: "#94a3b8" },
@@ -97,7 +85,7 @@ export default function WorkspaceApprovalsClient({ workspace }: { workspace: Wor
     };
   }, [load]);
 
-  async function decide(action: ApprovalAction, decision: "APPROVE" | "REJECT") {
+  async function decide(action: ApprovalAction, decision: "APPROVE" | "REJECT" | "CONFIRM_COMPLETED" | "CONFIRM_FAILED") {
     setBusyId(action.id);
     try {
       const res = await fetch(`/api/workspaces/${workspace.id}/approvals/${action.id}`, {
@@ -108,7 +96,9 @@ export default function WorkspaceApprovalsClient({ workspace }: { workspace: Wor
       const data: { action?: ApprovalAction; error?: string } = await res.json();
       if (!res.ok || !data.action) throw new Error(data.error || "The decision could not be saved.");
       const updated: ApprovalAction = data.action;
-      if (updated.status === "EXECUTED") addToast({ type: "success", title: "Done", description: `${updated.toolName} completed.` });
+      if (decision.startsWith("CONFIRM_")) addToast({ type: "success", title: "Review saved", description: "The outcome was recorded without rerunning the action." });
+      else if (updated.status === "REVIEW_REQUIRED") addToast({ type: "info", title: "Check with provider", description: updated.errorMessage || "The provider outcome is unknown." });
+      else if (updated.status === "EXECUTED") addToast({ type: "success", title: "Done", description: `${updated.toolName} completed.` });
       else if (updated.status === "FAILED") addToast({ type: "error", title: "Approved but it failed", description: updated.errorMessage || "The service did not confirm the action." });
       else if (updated.status === "REJECTED") addToast({ type: "info", title: "Rejected", description: "Nothing was sent or changed." });
     } catch (err) {
@@ -119,8 +109,10 @@ export default function WorkspaceApprovalsClient({ workspace }: { workspace: Wor
     }
   }
 
+  const canDecide = workspace.role === "OWNER" || workspace.role === "ADMIN";
+  const review = actions.filter((a) => a.status === "REVIEW_REQUIRED");
   const pending = actions.filter((a) => a.status === "PENDING");
-  const history = actions.filter((a) => a.status !== "PENDING");
+  const history = actions.filter((a) => a.status !== "PENDING" && a.status !== "REVIEW_REQUIRED");
 
   return (
     <div className="workspace-subpage-layout">
@@ -148,6 +140,27 @@ export default function WorkspaceApprovalsClient({ workspace }: { workspace: Wor
 
         <ReelSchedulePanel workspaceId={workspace.id} />
 
+        {!canDecide && <p>Only owners and administrators can approve actions or confirm outcomes.</p>}
+        {review.map((action) => (
+          <section key={action.id} style={{ padding: "18px", marginBottom: "20px", border: "1px solid #b45309", borderRadius: "12px" }}>
+            <h2 style={{ color: "#fbbf24", fontSize: "16px" }}>Check with provider · {action.toolName}</h2>
+            <p>{action.connectorKey} · {action.decidedAt ? new Date(action.decidedAt).toLocaleString() : action.id}</p>
+            <p>{action.summary}</p>
+            <InputDetails input={action.input} />
+            <p>{action.errorMessage} Confirming only updates this record.</p>
+            {canDecide && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                <NexusButton variant="success" size="sm" disabled={busyId !== null} onClick={() => void decide(action, "CONFIRM_COMPLETED")}>
+                  Confirm completed
+                </NexusButton>
+                <NexusButton variant="danger" size="sm" disabled={busyId !== null} onClick={() => void decide(action, "CONFIRM_FAILED")}>
+                  Confirm failed
+                </NexusButton>
+              </div>
+            )}
+          </section>
+        ))}
+
         <h2 style={{ fontSize: "15px", color: "#e2e8f0", margin: "0 0 12px" }}>Waiting for you ({pending.length})</h2>
         {!loading && pending.length === 0 && (
           <div style={{ color: "#64748b", fontSize: "14px", padding: "20px", border: "1px dashed rgba(255,255,255,0.08)", borderRadius: "12px", marginBottom: "28px" }}>
@@ -164,14 +177,14 @@ export default function WorkspaceApprovalsClient({ workspace }: { workspace: Wor
                     {action.connectorKey} · requested {new Date(action.createdAt).toLocaleString()} · expires {new Date(action.expiresAt).toLocaleString()}
                   </div>
                 </div>
-                <div style={{ display: "flex", gap: "8px", alignItems: "flex-start" }}>
+                {canDecide && <div style={{ display: "flex", gap: "8px", alignItems: "flex-start" }}>
                   <NexusButton variant="danger" size="sm" disabled={busyId !== null} onClick={() => void decide(action, "REJECT")}>
                     Reject
                   </NexusButton>
                   <NexusButton variant="success" size="sm" loading={busyId === action.id} disabled={busyId !== null} onClick={() => void decide(action, "APPROVE")}>
                     Approve & run
                   </NexusButton>
-                </div>
+                </div>}
               </div>
               <p style={{ color: "#cbd5e1", fontSize: "14px", margin: "0 0 12px" }}>{action.summary}</p>
               <InputDetails input={action.input} />
@@ -191,6 +204,7 @@ export default function WorkspaceApprovalsClient({ workspace }: { workspace: Wor
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontSize: "13px", color: "#e2e8f0" }}>
                     <strong>{action.toolName}</strong> · <span style={{ color: style.color }}>{style.label}</span>
+                    {!action.executedAt && (action.status === "EXECUTED" || action.status === "FAILED") && action.result && typeof action.result === "object" && "reviewedAt" in action.result ? " · Confirmed manually" : ""}
                   </div>
                   <div style={{ fontSize: "13px", color: "#94a3b8", wordBreak: "break-word" }}>{action.summary}</div>
                   {action.errorMessage && <div style={{ fontSize: "12px", color: "#f87171", marginTop: "4px" }}>{action.errorMessage}</div>}

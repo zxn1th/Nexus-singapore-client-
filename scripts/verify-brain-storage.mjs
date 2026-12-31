@@ -26,6 +26,15 @@ try {
   const chunks = path.join(dir, "chunks", doc.id + ".json");
   assert.equal(doc.status, "INDEXED");
   assert.equal((await search("Monday"))[0].documentId, doc.id);
+  const { secondBrainSearchTool } = await import("../lib/ai/tools/implementations/second-brain.tool.ts");
+  const query = { query: "Monday" };
+  const { results } = await secondBrainSearchTool.execute({ workspaceId, userId }, query);
+  assert.equal(results[0].title, input.title);
+  const hit = store.getChunks(workspaceId, results[0].documentId)[results[0].chunkIndex];
+  assert.equal(hit.workspaceId, workspaceId);
+  assert.ok(hit.content.includes("Monday"));
+  assert.deepEqual((await secondBrainSearchTool.execute({ workspaceId: "other", userId }, query)).results, []);
+  console.log("PASS document search results resolve to real passages in the correct workspace");
   assert.deepEqual(await store.ingestDocument(input), store.getDocument(workspaceId, doc.id));
   assert.equal(store.listDocuments(workspaceId).length, 1);
   assert.equal(store.getDocument("other", doc.id), null);
