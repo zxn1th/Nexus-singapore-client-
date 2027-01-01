@@ -52,9 +52,9 @@ export function Reminders({detail, ops, local}: Props & {local: boolean}) {
   return <>
     <div className={s.pad}>
       <h2>Reminders</h2>
-      <p>{detail.ksk ? "Nexus sends the initial request and any eligible follow-up to this local test inbox." :
+      <p>{detail.ksk ? "Nexus drafts requests for consultant approval. Approved requests go to the local test inbox." :
         local ? "Preview only until approved. Delivery goes to the local test inbox." : "Check the requested items and link before approval."}</p>
-      {detail.reminders.length === 0 && <p>No reminders yet. Draft one when a required document is missing.</p>}
+      {detail.reminders.length === 0 && <p>No reminders to review.</p>}
     </div>
     {detail.reminders.map(reminder => {
       const payload = {reminderId: reminder.id};
@@ -95,7 +95,10 @@ export function Reminders({detail, ops, local}: Props & {local: boolean}) {
       <div className={s.stack}>
         <p>Copy this link into a separate signed-out browser on this device.</p>
         <CopyLink link={link}/>
-        <button className={s.secondary} onClick={close}>Done</button>
+        <div className={s.actions}>
+          <button className={s.secondary} onClick={close}>Done</button>
+          <a className={s.primary} href={link} target="_blank" rel="noopener noreferrer">Open upload page</a>
+        </div>
       </div>
     </Dialog>}
     {review && <Dialog title="Review delivery" close={close} error={ops.error} busy={ops.busy}>
@@ -119,7 +122,7 @@ export function Reminders({detail, ops, local}: Props & {local: boolean}) {
         if (await ops.run("edit", {text, reminderId: edit.reminder.id, revision: edit.revision})) close();
       }}>
         <label className={s.field}>Message<textarea required rows={8} maxLength={1200} name="text" defaultValue={edit.reminder.text}/></label>
-        <p>Keep the {"{{upload_link}}"} placeholder. An administrator must approve the revised message.</p>
+        <p>Keep the {"{{upload_link}}"} placeholder. The revised message needs a fresh approval.</p>
         <div className={s.actions}><button className={s.primary} disabled={ops.busy}>Save draft</button></div>
       </form>
     </Dialog>}

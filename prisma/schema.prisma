@@ -1847,6 +1847,7 @@ model ReaEvent {
 
 /// Opt-in separate from product profiles. Disabled is the default.
 model ImmigrationSettings {
+  kskTemplates Json?
   workspaceId String @id
   workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
   enabled Boolean @default(false)
@@ -1866,6 +1867,8 @@ model ImmigrationSettingsEvent {
 model ImmigrationCase {
   intakeProfile Json?
   kskVersion String?
+  consultantId String?
+  kskTemplate Json?
   kskDeadline DateTime?
   kskResponse Json?
   kskApprovedPackId String?
@@ -1896,6 +1899,8 @@ model ImmigrationCase {
   grants CaseUploadGrant[]
   reminders CaseReminder[]
   exports CaseExport[]
+  reviewApprovals CaseReviewApproval[]
+  workflowJobs CaseWorkflowJob[]
   events CaseEvent[]
   @@unique([workspaceId,id])
   @@unique([workspaceId,reference])
@@ -2017,6 +2022,7 @@ model CaseReminder {
   recipient String
   sealedLink String?
   deliveryBinding String?
+  workflowStage String?
   itemIds Json
   status String
   channel String
@@ -2054,8 +2060,39 @@ model CaseExport {
   revision Int
   actorId String
   manifest Json
+  approval CaseReviewApproval?
   createdAt DateTime @default(now())
   @@index([workspaceId,caseId,revision])
+}
+model CaseReviewApproval {
+  packId String @id
+  pack CaseExport @relation(fields:[packId],references:[id],onDelete:Cascade)
+  workspaceId String
+  caseId String
+  record ImmigrationCase @relation(fields:[workspaceId,caseId],references:[workspaceId,id],onDelete:Cascade)
+  revision Int
+  approvedBy String
+  approvedAt DateTime @default(now())
+  revokedAt DateTime?
+  @@index([workspaceId,caseId,revision])
+}
+model CaseWorkflowJob {
+  id String @id @default(cuid())
+  workspaceId String
+  caseId String
+  record ImmigrationCase @relation(fields:[workspaceId,caseId],references:[workspaceId,id],onDelete:Cascade)
+  revision Int
+  kind String
+  cycle String @default("")
+  status String @default("PENDING")
+  dueAt DateTime @default(now())
+  leaseUntil DateTime?
+  attempts Int @default(0)
+  lastError String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([workspaceId,caseId,revision,kind,cycle])
+  @@index([status,dueAt])
 }
 model CaseEvent {
   id String @id @default(cuid())

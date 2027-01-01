@@ -11,6 +11,7 @@ type Props = {data: Dashboard; ops: Controls};
 const queues = [
   {label: "Missing documents", icon: CircleDashed, color: "amber", include: (c: CaseSummary) => c.confirmed && c.missing > 0},
   {label: "Needs review", icon: FileSearch, color: "blue", include: (c: CaseSummary) => c.needsReview},
+  {label: "Awaiting approval", icon: FileSearch, color: "blue", include: (c: CaseSummary) => !!c.approvalPending},
   {label: "Ready for review", icon: CheckCheck, color: "green", include: (c: CaseSummary) => c.ready},
 ];
 
@@ -46,7 +47,7 @@ export default function CaseList({data, ops, home}: Props & {home: boolean}) {
         <h1>{home ? "Case overview" : "Cases"}</h1>
         <p>Singapore permanent residence · Individual Employment Pass holders</p>
       </div>
-      {data.admin && <button className={s.primary} onClick={open}><Plus size={18}/>New case</button>}
+      {(data.admin || data.kskDemo) && <button className={s.primary} onClick={open}><Plus size={18}/>New case</button>}
     </div>
     {ops.error && !create && <Alert>{ops.error}</Alert>}
     {home && <div className={s.queues}>
@@ -111,19 +112,19 @@ function NewCase({data, ops, close}: Props & {close: () => void}) {
   const [family, setFamily] = useState(false);
   const [route, setRoute] = useState("EP");
   const [channel, setChannel] = useState("EMAIL");
-  const [ksk, setKsk] = useState(false);
+  const [ksk, setKsk] = useState(!data.admin);
   const demo = data.local && data.cases.length === 0;
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
     await ops.run("create", {reference: form.get("reference"), applicant: form.get("applicant"),
       contact: form.get("contact"), ownerId: form.get("ownerId"), route, channel, family,
-      ...(ksk && {workflow: "ksk-demo"})});
+      ...(ksk && {workflow: "ksk-demo", consultantId: form.get("consultantId"), templateVersion: form.get("templateVersion")})});
   }
   return <Dialog title="New case" close={close} busy={ops.busy} error={ops.error}>
     <form className={s.stack} onSubmit={submit} autoComplete="off">
       {data.local && <p className={s.note}>Use fictional details only. Reminders go to the local test inbox.</p>}
-      {data.kskDemo && <label className={s.check}><input type="checkbox" checked={ksk} onChange={e => {
+      {data.kskDemo && data.admin && <label className={s.check}><input type="checkbox" checked={ksk} onChange={e => {
         setKsk(e.target.checked);
         if (e.target.checked) setChannel("EMAIL");
       }}/>Use automated KSK demo workflow</label>}
@@ -140,9 +141,15 @@ function NewCase({data, ops, close}: Props & {close: () => void}) {
         <label>Application route<select value={route} onChange={e => setRoute(e.target.value)}>
           <option value="EP">Employment Pass · PR</option><option value="OTHER">Other route</option>
         </select></label>
-        <label>Case owner<select name="ownerId" required defaultValue={data.userId}>
+        {data.admin ? <label>Case owner<select name="ownerId" required defaultValue={data.userId}>
           {data.members.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
-        </select></label>
+        </select></label> : <input type="hidden" name="ownerId" value={data.userId}/>}
+        {ksk && <label>Assigned consultant<select name="consultantId" required defaultValue="demo-consultant">
+          {data.members.filter(m => m.admin).map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+        </select></label>}
+        {ksk && <label>Checklist and questionnaire<select name="templateVersion" required>
+          {data.kskTemplates.map(template => <option key={template.version} value={template.version}>{template.label} · {template.version}</option>)}
+        </select></label>}
       </div>
       <label className={s.check}><input type="checkbox" checked={family} onChange={e => setFamily(e.target.checked)}/>Include family members</label>
       {(family || route !== "EP") && <Alert>This checklist only supports individual Employment Pass holders applying for PR.</Alert>}
@@ -156,6 +163,7 @@ function NewCase({data, ops, close}: Props & {close: () => void}) {
 
 export function WorkspaceSettings({data, ops}: Props) {
   const [confirm, setConfirm] = useState(false);
+  const [templateError, setTemplateError] = useState("");
   return <div className={s.stack}>
     <h1>Settings</h1>
     <section className={s.surface}>
@@ -177,6 +185,25 @@ export function WorkspaceSettings({data, ops}: Props) {
         <p>{data.local ? "Local demo. Use only the supplied synthetic documents." : "Integration settings are managed on the server."}</p>
         {[["Document storage", data.storage], ["Upload checks", data.scanner], ["Message delivery", data.delivery]].map(([label, value]) =>
           <div className={s.ruleRow} key={label}><strong>{label}</strong><span>{value}</span></div>)}
+      </div>
+    </section>}
+    {data.canApproveTemplate && <section className={s.surface}>
+      <div className={s.pad}>
+        <h2>KSK templates</h2>
+        <p>{data.kskTemplates.map(template => template.version).join(", ")}</p>
+        <form className={s.stack} onSubmit={async event => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          setTemplateError("");
+          let template: unknown;
+          try { template = JSON.parse(String(new FormData(form).get("template"))); }
+          catch { setTemplateError("Enter a valid JSON template."); return; }
+          if (await ops.run("approve-template", {template})) form.reset();
+        }}>
+          <label className={s.field}>Checklist and questionnaire JSON<textarea name="template" rows={8} maxLength={22000} required/></label>
+          {templateError && <Alert>{templateError}</Alert>}
+          <button className={s.secondary} disabled={ops.busy}>Approve template version</button>
+        </form>
       </div>
     </section>}
     {confirm && <Dialog title={data.enabled ? "Disable immigration?" : "Enable immigration?"}

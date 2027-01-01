@@ -1,0 +1,38 @@
+{
+  "version": "KSK-FICTIONAL-EXAMPLE-1",
+  "declaration": "I confirm that I reviewed the fictional information shown and that my answers are accurate for this rehearsal.",
+  "supportingNote": "Fictional example for the consultant to review against the attached evidence index.",
+  "checklist": [
+    {
+      "label": "Passport",
+      "required": true,
+      "applicable": true,
+      "category": "SUPPORTING",
+      "source": "Fictional KSK workflow example",
+      "checkedAt": "2027-01-01"
+    },
+    {
+      "label": "Employment letter",
+      "required": true,
+      "applicable": true,
+      "category": "SUPPORTING",
+      "source": "Fictional KSK workflow example",
+      "checkedAt": "2027-01-01"
+    },
+    {
+      "label": "Payslip",
+      "required": true,
+      "applicable": true,
+      "category": "SUPPORTING",
+      "source": "Fictional KSK workflow example",
+      "checkedAt": "2027-01-01"
+    }
+  ],
+  "fields": [
+    { "key": "name", "label": "Full name", "evidenceField": "name" },
+    { "key": "employer", "label": "Current employer", "evidenceField": "employer" },
+    { "key": "occupation", "label": "Job title", "evidenceField": "occupation" },
+    { "key": "hasPreviousName", "label": "Used a previous name? Enter Yes or No" },
+    { "key": "previousName", "label": "Previous name", "when": { "field": "hasPreviousName", "equals": "Yes" } }
+  ]
+}

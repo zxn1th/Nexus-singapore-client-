@@ -15,9 +15,12 @@ import {
   type Scope,
   type Tx,
 } from "./policy";
-import { loadCase, outstanding, type RecordData } from "./rules";
+import { currentItems, loadCase, outstanding, type RecordData } from "./rules";
 import { issue } from "./intake";
-import { followUpKsk } from "./ksk-workflow";
+import { kskConsultant, kskWorkflowAvailable, kskPeriod } from "./ksk";
+import { enqueueWorkflow } from "./workflow-jobs";
+import { runCaseWorkflow } from "./workflow";
+
 
 const slot = "{{upload_link}}";
 const sender = () => process.env.NEXUS_CASE_DELIVERY || "inbox";
@@ -41,13 +44,30 @@ function deliveryBinding() {
     ]),
   );
 }
+export type WorkflowStage = "initial" | "follow-up";
+export const reminderItems = (c: RecordData, workflowStage?: string | null) => workflowStage
+  ? currentItems(c).filter(item => item.applicable && item.required && !item.currentId)
+  : outstanding(c);
+
+function workflowRecipient(c: RecordData) {
+  ensure(kskWorkflowAvailable(c.workspaceId) && !!c.kskVersion &&
+    c.channel === "EMAIL" && /@example\.test$/i.test(c.contact), "KSK delivery is restricted to the local test inbox.", 403);
+}
+
+async function canApproveReminder(db: Tx, scope: Scope, userId: string, caseRecord: { consultantId: string | null }, stage?: string | null) {
+  const actor = await caseAccess(db, scope, userId);
+  return stage ? actor.review && userId === (caseRecord.consultantId ?? kskConsultant) : actor.admin;
+}
+
 export async function draft(
   db: Tx,
   scope: Scope,
   c: RecordData,
   userId: string,
+  workflowStage?: WorkflowStage,
 ) {
-  const missing = outstanding(c);
+  if (workflowStage) workflowRecipient(c);
+  const missing = reminderItems(c, workflowStage);
   ensure(
     c.confirmedAt && missing.length,
     "No outstanding required items.",
@@ -63,16 +83,15 @@ export async function draft(
     "Review the existing reminder first.",
     409,
   );
-  if (c.followUpAt) await db.immigrationCase.update({
+  if (!workflowStage && c.followUpAt) await db.immigrationCase.update({
     where: { id: scope.caseId }, data: { followUpAt: null, followUpBy: null },
   });
   const itemIds = missing.map((i) => i.id);
-  const { grant, link } = await issue(db, c, userId, itemIds);
-  const text =
-    "Please upload the following outstanding documents for review: " +
-    missing.map((i) => i.label).join(", ") +
-    ". Use your private upload link within one hour: " +
-    slot;
+  const { grant, link } = await issue(db, c, userId, itemIds, false, workflowStage ? new Date(Date.now() + kskPeriod) : undefined);
+  const labels = missing.map(i => i.label).join(", ");
+  const text = workflowStage
+    ? `${workflowStage === "initial" ? "Please upload" : "Following up on"} ${labels}. Use your private upload link: ${slot}`
+    : `Please upload the following outstanding documents for review: ${labels}. Use your private upload link within one hour: ${slot}`;
   await db.caseReminder.create({
     data: {
       ...scope,
@@ -85,6 +104,7 @@ export async function draft(
       sealedLink: encryptSecret(link),
       deliveryBinding: deliveryBinding(),
       status: "DRAFT",
+      workflowStage,
     },
   });
   await recordEvent(db, scope, userId, "Prepared a reminder for approval.");
@@ -145,6 +165,7 @@ async function valid(db: Tx, id: string) {
   });
   const scope = { workspaceId: r.workspaceId, caseId: r.caseId };
   const c = r.record;
+  if (r.workflowStage) workflowRecipient(c);
   const link = decryptSecretStrict(r.sealedLink);
   ensure(
     r.deliveryBinding === deliveryBinding() &&
@@ -156,7 +177,7 @@ async function valid(db: Tx, id: string) {
       !r.grant.revokedAt &&
       r.grant.expiresAt.getTime() > Date.now() + 5000 &&
       JSON.stringify(r.itemIds) ===
-        JSON.stringify(outstanding(c).map((i) => i.id)) &&
+        JSON.stringify(reminderItems(c, r.workflowStage).map((i) => i.id)) &&
       JSON.stringify(r.itemIds) === JSON.stringify(r.grant.itemIds) &&
       link?.startsWith(caseOrigin() + "/intake#") &&
       hash(link.split("#")[1]) === r.grant.verifier,
@@ -164,7 +185,7 @@ async function valid(db: Tx, id: string) {
     409,
   );
   ensure((await caseAccess(db, scope, r.grant.issuedBy)).prepare);
-  if (r.approvedBy) ensure((await caseAccess(db, scope, r.approvedBy)).admin);
+  if (r.approvedBy) ensure(await canApproveReminder(db, scope, r.approvedBy, c, r.workflowStage));
   return { r, scope, link: link! };
 }
 export async function decide(
@@ -176,10 +197,11 @@ export async function decide(
   text?: string,
 ) {
   const actor = await caseAccess(db, scope, userId);
-  const r = await db.caseReminder.findFirst({ where: { ...scope, id } });
+  const r = await db.caseReminder.findFirst({ where: { ...scope, id }, include: { record: { select: { consultantId: true } } } });
   ensure(r);
+  const canApprove = await canApproveReminder(db, scope, userId, r.record, r.workflowStage);
   if (action === "reconcile") {
-    ensure(actor.admin);
+    ensure(canApprove);
     ensure(
       text && !/https?:|www\.|\/intake#|[A-Za-z0-9_-]{43,}/i.test(text),
       "Describe the evidence you checked without links or credentials.",
@@ -207,10 +229,10 @@ export async function decide(
   const approving = action === "approve" || action === "retry";
   ensure(
     action === "cancel"
-      ? actor.prepare || actor.admin
+      ? actor.prepare || canApprove
       : action === "edit"
         ? actor.prepare
-        : actor.admin,
+        : canApprove,
   );
   ensure(
     action === "cancel"
@@ -263,6 +285,7 @@ export async function decide(
         itemIds: r.itemIds as string[],
         sealedLink: r.sealedLink,
         deliveryBinding: r.deliveryBinding,
+        workflowStage: r.workflowStage,
       },
     });
   } else {
@@ -428,7 +451,7 @@ async function dispatch(
         where: { id },
         data: {
           status: "DELIVERED",
-          sealedLink: null,
+          sealedLink: r.workflowStage ? r.sealedLink : null,
           leaseUntil: null,
           error: null,
         },
@@ -437,6 +460,23 @@ async function dispatch(
         where: { id: attempt.id },
         data: { status: "DELIVERED" },
       });
+      if (r.workflowStage) {
+        const receipt = await db.caseDeliveryEvent.findFirstOrThrow({
+          where: { reminderId: id, status: "TEST_INBOX" }, select: { createdAt: true },
+        });
+        const deadline = new Date(receipt.createdAt.getTime() + kskPeriod);
+        await db.caseUploadGrant.update({
+          where: { id: r.grantId },
+          data: { expiresAt: new Date(deadline.getTime() + (r.workflowStage === "initial" ? kskPeriod : 0)) },
+        });
+        if (r.workflowStage === "initial") {
+          await db.immigrationCase.update({
+            where: { id: scope.caseId }, data: { kskDeadline: deadline, followUpAt: deadline, followUpBy: r.approvedBy },
+          });
+          await enqueueWorkflow(db, scope, r.revision, "FOLLOWUP_DUE", deadline);
+          await recordEvent(db, scope, "system", "Scheduled the outstanding document check 48 hours after the test inbox receipt.");
+        }
+      }
       await recordEvent(
         db,
         scope,
@@ -497,7 +537,7 @@ async function dispatch(
 // A scheduled draft never confers approval or authorizes a provider call.
 async function prepareScheduled(now: Date) {
   const due = await prisma.immigrationCase.findMany({
-    where: { followUpAt: { lte: now } },
+    where: { kskVersion: null, followUpAt: { lte: now } },
     select: { id: true, workspaceId: true, followUpAt: true, followUpBy: true },
     orderBy: { followUpAt: "asc" }, take: 20,
   });
@@ -514,8 +554,7 @@ async function prepareScheduled(now: Date) {
         const record = await db.immigrationCase.findUniqueOrThrow({
           where: { id: row.id }, include: loadCase,
         });
-        if (record.kskVersion) await followUpKsk(db, record, now);
-        else await draft(db, scope, record, actor);
+        await draft(db, scope, record, actor);
       } catch (error) {
         if (!(error instanceof CaseError)) throw error;
         await recordEvent(db, scope, "system", "Skipped scheduled draft. Check access, outstanding items and existing reminders.");
@@ -527,9 +566,10 @@ async function prepareScheduled(now: Date) {
 export async function runOutbox(
   transport: typeof fetch = fetch,
   writeReceipt: InboxWriter = writeInbox,
+  now = new Date(),
 ) {
   if (!pilotOn()) return;
-  const now = new Date();
+  await runCaseWorkflow(now);
   await prepareScheduled(now);
   // An interrupted write never becomes evidence. The same operation can reconcile its object.
   const abandoned = await prisma.caseUpload.findMany({

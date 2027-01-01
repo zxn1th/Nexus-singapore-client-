@@ -20,7 +20,11 @@ import {
 } from "./evidence";
 import { currentItems, summary, loadCase, packMatchesOrigin, type RecordData } from "./rules";
 import type { Finding } from "./types";
-import { kskDeclaration, kskFields, kskResponseFor } from "./ksk";
+import { requireReviewApproval } from "./review-approval";
+import { caseTemplate, kskFields, kskResponseFor } from "./ksk";
+
+import { coverLetter } from "./cover-letter";
+import { activeKskFields } from "./ksk-template";
 
 export async function original(doc: CaseDocument) {
   ensure(
@@ -100,13 +104,16 @@ function manifest(c: RecordData, actorId: string) {
         })),
       })),
   );
-  const resolutions = c.findings.map((f) => ({
+  const included = new Set(documents.map(doc => doc.id));
+  const resolutions = c.findings.filter(f =>
+    (f.sources as Finding["sources"]).some(source => included.has(source.documentId))
+  ).map((f) => ({
     kind: f.kind,
     message: f.message,
     reason: f.reason,
     reviewer: f.resolvedBy,
     at: f.resolvedAt?.toISOString() ?? null,
-    sources: (f.sources as Finding["sources"]).map((s) => ({
+    sources: (f.sources as Finding["sources"]).filter(source => included.has(source.documentId)).map((s) => ({
       ...s,
       version:
         c.items.flatMap((i) => i.documents).find((d) => d.id === s.documentId)
@@ -124,7 +131,11 @@ function manifest(c: RecordData, actorId: string) {
       category,
     }),
   );
+  const template = caseTemplate(c.kskTemplate);
+  const response = kskResponseFor(c.kskResponse, currentItems(c));
+  const fields = activeKskFields(kskFields(currentItems(c), c.applicant, template), response?.answers ?? {}, response?.corrections ?? {});
   return {
+    manifestVersion: 2,
     reference: c.reference,
     applicant: c.applicant,
     profile: c.intakeProfile,
@@ -136,11 +147,11 @@ function manifest(c: RecordData, actorId: string) {
     checklist,
     documents,
     resolutions,
-    ...(c.kskVersion && { ksk: {
+    ...(c.kskVersion && { supportingNote: template.supportingNote ?? "", ksk: {
       version: c.kskVersion,
-      declaration: kskDeclaration,
-      client: kskResponseFor(c.kskResponse, currentItems(c)),
-      fields: kskFields(currentItems(c), c.applicant).map(field => ({
+      declaration: template.declaration,
+      client: response,
+      fields: fields.map(field => ({
         ...field, sources: field.sources.map(source => ({ ...source, citation: url + source.documentId + "?page=" + source.page })),
       })),
     } }),
@@ -173,8 +184,7 @@ export async function createPack(
     db,
     scope,
     userId,
-    c.kskVersion ? `Prepared the synthetic KSK review pack automatically for revision ${c.revision}.`
-      : "Exported review pack for revision " + c.revision + ".",
+    "Prepared review pack draft for revision " + c.revision + ".",
   );
   return pack.id;
 }
@@ -194,6 +204,7 @@ export async function downloadPack(
       pack.revision === pack.record.revision &&
       summary(pack.record).ready,
   );
+  const approval = await requireReviewApproval(prisma, scope, pack.revision, pack.id);
   const m = pack.manifest as ReturnType<typeof manifest>;
   ensure(
     packMatchesOrigin(pack.manifest),
@@ -244,25 +255,21 @@ export async function downloadPack(
     "OPTIONAL ITEMS",
     ...m.nonblocking,
   );
-  const letter = [
-    ...(watermark ? [watermark] : []),
-    "DRAFT · Consultant review required", "",
-    "Re: " + m.applicant + " · " + m.reference,
-    "Singapore permanent residence application", "",
-    "Dear Reviewing Officer,", "",
-    "Please find the supporting documents for " + m.applicant + " listed below.",
-    "The documents relate to an individual Employment Pass holder’s application for permanent residence.", "",
-    ...m.documents.map((doc, index) => (index + 1) + ". " + doc.item),
-    "", "Please contact [consultant contact] if you need any further information.",
-    "", "Yours faithfully,", "[Consultant name and firm]",
-  ];
+  await prisma.$transaction(async db => {
+    ensure((await caseAccess(db, scope, userId)).review);
+    const latest = await db.immigrationCase.findUnique({
+      where: { workspaceId_id: { workspaceId, id: pack.caseId } }, include: loadCase,
+    });
+    ensure(latest?.revision === pack.revision && summary(latest).ready, "Case evidence changed. Review the current revision.", 409);
+    await requireReviewApproval(db, scope, pack.revision, pack.id);
+  });
   return {
     revision: m.revision,
     bytes: zip([
       { path: "INDEX.txt", content: index.join("\n") },
-      { path: "cover-letter.txt", content: letter.join("\n") },
+      { path: "cover-letter.txt", content: coverLetter(m) },
       { path: "draft.txt", content: draft.join("\n") },
-      { path: "evidence.json", content: JSON.stringify(m, null, 2) },
+      { path: "evidence.json", content: JSON.stringify({ ...m, approval: { approvedBy: approval.approvedBy, approvedAt: approval.approvedAt.toISOString(), revision: approval.revision } }, null, 2) },
     ]),
   };
 }

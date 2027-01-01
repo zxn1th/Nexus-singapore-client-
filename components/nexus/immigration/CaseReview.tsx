@@ -121,7 +121,7 @@ export default function CaseReview({data, detail: c, ops}: Props) {
               {item.uploadStatus === "PENDING" && <p role="status">Checking storage. Verification is paused until storage is confirmed.</p>}
               {item.uploadStatus === "FAILED" && <Alert>
                 Storage could not be confirmed. Check access, then retry the same file on the upload page.
-                {c.canPrepare && <div><button className={s.inlineLink} disabled={ops.busy} onClick={async () => {
+                {c.canPrepare && !c.ksk && <div><button className={s.inlineLink} disabled={ops.busy} onClick={async () => {
                   const result = await ops.run("link", {itemIds:[item.id]});
                   if (result?.link) open({type:"link", link:result.link});
                 }}>Create retry link for {item.label}</button></div>}
@@ -197,9 +197,10 @@ export default function CaseReview({data, detail: c, ops}: Props) {
                 <strong>{field.label}</strong>
                 <p>{field.status === "conflict" ? "Conflicting evidence · Review the cited pages" :
                   field.value ?? c.ksk?.answers[field.key] ?? "Awaiting applicant answer"}</p>
+                {c.ksk?.corrections[field.key] && <p>Applicant correction · {c.ksk.corrections[field.key]}</p>}
                 {field.status === "missing" && c.ksk?.answers[field.key] && <span className={s.hint}>Applicant supplied</span>}
                 {field.sources.map((source, index) => <button className={s.source} key={index} onClick={() => preview(source.documentId, source.page)}>
-                  <span>{source.label} · v{source.version} · Page {source.page}</span><strong>{source.excerpt}</strong>
+                  <span>{source.label} · v{source.version} · Page {source.page}{source.method === "LOCAL_OCR" && ` · ${Math.round(source.confidence * 100)}% OCR confidence`}</span><strong>{source.excerpt}</strong>
                 </button>)}
               </div>)}
               <p className={s.hint}>{c.ksk.declaredAt ? `Client declaration received ${dateTime(c.ksk.declaredAt)} SGT` : "Awaiting client declaration"}</p>
@@ -256,22 +257,39 @@ export default function CaseReview({data, detail: c, ops}: Props) {
 
           </div>
         </section>
+        {c.workflow.length > 0 && <section className={s.surface}>
+          <div className={s.pad}>
+            <h3>Workflow tasks</h3>
+            {c.workflow.map(job => <div className={s.lineItem} key={job.id}>
+              <strong>{job.label}</strong>
+              <p>{job.status === "RUNNING" ? "In progress" : job.status === "FAILED" ? "Needs attention" : `Scheduled for ${dateTime(job.dueAt)} SGT`}</p>
+              {job.lastError && <p>{job.lastError}</p>}
+              {job.status === "FAILED" && <button className={s.secondary} disabled={ops.busy}
+                onClick={() => ops.run("retry-workflow", {jobId: job.id})}>Retry task</button>}
+            </div>)}
+          </div>
+        </section>}
         <section className={s.surface}>
           <div className={s.pad}>
             <div className={s.inline}><FileCheck2 size={18}/><h3>Review pack</h3></div>
             <p>{c.ready ? "Includes a draft cover letter, document index, source references and verified facts for consultant review." :
               "Verify all required documents and resolve blocking issues to export."}</p>
-            {c.canReview && (c.packId && c.ready ?
-              <a className={s.primary} href={ops.base + "/packs/" + encodeURIComponent(c.packId)} download><Download size={16}/>Download review pack</a> :
-              <button className={s.secondary} disabled={!c.ready || ops.busy} onClick={() => ops.run("export")}>
-                <Download size={16}/>{c.ksk ? "Prepare current review pack" : "Export review pack"}
-              </button>)}
-            {c.ksk && <div className={s.stackSmall}>
-              <p className={s.hint}>Nexus prepares the pack after verification, findings resolution and client confirmation.</p>
-              {c.ksk.signedOffAt ? <p role="status">Priya approved revision {c.revision} · {dateTime(c.ksk.signedOffAt)} SGT</p> :
-                c.ksk.canSignOff && c.packId ? <button className={s.primary} disabled={ops.busy}
-                  onClick={() => ops.run("ksk-sign-off", {packId: c.packId})}>Approve review pack as Priya</button> : null}
-            </div>}
+            {c.draftPackId && <p className={s.hint}>Draft for revision {c.revision} · {c.verified} required documents verified</p>}
+            {c.coverLetterDraft && <details className={s.stackSmall}>
+              <summary>Preview cover letter and evidence index</summary>
+              <p className={s.message}>{c.coverLetterDraft}</p>
+              <ul>{relevant.flatMap(item => item.documents.filter(doc => doc.current && doc.verifiedAt).map(doc =>
+                <li key={doc.id}><button className={s.inlineLink} onClick={() => preview(doc.id, 1)}>{item.label} · v{doc.version}</button></li>
+              ))}</ul>
+            </details>}
+            {c.canReview && !c.draftPackId && !c.ksk && <button className={s.secondary} disabled={!c.ready || ops.busy}
+              onClick={() => ops.run("prepare-pack")}>Prepare review pack draft</button>}
+            {c.canSignOff && c.draftPackId && <button className={s.primary} disabled={ops.busy}
+              onClick={() => ops.run("approve-pack", {packId: c.draftPackId})}>Approve review pack</button>}
+            {c.signedOffAt && <p role="status">{c.signedOffBy} approved revision {c.revision} · {dateTime(c.signedOffAt)} SGT</p>}
+            {c.packId && <a className={s.primary} href={ops.base + "/packs/" + encodeURIComponent(c.packId)} download>
+              <Download size={16}/>Download review pack</a>}
+            {c.ksk && !c.draftPackId && <p className={s.hint}>Nexus prepares the draft after verification, findings review and applicant confirmation.</p>}
           </div>
         </section>
         <section className={s.surface}>
@@ -284,7 +302,7 @@ export default function CaseReview({data, detail: c, ops}: Props) {
               {(c.canPrepare || c.canApprove) && !grant.revoked && !grant.expired && <button className={s.inlineLink} disabled={ops.busy}
                 onClick={() => ops.run("revoke", {grantId: grant.id})}>Revoke</button>}
             </div>)}
-            {c.ksk && c.canPrepare && <button className={s.inlineLink} disabled={ops.busy} onClick={async () => {
+            {c.ksk && c.canApprove && c.reminders.some(reminder => reminder.testInbox) && <button className={s.inlineLink} disabled={ops.busy} onClick={async () => {
               const result = await ops.run("ksk-renew-link");
               if (result?.link) open({type:"link", link:result.link});
             }}>Issue replacement demo link</button>}

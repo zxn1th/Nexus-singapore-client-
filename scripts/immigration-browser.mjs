@@ -187,7 +187,7 @@ async function journey(browser, env) {
   check("cancel stale draft and inspect both source pages");
   await click(staff, "Refresh workspace");
   await text(staff,"Cancelled");
-  assert.ok(await button(staff, "Export review pack").isDisabled());
+  assert.ok(await button(staff, "Prepare review pack draft").isDisabled());
   await click(staff,"Show discrepancies");
   await snapshot(staff,"findings");
   for (const [label, amount, page] of [["Employment letter","6,500",2], ["Payslip","6,000",1]]) {
@@ -231,7 +231,13 @@ async function journey(browser, env) {
   await row.first().waitFor();
   assert.equal(await row.count(),1);
   await row.click();
-  await click(staff,"Export review pack");
+  await click(staff,"Prepare review pack draft");
+  assert.equal(await staff.getByRole("link", exact("Download review pack")).count(), 0);
+  const current = await staff.request.get(`/api/workspaces/demo-consultancy/immigration?caseId=${new URL(staff.url()).pathname.split("/").at(-1)}`);
+  const currentData = await current.json();
+  const beforeApproval = await staff.request.get(`/api/workspaces/demo-consultancy/immigration/packs/${currentData.selected.draftPackId}`);
+  assert.equal(beforeApproval.status(), 409);
+  await click(staff, "Approve review pack");
   const packPath = await staff.getByRole("link", exact("Download review pack")).getAttribute("href");
   const pack = unpack(await downloadBytes(staff, "Download review pack"));
   assert.ok(pack.get("INDEX.txt").includes("DEMO-001"));
@@ -267,7 +273,7 @@ async function journey(browser, env) {
   await click(staff, "History");
   await text(staff, "Received Payslip v2 for review.");
   await text(staff, "Resolved a finding with a recorded decision.");
-  await staff.getByText(/^Exported review pack for revision \d+\.$/).waitFor();
+  await staff.getByText(/^Approved the review pack for revision \d+\.$/).waitFor();
   await click(staff, "Documents");
   await portal.goto("/intake");
   await upload(portal,"Passport","different-name.pdf");
@@ -282,7 +288,7 @@ async function journey(browser, env) {
   await portal.getByText("Earlier version restored for review.").waitFor();
   await click(staff, "Refresh workspace");
   await button(staff,"Preview Payslip · v1").waitFor();
-  assert.ok(await button(staff,"Export review pack").isDisabled());
+  assert.ok(await button(staff,"Prepare review pack draft").isDisabled());
   assert.ok([403,404,409].includes((await staff.request.get(packPath)).status()));
   await staff.getByRole("link", exact("Home")).click();
   await staff.getByRole("button",{name:/Ready for review\s*0/}).click();
@@ -381,6 +387,10 @@ async function journey(browser, env) {
   await click(dialog, "Create case");
   await staff.waitForURL(url => url.pathname.startsWith(home + "/"));
   await click(staff, "Open test inbox");
+  await text(staff, "Draft");
+  assert.equal(await staff.getByText("Delivered to test inbox", {exact:true}).count(), 0);
+  await snapshot(staff, "ksk-initial-awaiting-approval");
+  await click(staff, "Approve for test inbox");
   await text(staff, "Delivered to test inbox");
   await click(staff, "View test inbox upload link");
   const kskLink = await dialog.getByLabel("Upload link").inputValue();
@@ -390,13 +400,15 @@ async function journey(browser, env) {
   await upload(portal, "Employment letter", "profile-letter.pdf");
   await text(portal, "Example Studio");
   await text(portal, "Designer");
+  await snapshot(portal, "ksk-evidence-prefill");
 
-  check("send one due KSK follow-up for the remaining payslip");
+  check("draft one due KSK follow-up for the remaining payslip");
   const kskCaseId = new URL(staff.url()).pathname.split("/").at(-1);
-  await env.withDisposableDb(db => db.immigrationCase.update({ where: { id: kskCaseId }, data: { followUpAt: new Date(0) } }));
+  await env.withDisposableDb(db => db.caseWorkflowJob.updateMany({ where: { caseId: kskCaseId, kind: "FOLLOWUP_DUE", status: "PENDING" }, data: { dueAt: new Date(0) } }));
   const followUp = staff.getByText(/^Following up on Payslip\./);
   await followUp.waitFor();
-  assert.equal(await staff.getByText("Delivered to test inbox", {exact:true}).count(), 2);
+  assert.equal(await staff.getByText("Delivered to test inbox", {exact:true}).count(), 1);
+  await snapshot(staff, "ksk-follow-up-awaiting-approval");
 
   check("confirm only missing KSK answers and review the automatically prepared pack");
   await upload(portal, "Payslip", "corrected-payslip.pdf");
@@ -411,15 +423,18 @@ async function journey(browser, env) {
     await click(staff, "Verify " + label);
     await text(staff, ++kskVerified + "/3");
   }
+  await button(staff, "Approve review pack").waitFor();
+  assert.equal(await staff.getByRole("link", exact("Download review pack")).count(), 0);
+  await snapshot(staff, "ksk-review-pack-awaiting-approval");
+  await click(staff, "Approve review pack");
   const kskPack = unpack(await downloadBytes(staff, "Download review pack"));
   assert.match(kskPack.get("INDEX.txt"), /SYNTHETIC KSK DEMO/);
   const kskEvidence = JSON.parse(kskPack.get("evidence.json")).ksk;
   assert.equal(kskEvidence.client.answers.previousName, "None");
   assert.match(kskEvidence.fields.find(field => field.key === "employer").sources[0].citation, /\?page=1$/);
-  await click(staff, "Approve review pack as Priya");
-  await staff.getByText(/^Priya approved revision /).waitFor();
+  await staff.getByText(/^Priya Lim approved revision /).waitFor();
   await click(staff, "History");
-  await staff.getByText(/^Recorded final consultant approval for KSK case revision /).waitFor();
+  await staff.getByText(/^Approved the review pack for revision /).waitFor();
   await text(staff, "Stopped KSK reminders because all required documents were received.");
 
   check("sign out");

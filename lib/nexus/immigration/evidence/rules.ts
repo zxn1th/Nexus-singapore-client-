@@ -1,6 +1,9 @@
-export type EvidencePage = { page: number; text: string };
+import { documentSpecificFields, identityFields } from "./document-fields";
+import { reliableOcrConfidence } from "./field-map";
+
+export type EvidencePage = { page: number; text: string; method?: "LOCAL_OCR"; confidence?: number };
 export type EvidenceFact = {
-  field: "name" | "employer" | "occupation" | "amountCents" | "currency" | "period" | "basis" | "expiry";
+  field: "name" | "employer" | "occupation" | "amountCents" | "currency" | "period" | "basis" | "expiry" | typeof identityFields[number];
   value: string;
   page: number;
   excerpt: string;
@@ -22,9 +25,14 @@ export function extractFacts(pages: EvidencePage[], itemLabel = "") {
   const facts: EvidenceFact[] = [];
   const issues: string[] = [];
   let payDocument = /\b(?:pay\s*slip|employment letter)\b/i.test(itemLabel);
-  for (const { page, text } of pages) {
+  const kind = itemLabel || documentLabel(pages) || "";
+  for (const { page, text, method, confidence } of pages) {
     if (!/[\p{L}\p{N}]{2}/u.test(text)) {
       issues.push(`Page ${page} has no readable text. Check the original or request a clearer copy.`);
+      continue;
+    }
+    if (method === "LOCAL_OCR" && (confidence ?? 0) < reliableOcrConfidence) {
+      issues.push(`Page ${page} has low OCR confidence. Compare it with the original before using it.`);
       continue;
     }
     if (/\b(?:pay\s*slip|employment letter|pay period|pay basis|salary schedule)\b/i.test(text)) payDocument = true;
@@ -34,15 +42,19 @@ export function extractFacts(pages: EvidencePage[], itemLabel = "") {
       const line = normalize(excerpt);
       const add = (field: EvidenceFact["field"], value: string) => {
         if (facts.length >= 100) throw new Error("Too many evidence fields. Provide a shorter document.");
-        facts.push({ field, value, page, excerpt, method: "PDF_TEXT", confidence: 0.95 });
+        facts.push({ field, value, page, excerpt, method: method ?? "PDF_TEXT", confidence: confidence ?? 1 });
       };
+      for (const field of documentSpecificFields(kind, excerpt)) {
+        if (field.value) add(field.field, field.value);
+        else issues.push(`Page ${page} has an unclear ${field.field}. Check the original.`);
+      }
       const name = /^(?:(?:employee|applicant|full) )?name\s*:\s*(.{1,120})$/i.exec(excerpt);
       if (name && /^[\p{L}\p{M} .'’\-]+$/u.test(name[1]) && /\p{L}/u.test(name[1])) {
         add("name", name[1].trim().replace(/\s+/g, " "));
       }
-      const work = /^(employer|job title)\s*:\s*([^\p{Cc}\p{Cf}<>]{2,120})$/iu.exec(excerpt);
+      const work = /^(employer|company name|job title|designation)\s*:\s*([^\p{Cc}\p{Cf}<>]{2,120})$/iu.exec(excerpt);
       if (work && /\p{L}/u.test(work[2])) {
-        add(work[1].toLowerCase() === "employer" ? "employer" : "occupation", work[2].trim().replace(/\s+/g, " "));
+        add(/^(?:employer|company name)$/i.test(work[1]) ? "employer" : "occupation", work[2].trim().replace(/\s+/g, " "));
       }
       const expiry = /^(?:date of expiry|expir(?:y|ation)(?: date)?|expires(?: on)?|valid until)\s*:\s*(.*)$/.exec(line);
       if (expiry) {
@@ -52,7 +64,7 @@ export function extractFacts(pages: EvidencePage[], itemLabel = "") {
           add("expiry", value);
         } else issues.push(`Page ${page} has an unclear expiry date. Check the original.`);
       }
-      const period = /^(?:pay )?period\s*:\s*(.+)$/.exec(line);
+      const period = /^(?:pay |salary )?period\s*:\s*(.+)$/.exec(line);
       if (period && periodPattern.test(period[1])) add("period", period[1]);
       const basis = /^(?:pay )?basis\s*:\s*((?:monthly |annual |weekly )?(?:basic|base|gross|net))$/.exec(line);
       if (basis) add("basis", basis[1]);
@@ -71,7 +83,7 @@ export function extractFacts(pages: EvidencePage[], itemLabel = "") {
   if (payDocument && PAY_FIELDS.some(field => !facts.some(f => f.field === field))) {
     issues.push("Check the amount, currency, pay period and basis. The document could not be fully read.");
   }
-  for (const field of ["name", "expiry", ...PAY_FIELDS]) {
+  for (const field of ["name", "expiry", ...identityFields, ...PAY_FIELDS]) {
     const values = new Set(facts.filter(f => f.field === field).map(f => normalize(f.value)));
     if (values.size > 1) issues.push(`Several values appear for ${field === "amountCents" ? "the amount" : field}. Review the original.`);
   }

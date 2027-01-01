@@ -25,6 +25,7 @@ export type CaseSummary = {
   expiredItems: string[];
   needsReview: boolean;
   ready: boolean;
+  approvalPending?: boolean;
   nextAction: string;
   updatedAt: string;
 };
@@ -101,15 +102,21 @@ export type CaseDetail = CaseSummary & {
   }[];
   assignments: { userId: string; role: Assignment; name: string }[];
   packId: string | null;
+  draftPackId: string | null;
+  coverLetterDraft: string | null;
+  canSignOff: boolean;
+  signedOffAt: string | null;
+  signedOffBy: string | null;
+  workflow: { id: string; label: string; status: string; dueAt: string; lastError: string | null }[];
+
   ksk: {
     version: string;
     deadline: string | null;
     declaration: string;
     fields: import("./ksk").KskField[];
     answers: Record<string, string>;
+    corrections: Record<string, string>;
     declaredAt: string | null;
-    canSignOff: boolean;
-    signedOffAt: string | null;
   } | null;
 };
 export type Dashboard = {
@@ -121,6 +128,8 @@ export type Dashboard = {
   enabled: boolean;
   local: boolean;
   kskDemo?: boolean;
+  canApproveTemplate: boolean;
+  kskTemplates: { version: string; label: string }[];
   storage: string;
   scanner: string;
   delivery: string;
@@ -146,9 +155,11 @@ export type Intake = {
     version: string;
     declaration: string;
     fields: (Omit<import("./ksk").KskField, "sources"> & {
-      sources: Pick<import("./ksk").KskSource, "label" | "version" | "page" | "value">[];
+      sources: Pick<import("./ksk").KskSource, "label" | "version" | "page" | "value" | "method" | "confidence">[];
     })[];
     canConfirm: boolean;
     confirmed: boolean;
+    answers: Record<string, string>;
+    corrections: Record<string, string>;
   };
 };

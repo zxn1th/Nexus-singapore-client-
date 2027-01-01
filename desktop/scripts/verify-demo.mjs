@@ -4,12 +4,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 
 const bundle = path.resolve(
   process.argv[2] ?? "dist/singapore/mac/Nexus Singapore Demo.app",
 );
-const exe = path.join(bundle, "Contents/MacOS/Nexus Singapore Demo");
+const exe = path.join(bundle, "Contents/MacOS", path.basename(bundle, ".app"));
 assert.ok(fs.existsSync(exe), "Build the Mac demo first.");
 const profile = fs.mkdtempSync(
   path.join(os.tmpdir(), "nexus-synthetic-shell-"),
@@ -37,6 +38,80 @@ async function screen(application, pathname) {
   }
   throw new Error("Window unavailable");
 }
+async function snapshot(page, name) {
+  const directory = process.env.NEXUS_TEST_SCREENSHOTS;
+  if (!directory) return;
+  assert.ok(path.isAbsolute(directory));
+  assert.equal(new URL(page.url()).hash, "");
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  await page.screenshot({ path: path.join(directory, name + ".png"), animations: "disabled", fullPage: true });
+}
+
+async function kskJourney(application, staff) {
+  await staff.getByRole("link", exact("Home")).click();
+  await click(staff, "New case");
+  const dialog = staff.getByRole("dialog");
+  await dialog.getByLabel("Use automated KSK demo workflow").check();
+  await dialog.getByLabel("Applicant name").fill("Sam Tan");
+  await dialog.getByLabel("Case reference").fill("KSK-NATIVE");
+  await dialog.getByLabel("Email address").fill("sam@example.test");
+  await click(dialog, "Create case");
+  await click(staff, "Open test inbox");
+  await text(staff, "Draft");
+  assert.equal(await staff.getByText("Delivered to test inbox", { exact: true }).count(), 0);
+  await snapshot(staff, "native-initial-draft");
+  await click(staff, "Approve for test inbox");
+  await text(staff, "Delivered to test inbox");
+  await click(staff, "View test inbox upload link");
+  const windows = new Set(application.windows());
+  await dialog.getByRole("link", exact("Open upload page")).click();
+  const deadline = Date.now() + 60_000;
+  let applicant;
+  while (!applicant && Date.now() < deadline) {
+    applicant = application.windows().find(window => !windows.has(window) && new URL(window.url()).pathname === "/intake");
+    if (!applicant) await delay(200);
+  }
+  assert.ok(applicant, "The test inbox link should open a separate applicant window.");
+  await applicant.getByLabel("Passport sample").waitFor();
+  await click(dialog, "Done");
+  for (const [item, file] of [["Passport", "passport.pdf"], ["Employment letter", "profile-letter.pdf"]]) {
+    await applicant.getByLabel(item + " sample").selectOption(file);
+    await click(applicant, "Upload " + item);
+    await applicant.locator("section").filter({ has: applicant.getByRole("heading", exact(item)) })
+      .getByText("Received for review.", { exact: true }).waitFor();
+  }
+  await text(applicant, "Example Studio");
+  await snapshot(applicant, "native-cited-prefill");
+  const caseId = new URL(staff.url()).pathname.split("/").at(-1);
+  const db = new DatabaseSync(path.join(profile, "evaluation", "synthetic.db"));
+  try {
+    const result = db.prepare("UPDATE CaseWorkflowJob SET dueAt = 0 WHERE caseId = ? AND kind = 'FOLLOWUP_DUE' AND status = 'PENDING'").run(caseId);
+    assert.equal(Number(result.changes), 1);
+  } finally { db.close(); }
+  await staff.bringToFront();
+  await staff.getByText(/^Following up on Payslip\./).waitFor();
+  assert.equal(await staff.getByText("Delivered to test inbox", { exact: true }).count(), 1);
+  await snapshot(staff, "native-follow-up-draft");
+  await applicant.bringToFront();
+  await applicant.getByLabel("Payslip sample").selectOption("corrected-payslip.pdf");
+  await click(applicant, "Upload Payslip");
+  await applicant.getByLabel(/Previous name, if any/).fill("None");
+  await applicant.getByLabel(/^I confirm that I reviewed/).check();
+  await click(applicant, "Confirm questionnaire and declaration");
+  await text(applicant, "Answers and declaration received for consultant review.");
+  await staff.bringToFront();
+  await click(staff, "Refresh workspace");
+  await text(staff, "Cancelled");
+  await click(staff, "Documents");
+  for (const label of ["Passport", "Employment letter", "Payslip"]) await click(staff, "Verify " + label);
+  await staff.getByRole("button", exact("Approve review pack")).waitFor();
+  assert.equal(await staff.getByRole("link", exact("Download review pack")).count(), 0);
+  await snapshot(staff, "native-awaiting-consultant-approval");
+  await click(staff, "Approve review pack");
+  await staff.getByRole("link", exact("Download review pack")).waitFor();
+  await snapshot(staff, "native-approved-pack");
+}
+
 async function run(first) {
   const app = await electron.launch({
     executablePath: exe,
@@ -61,6 +136,10 @@ async function run(first) {
       await staff.getByRole("link", exact("Download review pack")).waitFor();
       await click(staff, "Preview Payslip · v2");
       await staff.locator("dialog pre").filter({ hasText: "6,500" }).waitFor();
+      await staff.getByRole("dialog").getByRole("button", exact("Close dialog")).click();
+      await staff.getByRole("link", exact("Home")).click();
+      await staff.getByRole("link").filter({ hasText: "KSK-NATIVE" }).click();
+      await staff.getByRole("link", exact("Download review pack")).waitFor();
       return;
     }
     step("auto-login, new case and checklist");
@@ -131,7 +210,9 @@ async function run(first) {
       await text(staff, ++count + "/3");
     }
     step("export and download pack");
-    await click(staff, "Export review pack");
+    await click(staff, "Prepare review pack draft");
+    assert.equal(await staff.getByRole("link", exact("Download review pack")).count(), 0);
+    await click(staff, "Approve review pack");
     const zip = path.join(profile, "review.zip");
     await app.evaluate(({ BrowserWindow }, zip) => {
       const staff = BrowserWindow.getAllWindows().find((win) =>
@@ -147,6 +228,8 @@ async function run(first) {
     assert.equal(bytes.subarray(0, 2).toString(), "PK");
     for (const filename of ["INDEX.txt", "draft.txt", "evidence.json"])
       assert.ok(bytes.includes(filename));
+    step("KSK approved initial request, due draft, prefill and final sign-off");
+    await kskJourney(app, staff);
   } finally {
     await app.close();
   }

@@ -20,6 +20,7 @@ import {
   type Scope,
 } from "./policy";
 import {
+  packMatchesOrigin,
   loadCase,
   loadSummary,
   loadDetail,
@@ -33,9 +34,12 @@ import { profileSchema, suggestedItems } from "./profile";
 import { localAIEnabled } from "./assistant-model";
 import { issue, flagIssues, checkSession } from "./intake";
 import { draft, decide } from "./delivery";
-import { createPack, original } from "./pack";
-import { kskChecklist, kskConsultant, kskDemoAvailable, kskDemoVersion, kskPeriod } from "./ksk";
-import { approveKskPack, deliverKskNotice, openKskInboxLink, prepareKskPack } from "./ksk-workflow";
+import { original } from "./pack";
+import { kskConsultant, kskDemoAvailable, kskDemoTemplate, kskWorkflowAvailable, kskPeriod } from "./ksk";
+import { openKskInboxLink } from "./ksk-workflow";
+import { approveReviewPack, prepareReviewPack, requireReviewApproval } from "./review-approval";
+import { enqueueWorkflow } from "./workflow-jobs";
+import { publishedTemplates, templateSchema } from "./ksk-template";
 import type { Dashboard, ActionResult, ChecklistInput } from "./types";
 import type { EvidenceFact, EvidencePage } from "./evidence";
 
@@ -51,13 +55,15 @@ const create = z.object({
   reference: plain(50),
   applicant: plain(120),
   ownerId: id,
+  consultantId: id.optional(),
+  templateVersion: z.string().max(50).optional(),
   channel: z.enum(["EMAIL", "WHATSAPP"]),
   contact: plain(180),
   route: z.literal("EP"),
   family: z.literal(false),
   workflow: z.literal("ksk-demo").optional(),
 });
-const manualCollection = new Set(["questionnaire", "link", "schedule", "draft", "cancel", "edit", "approve", "reject", "reconcile", "retry"]);
+const manualCollection = new Set(["questionnaire", "link", "schedule", "draft"]);
 const checklist = z
   .array(
     z.object({
@@ -103,7 +109,10 @@ export async function dashboard(
     const admin = isAdmin(member.role),
       enabled = !!member.workspace.immigration?.enabled;
     const where = { workspaceId, assignments: { some: { userId } } };
-    const members = admin
+    const fixtureWorkflow = kskDemoAvailable(workspaceId);
+    const workflowEnabled = enabled && kskWorkflowAvailable(workspaceId);
+    const templates = publishedTemplates(member.workspace.immigration?.kskTemplates);
+    const members = admin || workflowEnabled
       ? (
           await db.workspaceMember.findMany({
             where: { workspaceId, status: "ACTIVE" },
@@ -147,7 +156,14 @@ export async function dashboard(
       enabled,
       local: localMode(),
       localAI: localAIEnabled(),
-      kskDemo: kskDemoAvailable(workspaceId) && userId === kskConsultant,
+      kskDemo: workflowEnabled && (fixtureWorkflow || !!templates.length),
+      canApproveTemplate: workflowEnabled && admin,
+      kskTemplates: workflowEnabled ? [
+        ...(fixtureWorkflow ? [{ version: kskDemoTemplate.version, label: "Synthetic sample checklist" }] : []),
+        ...templates.map(({ template }) => ({
+          version: template.version, label: "Consultant-approved checklist",
+        })),
+      ] : [],
       storage:
         storageMode() === "local"
           ? "Private local storage"
@@ -169,7 +185,7 @@ export async function command(a: Actor, input: unknown): Promise<ActionResult> {
   const data = z.record(z.string(), z.unknown()).parse(input);
   const action = z.string().parse(data.action);
   // Check original availability outside SQLite. A fresh revision and role check follows inside the transaction.
-  if (action === "verify" || action === "export" || action === "ksk-sign-off") {
+  if (action === "verify" || action === "export" || action === "approve-pack" || action === "ksk-sign-off") {
     const scope = { workspaceId, caseId: id.parse(data.caseId) };
     ensure((await caseAccess(prisma, scope, userId)).review);
     const docs = await prisma.caseDocument.findMany({
@@ -204,6 +220,13 @@ export async function command(a: Actor, input: unknown): Promise<ActionResult> {
         data: { workspaceId, actorId: userId, enabled },
       });
       if (!enabled) {
+        await db.caseWorkflowJob.updateMany({
+          where: { workspaceId, status: { in: ["PENDING", "RUNNING", "FAILED"] } },
+          data: { status: "CANCELLED", leaseUntil: null, lastError: "Workspace workflow disabled." },
+        });
+        await db.caseReviewApproval.updateMany({
+          where: { workspaceId, revokedAt: null }, data: { revokedAt: new Date() },
+        });
         await db.caseUploadGrant.updateMany({
           where: { workspaceId, revokedAt: null },
           data: { revokedAt: new Date() },
@@ -222,10 +245,25 @@ export async function command(a: Actor, input: unknown): Promise<ActionResult> {
       }
       return { ok: true };
     }
+    if (action === "approve-template") {
+      ensure(isAdmin(member.role) && kskWorkflowAvailable(workspaceId));
+      const template = templateSchema.parse(data.template);
+      const existing = publishedTemplates(member.workspace.immigration?.kskTemplates);
+      ensure(template.version !== kskDemoTemplate.version && !existing.some(entry => entry.template.version === template.version),
+        "This template version already exists. Use a new version to make changes.", 409);
+      await db.immigrationSettings.update({
+        where: { workspaceId },
+        data: { kskTemplates: [...existing, { template, approvedBy: userId, approvedAt: new Date().toISOString() }] },
+      });
+      return { ok: true };
+    }
     if (action === "create") {
-      ensure(isAdmin(member.role));
-      const { reference, applicant, contact, ownerId, channel, workflow } =
-        create.parse(data);
+      const { reference, applicant, contact, ownerId, channel, workflow, consultantId, templateVersion } = create.parse(data);
+      ensure(isAdmin(member.role) || workflow);
+      const consultant = workflow ? consultantId ?? kskConsultant : null;
+      const template = !templateVersion || templateVersion === kskDemoTemplate.version ? kskDemoTemplate :
+        publishedTemplates(member.workspace.immigration?.kskTemplates).find(entry => entry.template.version === templateVersion)?.template;
+      ensure(template, "Select an approved case template.", 400);
       ensure(
         channel === "EMAIL"
           ? z.string().email().safeParse(contact).success
@@ -233,25 +271,30 @@ export async function command(a: Actor, input: unknown): Promise<ActionResult> {
         "Check the email or international phone number.",
         400,
       );
-      if (workflow) ensure(kskDemoAvailable(workspaceId) && userId === kskConsultant &&
+      if (workflow) ensure(kskWorkflowAvailable(workspaceId) &&
+        (kskDemoAvailable(workspaceId) || (consultantId && template.version !== kskDemoTemplate.version)) &&
         channel === "EMAIL" && /@example\.test$/i.test(contact), "Use a fictional @example.test email for KSK demo cases.", 403);
       await memberAccess(db, workspaceId, ownerId);
+      if (consultant) {
+        const reviewer = await memberAccess(db, workspaceId, consultant);
+        ensure(isAdmin(reviewer.role), "Select an active workspace consultant.", 403);
+        ensure(isAdmin(member.role) || ownerId === userId, "Staff must create a case that they own.", 403);
+      }
       const c = await db.immigrationCase.create({
         data: { workspaceId, reference, applicant, contact, channel, ownerId, ...(workflow && {
-          kskVersion: kskDemoVersion, confirmedAt: new Date(), confirmedBy: userId,
+          kskVersion: template.version, kskTemplate: template, consultantId: consultant, confirmedAt: new Date(), confirmedBy: consultant,
         }) },
       });
       const scope = { workspaceId, caseId: c.id };
-      for (const assigned of new Set([userId, ownerId]))
+      for (const assigned of new Set([userId, ownerId, ...(consultant ? [consultant] : [])]))
         await db.caseAssignment.create({
-          data: { ...scope, userId: assigned, role: workflow && assigned !== kskConsultant ? "PREPARER" : "BOTH" },
+          data: { ...scope, userId: assigned, role: workflow && assigned !== consultant ? "PREPARER" : "BOTH" },
         });
       if (workflow) {
-        await snapshot(db, scope, kskChecklist, 1);
-        await recordEvent(db, scope, userId, `Created a ${kskDemoVersion} case and assigned staff.`);
-        await recordEvent(db, scope, "system", `Generated the checklist from version ${kskDemoVersion}.`);
-        const record = await db.immigrationCase.findUniqueOrThrow({ where: { id: c.id }, include: loadCase });
-        await deliverKskNotice(db, record, "initial", new Date());
+        await snapshot(db, scope, template.checklist, 1);
+        await recordEvent(db, scope, userId, `Created a ${template.version} case and assigned staff.`);
+        await recordEvent(db, scope, "system", `Generated the checklist from version ${template.version}.`);
+        await enqueueWorkflow(db, scope, c.revision, "PREPARE_INTAKE");
         return { ok: true, caseId: c.id };
       }
       await snapshot(db, scope, sampleList(), 1);
@@ -273,7 +316,7 @@ export async function command(a: Actor, input: unknown): Promise<ActionResult> {
     ensure(c);
     ensure(c.revision === data.revision, stale, 409);
     if (c.kskVersion) {
-      ensure(kskDemoAvailable(workspaceId));
+      ensure(kskWorkflowAvailable(workspaceId));
       ensure(!manualCollection.has(action), "Use the KSK test inbox for this case's automated collection.", 409);
     }
     const change = () => changeContent(db, scope, c.revision);
@@ -287,7 +330,7 @@ export async function command(a: Actor, input: unknown): Promise<ActionResult> {
         const role = z
           .enum(["PREPARER", "REVIEWER", "BOTH", "REMOVE"])
           .parse(data.role);
-        if (c.kskVersion && assigned === kskConsultant) ensure(role === "BOTH", "The pilot consultant must retain collection and review access.", 409);
+        if (c.kskVersion && assigned === (c.consultantId ?? kskConsultant)) ensure(role === "BOTH", "The pilot consultant must retain collection and review access.", 409);
         const key = { ...scope, userId: assigned };
         ensure(
           assigned !== c.ownerId || role !== "REMOVE",
@@ -507,30 +550,50 @@ export async function command(a: Actor, input: unknown): Promise<ActionResult> {
               : undefined,
         );
         break;
-      case "export":
+      case "prepare-pack": {
         ensure(actor.review);
-        if (c.kskVersion) {
-          const packId = await prepareKskPack(db, scope);
-          ensure(packId, "Finish review before preparing the pack.", 409);
-          return { ...result, packId };
-        }
-        return { ...result, packId: await createPack(db, scope, c, userId) };
+        const packId = await prepareReviewPack(db, scope, c, userId);
+        ensure(packId, "Finish reviewing the current evidence before preparing a draft.", 409);
+        return { ...result, packId };
+      }
+      case "export": {
+        ensure(actor.review && summary(c).ready);
+        const pack = await db.caseExport.findFirst({
+          where: { ...scope, revision: c.revision, approval: { is: { revokedAt: null } } },
+          orderBy: { createdAt: "desc" },
+        });
+        ensure(pack && packMatchesOrigin(pack.manifest), "Approve the current review pack before export.", 409);
+        await requireReviewApproval(db, scope, c.revision, pack.id);
+        return { ...result, packId: pack.id };
+      }
+      case "retry-workflow": {
+        ensure(actor.review || actor.prepare);
+        const retry = await db.caseWorkflowJob.updateMany({
+          where: { ...scope, id: id.parse(data.jobId), status: "FAILED", revision: c.revision },
+          data: { status: "PENDING", dueAt: new Date(), attempts: 0, lastError: null, leaseUntil: null },
+        });
+        ensure(retry.count, "This task is no longer available for retry.", 409);
+        await log("Queued a failed workflow task for retry.");
+        break;
+      }
       case "ksk-inbox-link":
         ensure(c.kskVersion && actor.prepare);
         return { ...result, link: await openKskInboxLink(db, scope, id.parse(data.reminderId)) };
       case "ksk-renew-link": {
-        ensure(c.kskVersion && actor.prepare);
+        ensure(c.kskVersion && actor.review && userId === (c.consultantId ?? kskConsultant));
+        ensure(await db.caseDeliveryEvent.count({
+          where: { status: "TEST_INBOX", reminder: { ...scope, status: "DELIVERED" } },
+        }), "Approve the initial intake draft before issuing a replacement link.", 409);
         const { link } = await issue(db, c, userId, undefined, false, new Date(Date.now() + kskPeriod));
         return { ...result, link };
       }
       case "ksk-sign-off":
-        ensure(c.kskVersion && actor.review);
-        await approveKskPack(db, scope, c, userId, id.parse(data.packId));
+      case "approve-pack":
+        await approveReviewPack(db, scope, { ...c, consultantId: c.consultantId ?? (c.kskVersion ? kskConsultant : null) }, userId, id.parse(data.packId));
         break;
       default:
         ensure(false, "Unsupported case action.", 400);
     }
-    if (c.kskVersion && (action === "verify" || action === "resolve" || action === "assign")) await prepareKskPack(db, scope);
     return result;
   });
 }

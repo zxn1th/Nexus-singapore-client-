@@ -39,12 +39,12 @@ Priya validates the first two to three pilot cases and holds final consultant ap
 | # | Check | Nexus status and evidence to close |
 | --- | --- | --- |
 | 15 | Approve the questionnaire and requirements source | **Open.** Supply the KSK questionnaire and Priya-approved document rules, applicability, source and effective version. The current checklist is illustrative. |
-| 16 | Start collection on case creation and assignment | **Local.** The fictional KSK case creates a scoped link and initial inbox request in one transaction. Validate approved production requirements and retry handling in staging after a live policy is available. |
-| 17 | Extract evidence and resolve uncertainty | **Partial.** The fictional KSK form prefills supported PDF fields with page citations and flags conflicts. Verify the approved field mappings on a representative corpus, including scans and uncertain values. |
+| 16 | Start collection on case creation and assignment | **Local.** Case creation and consultant assignment enqueue the work in one transaction. The worker prepares one scoped request draft. Validate the client-approved template and retry behavior in the next staging rehearsal. |
+| 17 | Extract evidence and resolve uncertainty | **Partial.** The KSK form prefills supported fields with page citations and flags conflicts. Local OCR has a synthetic PNG and scanned PDF test. Verify the approved mappings on representative documents and review uncertain values with the consultant. |
 | 18 | Collect missing answers and client declarations | **Local.** The fictional KSK form requests unsupported answers and an explicit declaration on the current evidence. Validate the exact approved questionnaire and declaration wording before any live use. |
 | 19 | Restrict AI data access and actions | **Partial.** Immigration extraction is bounded and the optional model is local. Validate which data and tools the KSK worker may use, treat uploaded content as untrusted input, and enforce permissions and approval in application code. |
-| 20 | Deliver reminders and stop when received | **Local.** The fictional KSK workflow sends to the test inbox with a two-day deadline, one follow-up for outstanding documents and cancellation after receipt. Approve the production channel, consent and message policy separately. |
-| 21 | Prepare the review pack and record final approval | **Local.** The fictional KSK workflow prepares a cited pack automatically and records Priya’s approval against that pack and revision. Confirm the approval handoff and review the first two to three cases before live use. |
+| 20 | Deliver reminders and stop when received | **Local.** Each KSK draft requires the assigned consultant’s approval. The test inbox receipt starts the 48-hour check. Stale follow-up drafts refresh or cancel when files arrive. Approve the production channel, consent and message policy separately. |
+| 21 | Prepare the review pack and record final approval | **Local.** KSK prepares a cited draft automatically. All cases require assigned-reviewer approval for the current revision before export or download. Confirm the approval handoff and review the first two to three cases before live use. |
 
 ## Reliability, recovery and integrations
 

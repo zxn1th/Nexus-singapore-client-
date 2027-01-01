@@ -15,7 +15,8 @@ import { syntheticEnvironment } from "./fixtures.mjs";
 
 // This bundle launches only the existing synthetic web evaluation. The licensed
 // desktop application has a different entry point, identifier and profile.
-const name = "Nexus Singapore Demo";
+const { nexusDemoName } = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), "package.json"), "utf8"));
+const name = nexusDemoName === "ksk" ? "Nexus KSK Workflow" : "Nexus Singapore Demo";
 app.setName(name);
 const profile =
   app.commandLine.getSwitchValue("user-data-dir") ||

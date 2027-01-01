@@ -4,6 +4,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "../../prisma";
 import { evaluateSubscription } from "../../auth/subscription";
 import { requireWorkspaceAccess } from "../../workspaces/authorization";
+import { enqueueWorkflow } from "./workflow-jobs";
 import type { Assignment } from "./types";
 
 export type Tx = Prisma.TransactionClient;
@@ -163,6 +164,29 @@ export async function changeContent(db: Tx, scope: Scope, revision: number) {
     data: { revision: { increment: 1 } },
   });
   ensure(changed.count === 1, stale, 409);
+  const now = new Date();
+  await db.caseReviewApproval.updateMany({ where: { ...scope, revokedAt: null }, data: { revokedAt: now } });
+  const record = await db.immigrationCase.findUniqueOrThrow({
+    where: { workspaceId_id: { workspaceId: scope.workspaceId, id: scope.caseId } },
+    select: { kskVersion: true, followUpAt: true },
+  });
+  if (record.kskVersion) {
+    const active = await db.caseReminder.findFirst({
+      where: { ...scope, workflowStage: { not: null }, OR: [pendingReminder, { status: "DISPATCHING" }] },
+      orderBy: { createdAt: "desc" },
+    });
+    const pendingNotices = await db.caseWorkflowJob.findMany({
+      where: { ...scope, kind: { in: ["PREPARE_INTAKE", "PREPARE_REMINDER"] }, status: { in: ["PENDING", "RUNNING"] } },
+    });
+    await db.caseWorkflowJob.updateMany({
+      where: { ...scope, status: { in: ["PENDING", "RUNNING", "FAILED"] } },
+      data: { status: "CANCELLED", leaseUntil: null, lastError: "Case revision changed." },
+    });
+    if (active?.workflowStage === "initial" || pendingNotices.some(job => job.kind === "PREPARE_INTAKE")) await enqueueWorkflow(db, scope, revision + 1, "PREPARE_INTAKE");
+    if (active?.workflowStage === "follow-up" || pendingNotices.some(job => job.kind === "PREPARE_REMINDER")) await enqueueWorkflow(db, scope, revision + 1, "PREPARE_REMINDER");
+    if (record.followUpAt) await enqueueWorkflow(db, scope, revision + 1, "FOLLOWUP_DUE", record.followUpAt);
+    await enqueueWorkflow(db, scope, revision + 1, "PREPARE_PACK");
+  }
   await cancelPending(db, scope);
 }
 // A signed failure after provider acceptance has no reusable link. Keep it as
@@ -174,6 +198,9 @@ export const pendingReminder = {
   ],
 } satisfies Prisma.CaseReminderWhereInput;
 export async function cancelPending(db: Tx, scope: Scope, grantId?: string) {
+  const staleGrants = await db.caseReminder.findMany({
+    where: { ...scope, grantId, workflowStage: { not: null }, ...pendingReminder }, select: { grantId: true },
+  });
   const { count } = await db.caseReminder.updateMany({
     where: {
       ...scope,
@@ -182,13 +209,18 @@ export async function cancelPending(db: Tx, scope: Scope, grantId?: string) {
     },
     data: { status: "CANCELLED", sealedLink: null, error: null },
   });
-  if (count)
+  if (count) {
+    await db.caseUploadGrant.updateMany({
+      where: { ...scope, id: { in: staleGrants.map(row => row.grantId) }, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
     await recordEvent(
       db,
       scope,
       "system",
       "Outstanding reminder cancelled after a change.",
     );
+  }
 }
 export async function enabledWorkspaces(userId: string) {
   if (!pilotOn()) return [];

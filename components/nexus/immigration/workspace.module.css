@@ -124,7 +124,7 @@
   box-shadow: var(--shadow);
   min-width: 0;
 }
-.queues { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 17px; margin: 4px 0; }
+.queues { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 17px; margin: 4px 0; }
 .queue {
   display: grid;
   grid-template-columns: 1fr auto;

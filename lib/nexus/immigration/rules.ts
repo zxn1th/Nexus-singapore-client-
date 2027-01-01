@@ -13,11 +13,16 @@ import type {
 } from "./types";
 import type { Actor } from "./policy";
 import { canPrepare, canReview, caseOrigin } from "./policy";
-import { kskConsultant, kskDeclaration, kskDemoAvailable, kskFields, kskResponseFor } from "./ksk";
+import { caseTemplate, kskConsultant, kskFields, kskResponseFor } from "./ksk";
+
+import { activeKskFields } from "./ksk-template";
+import { coverLetter } from "./cover-letter";
+import { jobLabels, type WorkflowKind } from "./workflow-jobs";
 
 export function packMatchesOrigin(snapshot: Prisma.JsonValue): boolean {
   if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) return false;
-  const { documents } = snapshot;
+  const { documents, manifestVersion } = snapshot;
+  if (manifestVersion !== 2) return false;
   const origin = caseOrigin();
   return Array.isArray(documents) && documents.length > 0 && documents.every((doc) =>
     doc && typeof doc === "object" && !Array.isArray(doc) &&
@@ -63,19 +68,22 @@ export const loadSummary = {
     },
   },
   findings: { select: { resolvedAt: true, sources: true } },
+  reviewApprovals: { where: { revokedAt: null }, select: { revision: true }, take: 3 },
 } satisfies Prisma.ImmigrationCaseInclude;
 type ListData = Prisma.ImmigrationCaseGetPayload<{
   include: typeof loadSummary;
 }>;
 export const loadDetail = {
   ...loadCase,
+  reviewApprovals: loadSummary.reviewApprovals,
   grants: { orderBy: { createdAt: "desc" } },
   reminders: {
     orderBy: { createdAt: "desc" },
     include: { receipts: { where: { status: "TEST_INBOX" } } },
   },
   events: { orderBy: [{ createdAt: "desc" }, { id: "desc" }] },
-  exports: { orderBy: { createdAt: "desc" }, take: 1 },
+  exports: { orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1, include: { approval: true } },
+  workflowJobs: { orderBy: { dueAt: "asc" }, where: { status: { in: ["PENDING", "RUNNING", "FAILED"] } }, take: 12 },
 } satisfies Prisma.ImmigrationCaseInclude;
 export type RecordData = Prisma.ImmigrationCaseGetPayload<{
   include: typeof loadCase;
@@ -85,17 +93,17 @@ export const currentItems = <T extends ListData["items"][number]>(c: {
   items: T[];
   checklistVersion: number;
 }) => c.items.filter((item) => item.checklistVersion === c.checklistVersion);
-export const outstanding = (c: ListData) =>
+export const outstanding = (c: Pick<ListData, "items" | "checklistVersion">) =>
   currentItems(c).filter(
     (i) => i.required && i.applicable && !i.currentId && !i.uploads.length,
   );
-export const isAffected = (c: ListData, id: string) =>
+export const isAffected = (c: Pick<ListData, "findings">, id: string) =>
   c.findings.some(
     (f) =>
       !f.resolvedAt &&
       (f.sources as Finding["sources"]).some((s) => s.documentId === id),
   );
-function actorName(c: ListData, id: string) {
+function actorName(c: Pick<ListData, "assignments">, id: string) {
   const user = c.assignments.find((a) => a.userId === id)?.member.user;
   return (
     user?.displayName ||
@@ -111,7 +119,7 @@ function actorName(c: ListData, id: string) {
   );
 }
 function state(
-  c: ListData,
+  c: Pick<ListData, "findings">,
   item: ListData["items"][number],
 ): ChecklistItem["status"] {
   const doc = item.documents.find((d) => d.id === item.currentId);
@@ -120,7 +128,7 @@ function state(
   if (!doc) return "Missing";
   return doc.verifiedAt ? "Verified" : "Received";
 }
-type SummaryData = ListData & { reminders?: { status: string; createdAt: Date }[] };
+type SummaryData = Omit<ListData, "reviewApprovals"> & { reviewApprovals?: ListData["reviewApprovals"]; reminders?: { status: string; createdAt: Date }[] };
 function followUp(c: SummaryData): string | null {
   const last = c.reminders?.[0];
   if (last?.status === "DRAFT") return "Review reminder draft";
@@ -152,17 +160,19 @@ export function summary(c: SummaryData): CaseSummary {
   const needsReview =
     !ready &&
     (!confirmed || blocked || required.some((i) => state(c, i) === "Received"));
+  const approved = !!c.reviewApprovals?.some(approval => approval.revision === c.revision);
+  const approvalPending = (!approved && ready) || c.reminders?.[0]?.status === "DRAFT";
   const nextAction = !confirmed
     ? "Confirm checklist"
     : expiredItems.length ? "Request a current document"
     : blocked
       ? "Review flagged documents"
       : missing
-        ? "Collect outstanding files"
+        ? c.reminders?.[0]?.status === "DRAFT" ? "Approve reminder draft" : "Collect outstanding files"
         : c.kskVersion && !kskConfirmed && items.every(item => !item.required || item.currentId)
           ? "Await client confirmation"
         : ready
-          ? c.kskVersion ? c.kskApprovedRevision === c.revision ? "Consultant approved" : "Consultant approval" : "Export review pack"
+          ? approved ? "Download approved pack" : "Review and approve pack"
           : "Verify received documents";
   return {
     id: c.id,
@@ -182,6 +192,7 @@ export function summary(c: SummaryData): CaseSummary {
     followUp: confirmed && missing ? followUp(c) : null,
     needsReview,
     ready,
+    approvalPending,
     nextAction,
     updatedAt: c.updatedAt.toISOString(),
   };
@@ -191,8 +202,15 @@ export function detail(c: Full, a: Actor): CaseDetail {
   const base = summary(c);
   const items = currentItems(c);
   const pack = c.exports[0];
-  const packId = canReview(role) && base.ready && pack?.revision === c.revision && packMatchesOrigin(pack.manifest) ? pack.id : null;
+  const draftPackId = canReview(role) && base.ready && pack?.revision === c.revision && packMatchesOrigin(pack.manifest) ? pack.id : null;
+  const approval = draftPackId && pack.approval && !pack.approval.revokedAt &&
+    pack.approval.revision === c.revision && c.assignments.some(assignment =>
+      assignment.userId === pack.approval?.approvedBy && canReview(assignment.role) && assignment.member.status === "ACTIVE")
+    ? pack.approval : null;
+  const consultantId = c.consultantId ?? (c.kskVersion ? kskConsultant : null);
+  const canSignOff = !!draftPackId && (!consultantId || a.userId === consultantId) && !approval;
   const response = c.kskVersion ? kskResponseFor(c.kskResponse, items) : null;
+  const template = caseTemplate(c.kskTemplate);
   return {
     ...base,
     profile: c.intakeProfile ? profileSchema.parse(c.intakeProfile) : null,
@@ -201,7 +219,7 @@ export function detail(c: Full, a: Actor): CaseDetail {
     checklistVersion: c.checklistVersion,
     canPrepare: canPrepare(role),
     canReview: canReview(role),
-    canApprove: a.admin,
+    canApprove: c.kskVersion ? canReview(role) && a.userId === consultantId : a.admin,
     items: items.map((i) => ({
       id: i.id,
       label: i.label,
@@ -263,13 +281,25 @@ export function detail(c: Full, a: Actor): CaseDetail {
       actor: actorName(c, e.actorId),
       message: e.message,
     })),
-    packId,
+    packId: approval ? draftPackId : null,
+    draftPackId,
+    coverLetterDraft: draftPackId ? coverLetter({
+      applicant: c.applicant, reference: c.reference, ksk: c.kskVersion,
+      documents: items.filter(item => item.applicable && item.documents.some(doc => doc.id === item.currentId && doc.verifiedAt)).map(item => ({ item: item.label })),
+      supportingNote: c.kskVersion ? template.supportingNote : undefined,
+    }) : null,
+    canSignOff,
+    signedOffAt: approval?.approvedAt.toISOString() ?? null,
+    signedOffBy: approval ? actorName(c, approval.approvedBy) : null,
+    workflow: c.workflowJobs.filter(job => job.revision === c.revision).map(job => ({
+      id: job.id, label: jobLabels[job.kind as WorkflowKind], status: job.status,
+      dueAt: job.dueAt.toISOString(), lastError: job.lastError,
+    })),
     ksk: c.kskVersion ? {
       version: c.kskVersion, deadline: c.kskDeadline?.toISOString() ?? null,
-      declaration: kskDeclaration, fields: kskFields(items, c.applicant),
-      answers: response?.answers ?? {}, declaredAt: response?.declaredAt ?? null,
-      canSignOff: !!packId && a.userId === kskConsultant && kskDemoAvailable(c.workspaceId),
-      signedOffAt: packId && c.kskApprovedPackId === packId && c.kskApprovedRevision === c.revision ? c.kskApprovedAt?.toISOString() ?? null : null,
+      declaration: template.declaration,
+      fields: activeKskFields(kskFields(items, c.applicant, template), response?.answers ?? {}, response?.corrections ?? {}),
+      answers: response?.answers ?? {}, corrections: response?.corrections ?? {}, declaredAt: response?.declaredAt ?? null,
     } : null,
   };
 }

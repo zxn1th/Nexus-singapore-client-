@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
+import { recognizeScannedPages } from "./ocr";
 import { syntheticFixtures } from "./fixtures";
 import { extractFacts, type EvidencePage } from "./rules";
 
@@ -72,7 +73,7 @@ async function imagePages(bytes: Buffer, format: "jpeg" | "png"): Promise<Eviden
     const metadata = await input.metadata();
     if (metadata.format !== format || (metadata.pages ?? 1) !== 1) throw new Error();
     await input.timeout({ seconds: 8 }).raw().toBuffer();
-    return [{ page: 1, text: "" }]; // OCR is unavailable. Require manual review.
+    return [{ page: 1, text: "" }];
   } catch {
     throw new Error("Cannot safely decode this image. Use a valid single image up to 12 megapixels.");
   }
@@ -88,6 +89,7 @@ export async function scanAndExtract(bytes: Buffer, filename: string, mimeType: 
   } else {
     throw new Error("Select a supported document scanner.");
   }
-  const pages = type === "pdf" ? await pdfPages(bytes) : await imagePages(bytes, type);
+  const decoded = type === "pdf" ? await pdfPages(bytes) : await imagePages(bytes, type);
+  const pages = mode === "clamav" ? await recognizeScannedPages(bytes, decoded, type === "pdf") : decoded;
   return { digest, pages, ...extractFacts(pages, itemLabel), scan: mode === "fixture" ? "FIXTURE_ALLOWLIST" : "CLAMAV" };
 }

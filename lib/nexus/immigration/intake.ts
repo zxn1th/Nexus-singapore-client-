@@ -28,7 +28,7 @@ import {
 } from "./evidence";
 import { documentLabel, extractFacts } from "./evidence/rules";
 import { original } from "./pack";
-import { kskDeclaration, kskDemoAvailable, kskFields, kskResponseFor } from "./ksk";
+import { caseTemplate, kskWorkflowAvailable, kskFields, kskResponseFor, kskSavedResponse } from "./ksk";
 import type { Intake } from "./types";
 
 const secret = () => randomBytes(32).toString("base64url");
@@ -88,6 +88,9 @@ export async function checkSession(db: Tx, key: string, byToken = false) {
   const g = await db.caseUploadGrant.findUnique({
     where: byToken ? { verifier: hash(key) } : { sessionHash: hash(key) },
     include: {
+      reminders: {
+        select: { workflowStage: true, receipts: { select: { key: true } } },
+      },
       record: {
         select: {
           checklistVersion: true,
@@ -100,6 +103,7 @@ export async function checkSession(db: Tx, key: string, byToken = false) {
               checklistVersion: true,
               label: true,
               applicable: true,
+              required: true,
               currentId: true,
             },
             orderBy: { position: "asc" },
@@ -112,7 +116,7 @@ export async function checkSession(db: Tx, key: string, byToken = false) {
     g &&
       !g.revokedAt &&
       g.expiresAt > new Date() &&
-      (!g.record.kskVersion || kskDemoAvailable(g.workspaceId)) &&
+      (!g.record.kskVersion || kskWorkflowAvailable(g.workspaceId)) &&
       (Array.isArray(g.itemIds) && (g.itemIds.length ? !!g.record.confirmedAt : !g.record.confirmedAt && g.checklistVersion === 1)) &&
       g.record.checklistVersion === g.checklistVersion,
     invalid,
@@ -127,7 +131,16 @@ export async function checkSession(db: Tx, key: string, byToken = false) {
       i.checklistVersion === g.checklistVersion &&
       (g.itemIds as string[]).includes(i.id),
   );
-  return { g, scope, items, ksk: !!g.record.kskVersion, questionnaire: (g.itemIds as string[]).length === 0 };
+  const uploadOnly = g.reminders.some(reminder => reminder.workflowStage === "follow-up" ||
+    reminder.receipts.some(receipt => receipt.key === "ksk-follow-up-" + g.caseId));
+  const coversRequired = g.record.items.every(item =>
+    !item.applicable || !item.required || item.checklistVersion !== g.checklistVersion || items.some(scoped => scoped.id === item.id)
+  );
+  return {
+    g, scope, items,
+    ksk: !!g.record.kskVersion && !uploadOnly && coversRequired,
+    questionnaire: (g.itemIds as string[]).length === 0,
+  };
 }
 export async function session(token: string | undefined, cookie: string) {
   return prisma.$transaction(async (db) => {
@@ -154,13 +167,17 @@ export async function session(token: string | undefined, cookie: string) {
     if (ksk) {
       const c = await db.immigrationCase.findUniqueOrThrow({ where: { id: scope.caseId }, include: loadCase });
       const all = currentItems(c);
+      const template = caseTemplate(c.kskTemplate);
+      const saved = kskSavedResponse(c.kskResponse);
       data.ksk = {
-        revision: c.revision, version: c.kskVersion!, declaration: kskDeclaration,
-        fields: kskFields(all, c.applicant).map(field => ({
-          ...field, sources: field.sources.map(({ label, page, version, value }) => ({ label, page, version, value })),
+        revision: c.revision, version: c.kskVersion!, declaration: template.declaration,
+        fields: kskFields(all, c.applicant, template).map(field => ({
+          ...field, sources: field.sources.map(({ label, page, version, value, method, confidence }) => ({ label, page, version, value, method, confidence })),
         })),
         canConfirm: !all.some(item => item.applicable && item.required && (!item.currentId || item.uploads.length)),
         confirmed: !!kskResponseFor(c.kskResponse, all),
+        answers: saved?.answers ?? {},
+        corrections: saved?.corrections ?? {},
       };
     }
     return { sessionId, data };
@@ -189,7 +206,7 @@ export async function flagIssues(
   );
   if (c.kskVersion) {
     const items = currentItems(c);
-    const fields = kskFields(items, c.applicant);
+    const fields = kskFields(items, c.applicant, caseTemplate(c.kskTemplate));
     const changes: Prisma.ImmigrationCaseUpdateInput = {};
     for (const field of fields.filter(value => value.status === "conflict" && value.sources.some(source => source.documentId === docId))) {
       flags.push({ kind: "KSK_FIELD_CONFLICT", message: `${field.label} has conflicting evidence. Review the cited pages.`,
@@ -197,11 +214,16 @@ export async function flagIssues(
     }
     const extracted = fields.filter(value => value.status === "evidence" && value.sources.some(source => source.documentId === docId));
     if (extracted.length) await recordEvent(db, scope, "system", `Prefilled ${extracted.map(field => field.label).join(", ")} from current document evidence.`);
-    if (c.kskResponse) {
-      changes.kskResponse = Prisma.DbNull;
+    const saved = kskSavedResponse(c.kskResponse);
+    if (saved?.evidenceKey) {
+      changes.kskResponse = { ...saved, evidenceKey: "" };
       await recordEvent(db, scope, "system", "Requested fresh client confirmation after the evidence changed.");
     }
     if (items.every(item => !item.applicable || !item.required || item.currentId)) {
+      await db.caseWorkflowJob.updateMany({
+        where: { ...scope, kind: { in: ["FOLLOWUP_DUE", "PREPARE_REMINDER"] }, status: { in: ["PENDING", "RUNNING", "FAILED"] } },
+        data: { status: "CANCELLED", leaseUntil: null, lastError: "All required documents were received." },
+      });
       if (c.followUpAt) {
         changes.followUpAt = null;
         changes.followUpBy = null;

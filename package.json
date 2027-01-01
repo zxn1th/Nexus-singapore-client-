@@ -84,6 +84,7 @@
     "desktop:dev": "electron desktop",
     "desktop:build:win": "node desktop/scripts/prepare-standalone.mjs && electron-builder --projectDir desktop --win --x64 --publish never --config.directories.output=../dist/windows",
     "desktop:demo:mac": "electron-builder --projectDir desktop --config electron-demo.yml --mac --x64 --dir --publish never",
+    "desktop:demo:ksk:mac": "electron-builder --projectDir desktop --config electron-demo.yml --mac --x64 --dir --publish never \"--config.productName=Nexus KSK Workflow\" --config.appId=space.nexusaios.singapore.ksk --config.extraMetadata.nexusDemoName=ksk --config.directories.output=../dist/ksk",
     "test:desktop-demo": "node desktop/scripts/verify-demo.mjs",
     "desktop:build:mac": "node desktop/scripts/prepare-standalone.mjs && electron-builder --projectDir desktop --mac --x64 --arm64 --publish never --config.directories.output=../dist/macos",
     "desktop:build:linux": "node desktop/scripts/prepare-standalone.mjs && electron-builder --projectDir desktop --linux --x64 --publish never --config.directories.output=../dist/linux",
