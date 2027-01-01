@@ -519,7 +519,11 @@ export class ConnectorService {
       commandId: params.commandId,
       agentDeploymentId: params.agentDeploymentId,
       verifiedSince: toolDef.requiresAgentGrant ? conn.lastVerifiedAt : undefined,
+      executionKey: toolDef.executionKey?.(input),
     }) : false;
+    if (approved === "duplicate") {
+      return failed("DUPLICATE_PAYMENT", "An approval already recorded or attempted this payment. Check Approvals and Xero before taking further action.");
+    }
     if (params.approvedActionId && !approved) {
       return failed("APPROVAL_INVALID", "The approval does not match this action, has expired or was already used.");
     }
@@ -566,6 +570,7 @@ export class ConnectorService {
       userId: params.userId,
       agentDeploymentId: params.agentDeploymentId,
       commandId: params.commandId,
+      approvedActionId: approved ? params.approvedActionId : undefined,
       connectionId: params.connectionId,
       credentials,
       config,
@@ -586,7 +591,7 @@ export class ConnectorService {
           const terms = await toolDef.prepareApproval(context, approvalInput);
           result = await this.queueForApproval(params, conn.connectorDefinition.key, toolDef, terms.input, terms.summary);
         } catch {
-          result = failed("PREPARATION_FAILED", "Could not verify the current terms. Check the offer and passenger details before requesting approval.");
+          result = failed("PREPARATION_FAILED", "Could not verify the details for this action. Check the provider and the requested details before requesting approval.");
         }
       } else {
         result = await this.queueForApproval(params, conn.connectorDefinition.key, toolDef, approvalInput);

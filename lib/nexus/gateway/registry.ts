@@ -226,8 +226,8 @@ export const GATEWAY_INTEGRATIONS: GatewayIntegration[] = [
       },
       {
         action: "record_supplier_payment",
-        displayName: "Record Supplier Payment",
-        description: "Process financial disbursement to a verified supplier account.",
+        displayName: "Record Supplier Bill Payment",
+        description: "Use the workspace approval flow to record an existing payment against a Xero supplier bill. Does not transfer funds.",
         supported: true,
         riskLevel: "LEVEL_3_FINANCIAL", // Explicit approval required!
       },

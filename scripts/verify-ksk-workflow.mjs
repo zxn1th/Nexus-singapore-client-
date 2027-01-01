@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { prepareDemo } from "./lib/synthetic-demo.mjs";
@@ -172,6 +172,17 @@ try {
   await assert.rejects(act("approve", { reminderId: staleDraft.id }));
   assert.equal(updated.reminders.filter(reminder => reminder.testInbox).length, 1);
   const { kskDemoTemplate } = await import("../lib/nexus/immigration/ksk.ts");
+  const reviewTemplate = JSON.parse(await readFile(new URL("../docs/immigration-pilot/ICA-PR-EP-REVIEW.json", import.meta.url), "utf8"));
+  await assert.rejects(create("ICA-DRAFT", { templateVersion: reviewTemplate.version }), /approved case template/);
+  await command(priya, { action: "approve-template", template: reviewTemplate });
+  ({ caseId } = await create("ICA-APPROVED", { templateVersion: reviewTemplate.version }));
+  assert.equal((await state()).ksk.version, reviewTemplate.version);
+  assert.equal((await state()).items.filter(item => /^Payslip for month/.test(item.label)).length, 6);
+  await db.immigrationCase.update({ where: { id: caseId }, data: { kskTemplate: kskDemoTemplate } });
+  await assert.rejects(state, error => error.status === 409 && /approved case template/.test(error.message));
+  await db.immigrationCase.update({ where: { id: caseId }, data: { kskTemplate: reviewTemplate } });
+  assert.equal((await state()).ksk.version, reviewTemplate.version);
+
   const template = {
     ...kskDemoTemplate, version: "KSK-FICTIONAL-V2",
     fields: [

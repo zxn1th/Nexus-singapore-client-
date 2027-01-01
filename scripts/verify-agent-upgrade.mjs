@@ -279,7 +279,8 @@ try {
       assert.ok(!after.selectedAgentDeploymentIds.some((id) => NEW_KEYS.includes(id.replace("dep_", ""))), `"${phrase}" is not taken by a new helper`);
     }
     const safety = await route("Do a risk assessment for erecting scaffold", AFTER);
-    assert.deepEqual(safety.selectedAgentDeploymentIds, ["dep_wsh_coordinator"]);
+    const hasSafety = ["site-safety", "legacy"].includes(process.env.NEXT_PUBLIC_NEXUS_PRODUCT_PROFILE);
+    assert.deepEqual(safety.selectedAgentDeploymentIds, [hasSafety ? "dep_wsh_coordinator" : "dep_general"]);
   });
 
   await check("the page reader reports the basics Get Found Online needs", () => {

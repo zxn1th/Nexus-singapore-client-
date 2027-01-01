@@ -284,8 +284,9 @@ check("tour progress is saved per workspace on disk, so it can be left and resum
   assert.equal(a.businessLine, "Florist");
   assert.equal(tour.countDone(readSetupProgress("ws_b")), 1, "workspaces don't share progress");
   assert.deepEqual(fs.readdirSync(PROGRESS_DIR).sort(), ["ws_a.json", "ws_b.json"], "no temp files left behind");
-  updateSetupProgress("../evil", { complete: ["agent"] });
-  assert.ok(fs.existsSync(path.join(PROGRESS_DIR, "evil.json")), "a workspace id can't escape the folder");
+  assert.throws(() => updateSetupProgress("../evil", { complete: ["agent"] }), /Workspace ID/);
+  assert.throws(() => readSetupProgress("../evil"), /Workspace ID/);
+  assert.deepEqual(fs.readdirSync(PROGRESS_DIR).sort(), ["ws_a.json", "ws_b.json"], "invalid IDs cannot alias a workspace");
   assert.ok(!fs.existsSync(path.join(PROGRESS_DIR, "..", "evil.json")));
   fs.writeFileSync(path.join(PROGRESS_DIR, "ws_c.json"), "{not json");
   assert.deepEqual(readSetupProgress("ws_c"), { steps: {} }, "a damaged file starts fresh");

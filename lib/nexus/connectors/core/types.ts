@@ -38,6 +38,8 @@ export interface ConnectorToolDefinition<TInput = Record<string, unknown>, TOutp
   /** Extra per-call approval rule on top of the actionClass/riskLevel policy (e.g. only when attendees are invited). */
   approvalWhen?: (input: TInput) => boolean;
   /** Read-only preparation of the exact terms a person will be asked to approve. */
+  /** Identifies a provider write across separate approvals. Only used once an approval is claimed. */
+  executionKey?: (input: Record<string, unknown>) => string | undefined;
   prepareApproval?: (context: ConnectorExecutionContext, input: TInput) => Promise<{ input: TInput; summary: string }>;
 }
 
@@ -46,6 +48,8 @@ export interface ConnectorExecutionContext {
   userId: string;
   agentDeploymentId?: string;
   commandId?: string;
+  /** Present only after the connector service claims a durable approval. */
+  approvedActionId?: string;
   connectionId: string;
   credentials: Record<string, unknown>; // Decrypted in-memory credentials
   config?: Record<string, unknown>;      // Non-secret connector configuration (e.g. tenantId, shopDomain)

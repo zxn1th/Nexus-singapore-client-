@@ -1,4 +1,4 @@
-import type { PendingAction, Prisma } from "@prisma/client";
+import { type PendingAction, Prisma } from "@prisma/client";
 import { prisma } from "../../prisma";
 import { LOCAL_APPROVAL_CONNECTION, type ConnectorToolDefinition, type ConnectorToolResult } from "./core/types";
 import { errorMessage } from "@/lib/error-message";
@@ -203,6 +203,7 @@ export const pendingActions = {
     id: string; workspaceId: string; connectionId: string; connectorKey: string; toolKey: string;
     userId: string; inputJson: string; commandId?: string | null; agentDeploymentId?: string | null;
     verifiedSince?: Date | null;
+    executionKey?: string | null;
   }) {
     const claimed = await prisma.pendingAction.updateMany({
       where: {
@@ -213,9 +214,14 @@ export const pendingActions = {
         status: "APPROVED", expiresAt: { gt: new Date() },
         createdAt: params.verifiedSince ? { gte: params.verifiedSince } : undefined,
       },
-      data: { status: "EXECUTING" },
+      data: { status: "EXECUTING", executionKey: params.executionKey },
+    }).catch((error: unknown) => {
+      if (params.executionKey && error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        return null;
+      }
+      throw error;
     });
-    return claimed.count === 1;
+    return claimed === null ? "duplicate" : claimed.count === 1;
   },
 
   /** Records a verified outcome without calling the provider or changing who originally approved it. */
@@ -224,6 +230,7 @@ export const pendingActions = {
       where: { id: params.id, workspaceId: params.workspaceId, status: "REVIEW_REQUIRED" },
       data: {
         status: params.outcome,
+        executionKey: params.outcome === "FAILED" ? null : undefined,
         resultJson: JSON.stringify({ reviewedByUserId: params.userId, reviewedAt: new Date().toISOString(), outcome: params.outcome }),
         errorMessage: params.outcome === "FAILED" ? "A reviewer confirmed the action did not complete." : null,
       },
@@ -264,7 +271,7 @@ export const pendingActions = {
         const adapter = connectorRegistry.get(row.connectorKey);
         if (!adapter?.executeApproved || adapter.authType !== "NO_AUTH") throw new Error(`${row.connectorKey} cannot run approved actions.`);
         const ready = await this.claimForExecution({ ...row, userId: params.userId });
-        if (!ready) throw new PendingActionError("This action is no longer approved.", 409);
+        if (ready !== true) throw new PendingActionError("This action is no longer approved.", 409);
         result = await adapter.executeApproved(
           row.toolKey,
           { workspaceId: row.workspaceId, userId: params.userId, connectionId: row.connectionId, commandId: row.commandId || undefined, credentials: {} },
@@ -300,6 +307,7 @@ export const pendingActions = {
       where: { id: row.id, status: { in: ["APPROVED", "EXECUTING", "REVIEW_REQUIRED"] } },
       data: {
         status: uncertain ? "REVIEW_REQUIRED" : result.success ? "EXECUTED" : "FAILED",
+        executionKey: uncertain || result.success ? undefined : null,
         executedAt: uncertain ? null : new Date(),
         resultJson: result.data !== undefined ? JSON.stringify(result.data).slice(0, MAX_RESULT_LENGTH) : null,
         errorMessage: uncertain ? REVIEW_MESSAGE : result.success ? null : result.error?.message || "The provider did not confirm the action.",

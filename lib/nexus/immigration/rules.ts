@@ -210,7 +210,7 @@ export function detail(c: Full, a: Actor): CaseDetail {
   const consultantId = c.consultantId ?? (c.kskVersion ? kskConsultant : null);
   const canSignOff = !!draftPackId && (!consultantId || a.userId === consultantId) && !approval;
   const response = c.kskVersion ? kskResponseFor(c.kskResponse, items) : null;
-  const template = caseTemplate(c.kskTemplate);
+  const template = caseTemplate(c.kskTemplate, c.kskVersion);
   return {
     ...base,
     profile: c.intakeProfile ? profileSchema.parse(c.intakeProfile) : null,

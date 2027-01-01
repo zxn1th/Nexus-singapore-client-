@@ -90,7 +90,10 @@ ok(svg.startsWith("<svg") && !/<script/i.test(svg), "QR code is a plain SVG");
 
 // Home circles
 ok(CO_NEURAL_CORES.length === 6, "six circles");
-ok(CO_NEURAL_CORES.map((c) => c.label).join(",") === "Today,Invoices,Shopping list,Approvals,Connect apps,My files", "plain circle names");
+const expectedLabels = process.env.NEXT_PUBLIC_NEXUS_PRODUCT_PROFILE === "legacy"
+  ? "Today,Invoices,Shopping list,Approvals,Connect apps,My files"
+  : "Today,Chat,Agents,Approvals,Connect apps,My files";
+ok(CO_NEURAL_CORES.map((c) => c.label).join(",") === expectedLabels, "plain circle names for the selected profile");
 for (const c of CO_NEURAL_CORES) {
   ok(corePage(c.id) === c.page && existsSync(`app/app/w/[workspaceId]/${c.page}/page.tsx`), `circle ${c.label} opens a real page`);
   ok(!/core|router|synthesis|cognitive/i.test(`${c.label} ${c.role}`), `no tech words on ${c.label}`);

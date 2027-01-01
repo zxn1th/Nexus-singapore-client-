@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { fixtureMode, localMode } from "./policy";
+import { CaseError, fixtureMode, localMode } from "./policy";
 import type { ChecklistInput } from "./types";
 import { answer, fieldKey, normalizeAnswer, templateSchema, type KskTemplate } from "./ksk-template";
 import { reliableOcrConfidence, sourceMap, type EvidenceItem, type EvidenceSource } from "./evidence/field-map";
@@ -41,8 +41,13 @@ export const kskDemoTemplate: KskTemplate = {
   ],
 };
 
-export function caseTemplate(value: unknown): KskTemplate {
-  return templateSchema.safeParse(value).data ?? kskDemoTemplate;
+export function caseTemplate(value: unknown, version: string | null): KskTemplate {
+  if (!version || (version === kskDemoVersion && value == null)) return kskDemoTemplate;
+  const template = templateSchema.safeParse(value).data;
+  if (template?.version !== version) {
+    throw new CaseError("The approved case template is unavailable. Ask the consultant to review this case.", 409);
+  }
+  return template;
 }
 
 export type KskSource = EvidenceSource;

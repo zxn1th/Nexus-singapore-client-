@@ -31,7 +31,7 @@ export async function submitKskConfirmation(cookie: string, input: unknown) {
     ensure(!items.some(item => item.applicable && item.required && (!item.currentId || item.uploads.length)), "Finish uploading the requested documents before confirming.", 409);
     ensure(!kskResponseFor(c.kskResponse, items), "The current declaration has already been received.", 409);
     const corrections = confirmation.corrections ?? {};
-    const active = activeKskFields(kskFields(items, c.applicant, caseTemplate(c.kskTemplate)), confirmation.answers, corrections);
+    const active = activeKskFields(kskFields(items, c.applicant, caseTemplate(c.kskTemplate, c.kskVersion)), confirmation.answers, corrections);
     const missing = active.filter(field => field.status === "missing").map(field => field.key);
     const correctable = new Set(active.filter(field => field.status !== "missing").map(field => field.key));
     ensure(Object.keys(confirmation.answers).length === missing.length && missing.every(key => confirmation.answers[key]) &&

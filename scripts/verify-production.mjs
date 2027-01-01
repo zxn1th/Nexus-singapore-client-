@@ -47,6 +47,19 @@ try {
     assert.ok(problems.length > 0, Object.keys(change)[0]);
     assert.ok(!problems.join(" ").includes(env.SESSION_SECRET));
   }
+  const stripeTest = {
+    ...env, NEXUS_HOSTED_STRIPE_MODE: "test", STRIPE_SECRET_KEY: "sk_test_synthetic",
+    STRIPE_WEBHOOK_SECRET: "whsec_synthetic", STRIPE_PRICE_ID: "price_synthetic",
+    NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: "pk_test_synthetic",
+  };
+  assert.deepEqual(hostedBlockers(stripeTest, clientFingerprint(stripeTest)), []);
+  for (const changes of [
+    { NEXUS_HOSTED_STRIPE_MODE: undefined }, { NEXUS_HOSTED_STRIPE_MODE: "test", STRIPE_SECRET_KEY: "sk_live_synthetic" },
+    { NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: "pk_live_synthetic" }, { STRIPE_WEBHOOK_SECRET: undefined },
+  ]) {
+    const changed = { ...stripeTest, ...changes };
+    assert.ok(hostedBlockers(changed, clientFingerprint(changed)).some(problem => problem.includes("Stripe")));
+  }
   assert.ok(hostedBlockers(env, "different-build").length);
   console.log("PASS hosted configuration, credential boundaries, public build identity and product storage isolation");
   process.env.NEXUS_DATA_DIR = data;

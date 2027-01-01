@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   NexusConnector,
@@ -7,7 +8,7 @@ import {
   ConnectorConnectionTestResult,
   OAuthTokenResult,
 } from "../../core/types";
-import { connectorFetch, ConnectorHttpError } from "../../core/http-client";
+import { confirmedReceipt, connectorFetch, ConnectorHttpError } from "../../core/http-client";
 import { errorMessage } from "@/lib/error-message";
 import { errorNumber, errorString } from "@/lib/error-details";
 
@@ -22,9 +23,36 @@ const getInvoiceInput = z.object({
 const listContactsInput = z.object({
   page: z.number().int().min(1).default(1),
 });
+const xeroId = z.uuid().transform(id => id.toLowerCase());
+const paymentAmount = z.number().positive().max(Number.MAX_SAFE_INTEGER / 100).multipleOf(0.01);
 const recordPaymentInput = z.object({
-  recipient: z.string().describe("Supplier or vendor recipient"),
-  amount: z.number().positive().describe("Payment disbursement amount in SGD"),
+  invoiceId: xeroId.describe("Xero ID of the approved supplier bill"),
+  accountId: xeroId.describe("Xero ID of the bank account used for the existing payment"),
+  amount: paymentAmount.describe("Amount already paid in SGD"),
+  date: z.iso.date().describe("Actual payment date in YYYY-MM-DD format"),
+  reference: z.string().trim().min(1).max(80).regex(/^[^\p{Cc}\p{Cf}]+$/u)
+    .describe("Bank transaction reference for the existing payment"),
+});
+const paymentTerms = z.object({
+  tenantId: xeroId,
+  invoiceNumber: z.string().trim().min(1).max(120),
+  contactId: xeroId,
+  supplier: z.string().trim().min(1).max(160),
+  bankAccount: z.string().trim().min(1).max(160),
+  amountDue: paymentAmount,
+});
+const paymentReceipt = z.object({
+  Payments: z.tuple([z.object({
+    PaymentID: xeroId,
+    Invoice: z.object({ InvoiceID: xeroId }),
+    Account: z.object({ AccountID: xeroId }),
+    Amount: paymentAmount,
+    Date: z.string(),
+    Reference: z.string(),
+    Status: z.literal("AUTHORISED"),
+    HasErrors: z.literal(false).optional(),
+    ValidationErrors: z.array(z.unknown()).length(0).optional(),
+  })]),
 });
 
 interface XeroToken {
@@ -108,7 +136,8 @@ export class XeroConnector implements NexusConnector {
   private static TOKEN_URL = "https://identity.xero.com/connect/token";
 
   private static SCOPES = [
-    "accounting.transactions.read",
+    "accounting.invoices.read",
+    "accounting.payments",
     "accounting.contacts.read",
     "accounting.settings.read",
     "offline_access",
@@ -295,7 +324,7 @@ export class XeroConnector implements NexusConnector {
         description: "List sales invoices and bills with status (e.g. AUTHORISED, PAID, OVERDUE), dates, and totals.",
         actionClass: "FINANCIAL_READ",
         riskLevel: "LOW",
-        requiredScopes: ["accounting.transactions.read"],
+        requiredScopes: ["accounting.invoices.read"],
         inputSchema: listInvoicesInput,
       },
       {
@@ -304,7 +333,7 @@ export class XeroConnector implements NexusConnector {
         description: "Fetch comprehensive line items, subtotal, taxes, and balance due for a specific invoice.",
         actionClass: "FINANCIAL_READ",
         riskLevel: "LOW",
-        requiredScopes: ["accounting.transactions.read"],
+        requiredScopes: ["accounting.invoices.read"],
         inputSchema: getInvoiceInput,
       },
       {
@@ -327,12 +356,28 @@ export class XeroConnector implements NexusConnector {
       },
       {
         key: "record_supplier_payment",
-        name: "Record Supplier Payment",
-        description: "Process financial disbursement to a verified supplier account.",
+        name: "Record Supplier Bill Payment",
+        description: "Record an existing SGD bank payment against an approved Xero supplier bill after human approval. Does not transfer funds.",
         actionClass: "FINANCIAL_WRITE",
         riskLevel: "HIGH",
-        requiredScopes: ["accounting.transactions"],
+        requiredScopes: ["accounting.invoices.read", "accounting.settings.read", "accounting.payments"],
         inputSchema: recordPaymentInput,
+        executionKey: input => {
+          const payment = recordPaymentInput.safeParse(input);
+          const terms = paymentTerms.safeParse(input.terms);
+          if (!payment.success || !terms.success) return undefined;
+          const { invoiceId, accountId, reference } = payment.data;
+          const identity = [terms.data.tenantId, invoiceId, accountId, reference.normalize("NFKC").toLowerCase()];
+          return "xero:" + createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+        },
+        prepareApproval: async (context, input) => {
+          const payment = recordPaymentInput.parse(input);
+          const terms = await this.getPaymentTerms(context, payment);
+          return {
+            input: { ...payment, terms },
+            summary: `Record an existing SGD ${payment.amount.toFixed(2)} payment to ${terms.supplier} on bill ${terms.invoiceNumber}, using ${terms.bankAccount}. Payment date ${payment.date}. Bank reference ${payment.reference}. No funds will be transferred.`,
+          };
+        },
       },
     ];
   }
@@ -344,6 +389,45 @@ export class XeroConnector implements NexusConnector {
       : undefined;
     const tenantId = context.config?.tenantId || metadataTenantId || context.credentials.tenantId;
     return typeof tenantId === "string" ? tenantId : "";
+  }
+
+  private async getPaymentTerms(context: ConnectorExecutionContext, payment: z.infer<typeof recordPaymentInput>) {
+    const token = context.credentials.accessToken;
+    const tenantId = xeroId.safeParse(this.getTenantId(context));
+    if (typeof token !== "string" || !token || !tenantId.success) {
+      throw new ConnectorHttpError(400, "XERO_CONNECTION_REQUIRED", "Connect a Xero organisation using OAuth to record bill payments.");
+    }
+    const headers = { Authorization: `Bearer ${token}`, "xero-tenant-id": tenantId.data, Accept: "application/json" };
+    const read = async (route: string) => {
+      const result = await connectorFetch(XeroConnector.BASE_URL + route, { headers });
+      if (!result.ok) throw new ConnectorHttpError(result.status, "XERO_TERMS_UNAVAILABLE", "Could not read the Xero bill or bank account.");
+      return result.json();
+    };
+    const [billResponse, accountResponse] = await Promise.all([
+      read(`/Invoices/${payment.invoiceId}`),
+      read(`/Accounts/${payment.accountId}`),
+    ]);
+    const bill = z.object({ Invoices: z.tuple([z.object({
+      InvoiceID: xeroId, InvoiceNumber: z.string().optional(), Type: z.literal("ACCPAY"),
+      Status: z.literal("AUTHORISED"), CurrencyCode: z.literal("SGD"), AmountDue: paymentAmount,
+      Contact: z.object({ ContactID: xeroId, Name: z.string() }),
+    })]) }).safeParse(billResponse).data?.Invoices[0];
+    const account = z.object({ Accounts: z.tuple([z.object({
+      AccountID: xeroId, Name: z.string(), Type: z.literal("BANK"),
+      Status: z.literal("ACTIVE"), CurrencyCode: z.literal("SGD"),
+    })]) }).safeParse(accountResponse).data?.Accounts[0];
+    if (bill?.InvoiceID !== payment.invoiceId || account?.AccountID !== payment.accountId) {
+      throw new ConnectorHttpError(409, "XERO_TERMS_UNAVAILABLE", "Select an approved SGD supplier bill and an active SGD bank account.");
+    }
+    const terms = paymentTerms.parse({
+      tenantId: tenantId.data, invoiceNumber: bill.InvoiceNumber || bill.InvoiceID,
+      contactId: bill.Contact.ContactID, supplier: bill.Contact.Name,
+      bankAccount: account.Name, amountDue: bill.AmountDue,
+    });
+    if (payment.amount > terms.amountDue) {
+      throw new ConnectorHttpError(409, "XERO_AMOUNT_EXCEEDS_BALANCE", "The payment exceeds the outstanding bill amount.");
+    }
+    return terms;
   }
 
   async executeTool(
@@ -535,41 +619,53 @@ export class XeroConnector implements NexusConnector {
         }
 
         case "record_supplier_payment": {
-          const { recipient, amount } = recordPaymentInput.parse(input);
-          // FINANCIAL_WRITE requires explicit human approval before anything happens.
-          const preparedPayload = {
-            action: "RECORD_SUPPLIER_PAYMENT",
-            recipient,
-            amount,
-            currency: "SGD",
-            connectionId: context.connectionId,
-          };
-
-          if (!input.__nexus_approved) {
-            return {
-              success: false,
-              status: "APPROVAL_REQUIRED",
-              preparedPayload,
-              data: {
-                message: "Recording a supplier payment requires explicit owner approval.",
-                preparedSummary: `Supplier payment of SGD ${amount} to ${recipient}.`,
-              },
-              fetchedAt: new Date().toISOString(),
-              isLive: true,
-            };
+          if (!context.approvedActionId) {
+            throw new ConnectorHttpError(403, "APPROVAL_REQUIRED", "Request approval in Nexus before recording a Xero bill payment.");
           }
-
-          // Even when approved: no Xero payments API call is implemented, so never report a payment
-          // that did not happen. (Previously this returned a fabricated "PAID" result and transaction id.)
-          return {
-            success: false,
-            status: "FAILED",
-            error: {
-              code: "NOT_IMPLEMENTED",
-              message: "Recording supplier payments in Xero is not implemented in NEXUS yet. Nothing was paid or recorded.",
+          const payment = recordPaymentInput.safeParse(input);
+          const approvedTerms = paymentTerms.safeParse(input.terms);
+          if (!payment.success || !approvedTerms.success) {
+            throw new ConnectorHttpError(409, "XERO_TERMS_REQUIRED", "Create a new approval with a verified Xero bill and bank account.");
+          }
+          if (this.getTenantId(context).toLowerCase() !== approvedTerms.data.tenantId) {
+            throw new ConnectorHttpError(409, "XERO_TERMS_CHANGED", "The Xero organisation changed. Review it and request a new approval.");
+          }
+          const terms = await this.getPaymentTerms(context, payment.data);
+          if (JSON.stringify(terms) !== JSON.stringify(approvedTerms.data)) {
+            throw new ConnectorHttpError(409, "XERO_TERMS_CHANGED", "The Xero bill or account changed. Review it and request a new approval.");
+          }
+          const { invoiceId, accountId, amount, date, reference } = payment.data;
+          const response = await connectorFetch(`${XeroConnector.BASE_URL}/Payments`, {
+            method: "PUT",
+            headers: {
+              ...headers,
+              "xero-tenant-id": terms.tenantId,
+              "Content-Type": "application/json",
+              "Idempotency-Key": `nexus-${context.approvedActionId}`,
             },
-            fetchedAt: new Date().toISOString(),
-            isLive: true,
+            body: JSON.stringify({
+              Invoice: { InvoiceID: invoiceId }, Account: { AccountID: accountId },
+              Amount: amount, Date: date, Reference: reference,
+            }),
+          });
+          if (!response.ok) {
+            throw new ConnectorHttpError(response.status, "XERO_PAYMENT_REJECTED", "Xero rejected the payment record. Check the bill and bank account in Xero.");
+          }
+          const { Payments: [receipt] } = await confirmedReceipt(response, paymentReceipt, "Xero");
+          // Xero JSON also represents a calendar date as UTC milliseconds.
+          const day = Date.parse(date);
+          const sameDate = receipt.Date === date || receipt.Date === `/Date(${day}+0000)/` ||
+            receipt.Date === `/Date(${day})/`;
+          if (receipt.Invoice.InvoiceID !== invoiceId || receipt.Account.AccountID !== accountId ||
+              receipt.Amount !== amount || !sameDate || receipt.Reference !== reference) {
+            throw new ConnectorHttpError(502, "OUTCOME_UNKNOWN", "Xero returned different payment details. Reconcile the bill in Xero before retrying.");
+          }
+          return {
+            success: true, status: "SUCCESS", isLive: true, fetchedAt: new Date().toISOString(),
+            data: {
+              paymentId: receipt.PaymentID, invoiceId, accountId, amount, currency: "SGD", date, reference,
+              message: "Payment recorded in Xero. Nexus did not transfer funds.",
+            },
           };
         }
 

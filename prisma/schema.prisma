@@ -952,6 +952,7 @@ model PendingAction {
   toolName          String
   summary           String
   inputJson         String
+  executionKey      String?   @unique
   status            String    @default("PENDING") // PENDING | APPROVED | EXECUTING | REVIEW_REQUIRED | REJECTED | EXECUTED | FAILED | EXPIRED
   commandId         String?
   agentDeploymentId String?

@@ -61,10 +61,14 @@ jobs:
       - run: npm ci
       - run: npm ci --prefix desktop
       - run: npm run db:generate
+      - if: matrix.profile == 'core' || matrix.profile == 'legacy'
+        run: |
+          npm run test:easy-mode
+          npm run test:agent-upgrade
       - if: matrix.profile != 'legacy'
         run: npm run test:customer-work
-      - name: Build and exercise the specialist workspace in Chrome
-        if: matrix.profile != 'core' && matrix.profile != 'legacy'
+      - name: Build and verify hosted HTTPS and restore
+        if: matrix.profile != 'legacy'
         env:
           NEXT_PUBLIC_APP_URL: https://workforce.synthetic.sg
           NEXT_PUBLIC_FIREBASE_PROJECT_ID: synthetic-id
@@ -73,10 +77,13 @@ jobs:
           npm run build
           npm run desktop:prepare
           node scripts/verify-hosted-start.mjs
-          npm run test:worker-browser -- wizard customerWork specialist
+      - name: Exercise the specialist workspace in Chrome
+        if: matrix.profile != 'core' && matrix.profile != 'legacy'
+        run: npm run test:worker-browser -- wizard customerWork specialist
       - if: matrix.profile == 'core'
         run: |
           node --import tsx scripts/verify-product-profile.mjs
+          npm run test:setup-guide
           npm run test:bootstrap
           npm run test:workspaces
           npm run test:security
@@ -84,6 +91,7 @@ jobs:
           npm run test:oauth
           npm run test:oauth-desktop
           npm run test:connector-security
+          node --import tsx scripts/verify-xero-payment.mjs
           npm run test:stripe-events
           npm run test:stripe-subscription
           npm run test:stripe-amounts
@@ -101,6 +109,7 @@ jobs:
           npm run test:brain-storage
       - if: matrix.profile == 'legacy'
         run: |
+          npm run test:trade-packs
           npm run test:trust
           npm run test:real-estate
       - if: matrix.profile == 'property'

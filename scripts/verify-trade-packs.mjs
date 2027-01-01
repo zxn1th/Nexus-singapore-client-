@@ -13,6 +13,8 @@ const PROJECT = process.cwd();
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-packs-test-"));
 const DB_URL = `file:${path.join(TMP, "test.db").replace(/\\/g, "/")}`;
 migrateDatabase(DB_URL);
+// This fixture exercises all seven packs together. Only legacy exposes the full catalogue.
+process.env.NEXT_PUBLIC_NEXUS_PRODUCT_PROFILE = "legacy";
 process.env.DATABASE_URL = DB_URL;
 process.env.NEXUS_REEL_SCHEDULER = "off";
 process.env.NEXUS_BRIEF_SCHEDULER = "off";

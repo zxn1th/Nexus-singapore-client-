@@ -47,7 +47,10 @@ try {
     assert.equal(hosted.hostedCasesUrl({ ...settings, NEXUS_CASE_ORIGIN: origin }), null);
   }
   console.log("PASS  Remote browser target, no local case authority or cloud token forwarding");
+  const templates = ["ICA-PR-EP-REVIEW.json", "KSK-TEMPLATE-EXAMPLE.json"];
+  for (const template of templates) write("docs/immigration-pilot/" + template, "{}");
   const forbidden = [
+    "docs/immigration-pilot/customer.json", "next-env.d.ts",
     ".env.local", "desktop/connectors.env", "case-files/originals/record.pdf", "data/db.sqlite3-wal",
     ".next/server/case.js", ".next-demo/server/entry.js", ".next-preview/page.tsx", ".next-auth-test/config.ts",
     "desktop/.next-demo/render.js", "desktop/credentials.json", "public/artifacts/review.txt", "app/secret.PEM",
@@ -64,11 +67,11 @@ try {
   write("package.json", "{}");
   write("lib/keep.ts", "export const x=1;");
   const { target, entries } = await packageCleanSource(temp);
-  assert.equal(entries, 4);
-  assert.equal(await auditSourceZip(target, [marker]), 4);
+  assert.equal(entries, 4 + templates.length);
+  assert.equal(await auditSourceZip(target, [marker]), 4 + templates.length);
   write("lib/keep.ts", marker);
   await assert.rejects(packageCleanSource(temp), /Private data/);
-  assert.equal(await auditSourceZip(target, [marker]), 4);
+  assert.equal(await auditSourceZip(target, [marker]), 4 + templates.length);
   assert.throws(() => checkBytes("lib/keep.ts", Buffer.from(credentials)), /Credential/);
   const { zip } = await tsImport("../lib/nexus/office/ooxml.ts", import.meta.url);
   const unsafe = write("invalid.zip", zip([{ path: "lib/unsafe.ts", content: marker }]));

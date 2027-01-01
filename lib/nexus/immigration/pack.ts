@@ -131,7 +131,7 @@ function manifest(c: RecordData, actorId: string) {
       category,
     }),
   );
-  const template = caseTemplate(c.kskTemplate);
+  const template = caseTemplate(c.kskTemplate, c.kskVersion);
   const response = kskResponseFor(c.kskResponse, currentItems(c));
   const fields = activeKskFields(kskFields(currentItems(c), c.applicant, template), response?.answers ?? {}, response?.corrections ?? {});
   return {

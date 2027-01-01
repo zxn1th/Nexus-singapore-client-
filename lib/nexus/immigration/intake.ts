@@ -167,7 +167,7 @@ export async function session(token: string | undefined, cookie: string) {
     if (ksk) {
       const c = await db.immigrationCase.findUniqueOrThrow({ where: { id: scope.caseId }, include: loadCase });
       const all = currentItems(c);
-      const template = caseTemplate(c.kskTemplate);
+      const template = caseTemplate(c.kskTemplate, c.kskVersion);
       const saved = kskSavedResponse(c.kskResponse);
       data.ksk = {
         revision: c.revision, version: c.kskVersion!, declaration: template.declaration,
@@ -206,7 +206,7 @@ export async function flagIssues(
   );
   if (c.kskVersion) {
     const items = currentItems(c);
-    const fields = kskFields(items, c.applicant, caseTemplate(c.kskTemplate));
+    const fields = kskFields(items, c.applicant, caseTemplate(c.kskTemplate, c.kskVersion));
     const changes: Prisma.ImmigrationCaseUpdateInput = {};
     for (const field of fields.filter(value => value.status === "conflict" && value.sources.some(source => source.documentId === docId))) {
       flags.push({ kind: "KSK_FIELD_CONFLICT", message: `${field.label} has conflicting evidence. Review the cited pages.`,

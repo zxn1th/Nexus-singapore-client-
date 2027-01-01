@@ -815,7 +815,7 @@ export const CONNECTOR_DOCS: Record<string, ConnectorDocumentation> = {
     portalName: "Xero Developer Portal",
     portalUrl: "https://developer.xero.com/app/manage",
     overview:
-      "Empowers the Finance agent with live ledger visibility, accounts receivable status, invoice creation, and contact reconciliation in Xero.",
+      "Review Xero invoices, bank accounts and contacts. Record an existing SGD payment against an approved supplier bill after human approval.",
     quickSteps: [
       {
         title: "1. Register a Xero App",
@@ -831,8 +831,9 @@ export const CONNECTOR_DOCS: Record<string, ConnectorDocumentation> = {
       },
     ],
     requiredScopes: [
-      "accounting.transactions",
-      "accounting.contacts",
+      "accounting.invoices.read",
+      "accounting.payments",
+      "accounting.contacts.read",
       "accounting.settings.read",
       "offline_access",
     ],

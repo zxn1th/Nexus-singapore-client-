@@ -237,7 +237,7 @@ async function runAllVerificationTests() {
     confirmedApprovalId: unapprovedPay.approvalTicket.id,
   });
 
-  // Xero supplier payments are not implemented: even when approved, nothing may be reported as paid.
+  // A gateway ticket cannot replace a verified bill and bank account in the workspace approval queue.
   assert.notEqual(approvedPay.status, "SUCCESS");
   assert.equal(approvedPay.data?.transactionId, undefined);
 
@@ -290,7 +290,7 @@ async function runAllVerificationTests() {
     },
     confirmedApprovalId: legitDisbursement.approvalTicket.id,
   });
-  // The tampered call must not pay anyone (Xero payments are not implemented, so nothing is reported as paid).
+  // The gateway must never report a payment for a substituted recipient.
   assert.notEqual(tamperedExecution.status, "SUCCESS");
   assert.equal(tamperedExecution.data?.recipient, undefined);
 

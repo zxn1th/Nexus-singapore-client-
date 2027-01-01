@@ -130,3 +130,11 @@ Choose the workspace and UTC cutoff from the approved retention schedule. Disabl
 ### Reproduce the separate Mac bundle
 
 On an Intel Mac checkout of the reviewed commit, run `npm ci`, `npm ci --prefix desktop`, `npm run build` and `npm run desktop:prepare`. Package the app using the installed Electron version with `npm run desktop:demo:ksk:mac -- --config.electronDist="$PWD/node_modules/electron/dist"`. The bundle uses its own app identifier and default data directory. Run `npm run test:desktop-demo -- "dist/ksk/mac/Nexus KSK Workflow.app"` against it. Set `NEXUS_TEST_SCREENSHOTS` to an absolute output directory to save the native acceptance screenshots.
+
+## ICA reference for an individual Employment Pass case
+
+The review template covers a salaried Employment Pass holder applying alone with a foreign passport. It requests a recent photograph, a passport, a current employer letter and six months of payslips. The employer letter should be within three months of the application and address occupation, start date, and basic and gross monthly pay. Verify these details and distinct payslip months during consultant review. [ICA document checklist](https://www.ica.gov.sg/docs/ica/ica/ipses/pr-document-checklist.pdf)
+
+Check applicable education, name change, birth and family records before approving a case-specific template. Use the official translation guidance for records in languages other than English. Apply the appropriate ICA route for a sponsored, dependant, overseas employment or self-employed case. [ICA permanent residence guidance](https://www.ica.gov.sg/information-and-e-services/citizenship-and-permanent-residence/permanent-residence)
+
+`ICA-PR-EP-REVIEW.json` is an importable draft for consultant review. Confirm the current source, tailor the checklist, assign a new version if you edit it, and publish it through the workspace's template approval screen. The declaration in the draft is for the consultancy's intake. The applicant completes ICA's own declarations through the official application process.

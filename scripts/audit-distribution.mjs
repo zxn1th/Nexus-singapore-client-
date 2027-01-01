@@ -39,6 +39,7 @@ const sourceDirs = new Set([".github", "app", "build", "components", "db", "desk
 const sourceFiles = new Set([".env.example", ".gitignore", ".npmrc", "START-NEXUS-WORKFORCE.cmd", "firebase.json",
   "tsconfig.json", "components.json", "package.json", "package-lock.json", "desktop/package.json", "desktop/package-lock.json",
   "drizzle/meta/_journal.json",
+  "docs/immigration-pilot/ICA-PR-EP-REVIEW.json", "docs/immigration-pilot/KSK-TEMPLATE-EXAMPLE.json",
   "build/sites-vite-plugin.LICENSE", "desktop/build/icon.png"]);
 const normalize = name => name.replaceAll("\\", "/");
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -53,6 +54,8 @@ function privateName(name) {
 export function sourcePath(relative, directory = false) {
   const name = normalize(relative);
   if (name === ".env.example") return true;
+  // Next regenerates this file with imports specific to the local build directory.
+  if (name === "next-env.d.ts") return false;
   if (privateName(name) || /(?:^|\/)(?:node_modules|\.next[^/]*|dist|dist-release|coverage|out|\.cache|\.DS_Store|\.wrangler)(?:\/|$)/.test(name)) return false;
   if (directory || name.includes("/")) {
     if (!sourceDirs.has(name.split("/")[0])) return false;

@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { hostedBlockers } from "../lib/production/config.mjs";
 import { databaseReady } from "../lib/auth/readiness.ts";
+import bundleManifest from "../desktop/lib/bundle-manifest.js";
 import { buildIdentity } from "./build-identity.cjs";
 
 const root = path.resolve(".next/standalone");
@@ -16,9 +17,11 @@ let current = false;
 try {
   builtClient = read(".next/required-server-files.json").config.env.NEXUS_BUILT_CLIENT_CONFIG;
   const prepared = read("nexus-desktop-build.json");
+  const bundle = bundleManifest.readManifest(root);
   current = prepared.sourceId === buildIdentity(process.cwd()).sourceId &&
     prepared.buildId === fs.readFileSync(path.join(root, ".next/BUILD_ID"), "utf8").trim() &&
-    fs.existsSync(path.join(root, "server.js")) &&
+    fs.existsSync(path.join(root, "server.js")) && bundle.state === "ok" &&
+    bundle.manifest.buildId === prepared.buildId && bundleManifest.findProblems(root, bundle.manifest).length === 0 &&
     !fs.readdirSync(root).some(name => /^\.env(?:\.|$)/.test(name));
 } catch { /* A missing build is reported without echoing paths or file contents. */ }
 const errors = hostedBlockers(env, builtClient);

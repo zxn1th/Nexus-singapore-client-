@@ -1,0 +1,113 @@
+{
+  "version": "ICA-PR-EP-REVIEW-1",
+  "declaration": "I confirm that I reviewed the information shown and that it is accurate to the best of my knowledge.",
+  "supportingNote": "Scope: one salaried Employment Pass holder applying without a sponsor or dependant. The consultant must review applicable education and personal records. Count month 1 as the most recent payslip month. Check the employer letter date against the planned submission date.",
+  "checklist": [
+    {
+      "label": "Recent passport-size photo",
+      "required": true,
+      "applicable": true,
+      "category": "OFFICIAL",
+      "source": "https://www.ica.gov.sg/docs/ica/ica/ipses/pr-document-checklist.pdf#page=1",
+      "checkedAt": "2027-01-01"
+    },
+    {
+      "label": "Foreign passport or travel document",
+      "required": true,
+      "applicable": true,
+      "category": "OFFICIAL",
+      "source": "https://www.ica.gov.sg/docs/ica/ica/ipses/pr-document-checklist.pdf#page=1",
+      "checkedAt": "2027-01-01"
+    },
+    {
+      "label": "Current employer letter",
+      "required": true,
+      "applicable": true,
+      "category": "OFFICIAL",
+      "source": "https://www.ica.gov.sg/docs/ica/ica/ipses/pr-document-checklist.pdf#page=2",
+      "checkedAt": "2027-01-01"
+    },
+    {
+      "label": "Payslip for month 1",
+      "required": true,
+      "applicable": true,
+      "category": "OFFICIAL",
+      "source": "https://www.ica.gov.sg/docs/ica/ica/ipses/pr-document-checklist.pdf#page=2",
+      "checkedAt": "2027-01-01"
+    },
+    {
+      "label": "Payslip for month 2",
+      "required": true,
+      "applicable": true,
+      "category": "OFFICIAL",
+      "source": "https://www.ica.gov.sg/docs/ica/ica/ipses/pr-document-checklist.pdf#page=2",
+      "checkedAt": "2027-01-01"
+    },
+    {
+      "label": "Payslip for month 3",
+      "required": true,
+      "applicable": true,
+      "category": "OFFICIAL",
+      "source": "https://www.ica.gov.sg/docs/ica/ica/ipses/pr-document-checklist.pdf#page=2",
+      "checkedAt": "2027-01-01"
+    },
+    {
+      "label": "Payslip for month 4",
+      "required": true,
+      "applicable": true,
+      "category": "OFFICIAL",
+      "source": "https://www.ica.gov.sg/docs/ica/ica/ipses/pr-document-checklist.pdf#page=2",
+      "checkedAt": "2027-01-01"
+    },
+    {
+      "label": "Payslip for month 5",
+      "required": true,
+      "applicable": true,
+      "category": "OFFICIAL",
+      "source": "https://www.ica.gov.sg/docs/ica/ica/ipses/pr-document-checklist.pdf#page=2",
+      "checkedAt": "2027-01-01"
+    },
+    {
+      "label": "Payslip for month 6",
+      "required": true,
+      "applicable": true,
+      "category": "OFFICIAL",
+      "source": "https://www.ica.gov.sg/docs/ica/ica/ipses/pr-document-checklist.pdf#page=2",
+      "checkedAt": "2027-01-01"
+    }
+  ],
+  "fields": [
+    {
+      "key": "name",
+      "label": "Full name as shown on the passport",
+      "evidenceField": "name"
+    },
+    {
+      "key": "employer",
+      "label": "Current employer",
+      "evidenceField": "employer"
+    },
+    {
+      "key": "occupation",
+      "label": "Occupation",
+      "evidenceField": "occupation"
+    },
+    {
+      "key": "employmentStart",
+      "label": "Employment start date",
+      "evidenceField": "employmentStart"
+    },
+    {
+      "key": "hasPreviousName",
+      "label": "Have you changed your name? Enter Yes or No"
+    },
+    {
+      "key": "previousName",
+      "label": "Previous name",
+      "when": {
+        "field": "hasPreviousName",
+        "equals": "Yes"
+      }
+    }
+  ]
+}
