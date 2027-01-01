@@ -20,6 +20,7 @@ import {
 } from "./evidence";
 import { currentItems, summary, loadCase, packMatchesOrigin, type RecordData } from "./rules";
 import type { Finding } from "./types";
+import { kskDeclaration, kskFields, kskResponseFor } from "./ksk";
 
 export async function original(doc: CaseDocument) {
   ensure(
@@ -135,6 +136,14 @@ function manifest(c: RecordData, actorId: string) {
     checklist,
     documents,
     resolutions,
+    ...(c.kskVersion && { ksk: {
+      version: c.kskVersion,
+      declaration: kskDeclaration,
+      client: kskResponseFor(c.kskResponse, currentItems(c)),
+      fields: kskFields(currentItems(c), c.applicant).map(field => ({
+        ...field, sources: field.sources.map(source => ({ ...source, citation: url + source.documentId + "?page=" + source.page })),
+      })),
+    } }),
     nonblocking: currentItems(c)
       .filter(
         (i) =>
@@ -164,7 +173,8 @@ export async function createPack(
     db,
     scope,
     userId,
-    "Exported review pack for revision " + c.revision + ".",
+    c.kskVersion ? `Prepared the synthetic KSK review pack automatically for revision ${c.revision}.`
+      : "Exported review pack for revision " + c.revision + ".",
   );
   return pack.id;
 }
@@ -191,7 +201,9 @@ export async function downloadPack(
     409,
   );
   const title = `${m.reference} · Revision ${m.revision} · ${m.createdAt}`;
+  const watermark = m.ksk ? "SYNTHETIC KSK DEMO · For consultant rehearsal only" : null;
   const index = [
+    ...(watermark ? [watermark] : []),
     title,
     "Consultant review only. A downloaded snapshot may become outdated.",
     "Sign in to Nexus to open original versions and cited pages.",
@@ -200,6 +212,7 @@ export async function downloadPack(
     "VERIFIED EVIDENCE",
   ];
   const draft = [
+    ...(watermark ? [watermark] : []),
     title,
     "Draft supporting notes for review. Verify against the cited originals before use.",
     "",
@@ -232,6 +245,7 @@ export async function downloadPack(
     ...m.nonblocking,
   );
   const letter = [
+    ...(watermark ? [watermark] : []),
     "DRAFT · Consultant review required", "",
     "Re: " + m.applicant + " · " + m.reference,
     "Singapore permanent residence application", "",

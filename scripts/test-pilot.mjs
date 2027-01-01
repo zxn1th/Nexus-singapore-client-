@@ -16,6 +16,7 @@ test("verify-bootstrap");
 test("verify-immigration-preflight");
 test("immigration-evidence");
 test("verify-immigration");
+test("verify-ksk-workflow");
 run("node_modules/next/dist/bin/next", "build", "--webpack");
 run("scripts/clean-standalone.mjs");
 run("desktop/scripts/prepare-standalone.mjs");

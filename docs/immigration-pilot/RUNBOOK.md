@@ -19,6 +19,17 @@ The synthetic database, private keys and files live together in `~/.nexus-workfo
 
 ## Try the case assistant
 
+### Automated KSK demo
+
+Start the prepared loopback build with `npm run demo:built`, or use `npm run demo` from source. Sign in as the synthetic Priya Lim, choose **New case**, select **Use automated KSK demo workflow**, and assign Jamie Lee as case owner. Use Sam Tan and `sam@example.test` with a unique case reference. Nexus generates the `KSK-DEMO-1` checklist and delivers the first request to the local test inbox at creation. That version is a fictional rehearsal specification. Live KSK requirements, questionnaire wording and delivery policy still need consultant approval.
+
+1. Choose **Open test inbox** on the case, then **View test inbox upload link**. Copy it to a signed-out browser on the same device. Upload `passport.pdf` and `profile-letter.pdf` to see the name, employer and job title with source pages. Leave the payslip outstanding to exercise follow-up, or upload `conflicting-employer-payslip.pdf` to see two employer values held for review.
+2. The first request gives the applicant 48 hours. While the server is running, Nexus sends one local follow-up when the deadline passes and documents are still outstanding. The initial link remains available through the follow-up window, and the follow-up link is scoped to the remaining files. If all required uploads arrive first, Nexus clears the schedule. Run `npm run test:ksk` to exercise both branches immediately using a disposable database.
+3. Upload `corrected-payslip.pdf`, answer the unsupported previous-name question, and confirm the declaration. In the staff view, open any flagged source pages, resolve findings and verify each current document. Nexus prepares the pack automatically when these steps and the current declaration are complete.
+4. Download the synthetic pack and choose **Approve review pack as Priya**. History records the pack and consultant decision at the specific case revision. A document replacement calls for a fresh declaration, review and approval. The rehearsal ends at consultant approval.
+
+### Existing guided intake
+
 Use fictional records only. The following steps apply to a new source build. An older packaged app will need rebuilding. The launcher applies the database migration to its separate demo store.
 
 1. Open **New case** and enter Sam Tan, a unique reference and the sample contact. Before editing or confirming the checklist, choose **Create questionnaire link**. Open it in a separate signed-out browser on this Mac. A questionnaire expires after an hour and cannot upload files. A completed questionnaire, checklist edit or confirmation closes access to the original proposal.

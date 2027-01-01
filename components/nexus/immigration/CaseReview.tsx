@@ -75,7 +75,9 @@ export default function CaseReview({data, detail: c, ops}: Props) {
             const result = await ops.run("questionnaire");
             if (result?.link) open({type:"link", link:result.link, questionnaire:true});
           }}><Link2 size={17}/>Create questionnaire link</button>}
-        {c.canPrepare && c.confirmed && <button className={s.primary} onClick={link} disabled={ops.busy}><Link2 size={17}/>Create upload link</button>}
+        {c.canPrepare && c.confirmed && (c.ksk
+          ? <button className={s.primary} onClick={() => select("Reminders")}><Mail size={17}/>Open test inbox</button>
+          : <button className={s.primary} onClick={link} disabled={ops.busy}><Link2 size={17}/>Create upload link</button>)}
       </div>
     </div>
     <div className={s.nextAction}>
@@ -188,8 +190,20 @@ export default function CaseReview({data, detail: c, ops}: Props) {
       <aside className={s.stack}>
         <section className={s.surface}>
           <div className={s.pad}>
-            <h3>Profile review</h3>
-            {c.profile ? <>
+            <h3>{c.ksk ? "KSK questionnaire" : "Profile review"}</h3>
+            {c.ksk ? <div className={s.stackSmall}>
+              <p className={s.hint}>{c.ksk.version} · Synthetic questionnaire</p>
+              {c.ksk.fields.map(field => <div key={field.key} className={s.stackSmall}>
+                <strong>{field.label}</strong>
+                <p>{field.status === "conflict" ? "Conflicting evidence · Review the cited pages" :
+                  field.value ?? c.ksk?.answers[field.key] ?? "Awaiting applicant answer"}</p>
+                {field.status === "missing" && c.ksk?.answers[field.key] && <span className={s.hint}>Applicant supplied</span>}
+                {field.sources.map((source, index) => <button className={s.source} key={index} onClick={() => preview(source.documentId, source.page)}>
+                  <span>{source.label} · v{source.version} · Page {source.page}</span><strong>{source.excerpt}</strong>
+                </button>)}
+              </div>)}
+              <p className={s.hint}>{c.ksk.declaredAt ? `Client declaration received ${dateTime(c.ksk.declaredAt)} SGT` : "Awaiting client declaration"}</p>
+            </div> : c.profile ? <>
               <p>{c.profile.occupation} · {c.profile.employer}</p>
               <p className={s.hint}>Applicant supplied · Check against the employment letter.</p>
               {data.localAI && c.canReview && relevant.some(i => i.label === "Employment letter" && i.documents.some(d => d.current)) &&
@@ -217,12 +231,14 @@ export default function CaseReview({data, detail: c, ops}: Props) {
               {unresolved > 0 && <span className={s.count}>{unresolved}</span>}<ChevronRight size={15}/>
             </button>
             <span hidden id="open-finding-count">{unresolved} open findings</span>
-            {c.canPrepare && <button className={s.shortcut} onClick={activeReminder ? () => select("Reminders") : draft}
+            {c.canPrepare && !c.ksk && <button className={s.shortcut} onClick={activeReminder ? () => select("Reminders") : draft}
               disabled={ops.busy || !c.confirmed || (!activeReminder && missing.length === 0)}>
               <MessageSquareText size={17}/>{activeReminder ? "Review reminder" : "Draft reminder"}<ChevronRight size={15}/>
             </button>}
             {c.reminders[0] && <button className={s.inlineLink} onClick={() => select("Reminders")}>Latest reminder · {c.reminders[0].status.toLowerCase()}</button>}
-            {c.canPrepare && c.confirmed && (c.followUpAt ?
+            {c.ksk?.deadline && <p className={s.hint}>Initial request due {dateTime(c.ksk.deadline)} SGT</p>}
+            {c.ksk && c.followUpAt && <p className={s.hint}>Nexus checks outstanding documents at {dateTime(c.followUpAt)} SGT.</p>}
+            {!c.ksk && c.canPrepare && c.confirmed && (c.followUpAt ?
               <div className={s.stackSmall}>
                 <p>Draft scheduled for {dateTime(c.followUpAt)} SGT</p>
                 <button className={s.inlineLink} disabled={ops.busy} onClick={() => ops.run("schedule", {hours:0})}>Cancel schedule</button>
@@ -248,8 +264,14 @@ export default function CaseReview({data, detail: c, ops}: Props) {
             {c.canReview && (c.packId && c.ready ?
               <a className={s.primary} href={ops.base + "/packs/" + encodeURIComponent(c.packId)} download><Download size={16}/>Download review pack</a> :
               <button className={s.secondary} disabled={!c.ready || ops.busy} onClick={() => ops.run("export")}>
-                <Download size={16}/>Export review pack
+                <Download size={16}/>{c.ksk ? "Prepare current review pack" : "Export review pack"}
               </button>)}
+            {c.ksk && <div className={s.stackSmall}>
+              <p className={s.hint}>Nexus prepares the pack after verification, findings resolution and client confirmation.</p>
+              {c.ksk.signedOffAt ? <p role="status">Priya approved revision {c.revision} · {dateTime(c.ksk.signedOffAt)} SGT</p> :
+                c.ksk.canSignOff && c.packId ? <button className={s.primary} disabled={ops.busy}
+                  onClick={() => ops.run("ksk-sign-off", {packId: c.packId})}>Approve review pack as Priya</button> : null}
+            </div>}
           </div>
         </section>
         <section className={s.surface}>
@@ -262,7 +284,11 @@ export default function CaseReview({data, detail: c, ops}: Props) {
               {(c.canPrepare || c.canApprove) && !grant.revoked && !grant.expired && <button className={s.inlineLink} disabled={ops.busy}
                 onClick={() => ops.run("revoke", {grantId: grant.id})}>Revoke</button>}
             </div>)}
-            {c.confirmed && c.canPrepare && <p className={s.hint}>For a replacement or an expired link, create a new upload link.</p>}
+            {c.ksk && c.canPrepare && <button className={s.inlineLink} disabled={ops.busy} onClick={async () => {
+              const result = await ops.run("ksk-renew-link");
+              if (result?.link) open({type:"link", link:result.link});
+            }}>Issue replacement demo link</button>}
+            {!c.ksk && c.confirmed && c.canPrepare && <p className={s.hint}>For a replacement or an expired link, create a new upload link.</p>}
           </div>
         </section>
       </aside>
@@ -277,7 +303,7 @@ export default function CaseReview({data, detail: c, ops}: Props) {
         {modal.draft && activeReminder?.status !== "DRAFT" ? <Alert>The draft changed. Check the latest reminder.</Alert> :
           <>
             <p>{data.local ? "Same device only. Copy this link into a separate signed-out browser. Use only synthetic files." :
-              "Keep this private. Share it only with the intended applicant."} The link expires in one hour.</p>
+              "Keep this private. Share it only with the intended applicant."} The link expires in {c.ksk ? "48 hours" : "one hour"}.</p>
             <CopyLink link={modal.link} questionnaire={modal.questionnaire}/>
           </>}
         <div className={s.actions}>

@@ -34,6 +34,8 @@ import { localAIEnabled } from "./assistant-model";
 import { issue, flagIssues, checkSession } from "./intake";
 import { draft, decide } from "./delivery";
 import { createPack, original } from "./pack";
+import { kskChecklist, kskConsultant, kskDemoAvailable, kskDemoVersion, kskPeriod } from "./ksk";
+import { approveKskPack, deliverKskNotice, openKskInboxLink, prepareKskPack } from "./ksk-workflow";
 import type { Dashboard, ActionResult, ChecklistInput } from "./types";
 import type { EvidenceFact, EvidencePage } from "./evidence";
 
@@ -53,7 +55,9 @@ const create = z.object({
   contact: plain(180),
   route: z.literal("EP"),
   family: z.literal(false),
+  workflow: z.literal("ksk-demo").optional(),
 });
+const manualCollection = new Set(["questionnaire", "link", "schedule", "draft", "cancel", "edit", "approve", "reject", "reconcile", "retry"]);
 const checklist = z
   .array(
     z.object({
@@ -143,6 +147,7 @@ export async function dashboard(
       enabled,
       local: localMode(),
       localAI: localAIEnabled(),
+      kskDemo: kskDemoAvailable(workspaceId) && userId === kskConsultant,
       storage:
         storageMode() === "local"
           ? "Private local storage"
@@ -164,7 +169,7 @@ export async function command(a: Actor, input: unknown): Promise<ActionResult> {
   const data = z.record(z.string(), z.unknown()).parse(input);
   const action = z.string().parse(data.action);
   // Check original availability outside SQLite. A fresh revision and role check follows inside the transaction.
-  if (action === "verify" || action === "export") {
+  if (action === "verify" || action === "export" || action === "ksk-sign-off") {
     const scope = { workspaceId, caseId: id.parse(data.caseId) };
     ensure((await caseAccess(prisma, scope, userId)).review);
     const docs = await prisma.caseDocument.findMany({
@@ -219,7 +224,7 @@ export async function command(a: Actor, input: unknown): Promise<ActionResult> {
     }
     if (action === "create") {
       ensure(isAdmin(member.role));
-      const { reference, applicant, contact, ownerId, channel } =
+      const { reference, applicant, contact, ownerId, channel, workflow } =
         create.parse(data);
       ensure(
         channel === "EMAIL"
@@ -228,15 +233,27 @@ export async function command(a: Actor, input: unknown): Promise<ActionResult> {
         "Check the email or international phone number.",
         400,
       );
+      if (workflow) ensure(kskDemoAvailable(workspaceId) && userId === kskConsultant &&
+        channel === "EMAIL" && /@example\.test$/i.test(contact), "Use a fictional @example.test email for KSK demo cases.", 403);
       await memberAccess(db, workspaceId, ownerId);
       const c = await db.immigrationCase.create({
-        data: { workspaceId, reference, applicant, contact, channel, ownerId },
+        data: { workspaceId, reference, applicant, contact, channel, ownerId, ...(workflow && {
+          kskVersion: kskDemoVersion, confirmedAt: new Date(), confirmedBy: userId,
+        }) },
       });
       const scope = { workspaceId, caseId: c.id };
       for (const assigned of new Set([userId, ownerId]))
         await db.caseAssignment.create({
-          data: { ...scope, userId: assigned, role: "BOTH" },
+          data: { ...scope, userId: assigned, role: workflow && assigned !== kskConsultant ? "PREPARER" : "BOTH" },
         });
+      if (workflow) {
+        await snapshot(db, scope, kskChecklist, 1);
+        await recordEvent(db, scope, userId, `Created a ${kskDemoVersion} case and assigned staff.`);
+        await recordEvent(db, scope, "system", `Generated the checklist from version ${kskDemoVersion}.`);
+        const record = await db.immigrationCase.findUniqueOrThrow({ where: { id: c.id }, include: loadCase });
+        await deliverKskNotice(db, record, "initial", new Date());
+        return { ok: true, caseId: c.id };
+      }
       await snapshot(db, scope, sampleList(), 1);
       await recordEvent(
         db,
@@ -255,6 +272,10 @@ export async function command(a: Actor, input: unknown): Promise<ActionResult> {
     });
     ensure(c);
     ensure(c.revision === data.revision, stale, 409);
+    if (c.kskVersion) {
+      ensure(kskDemoAvailable(workspaceId));
+      ensure(!manualCollection.has(action), "Use the KSK test inbox for this case's automated collection.", 409);
+    }
     const change = () => changeContent(db, scope, c.revision);
     const log = (message: string) => recordEvent(db, scope, userId, message);
     const result = { ok: true as const, caseId };
@@ -266,6 +287,7 @@ export async function command(a: Actor, input: unknown): Promise<ActionResult> {
         const role = z
           .enum(["PREPARER", "REVIEWER", "BOTH", "REMOVE"])
           .parse(data.role);
+        if (c.kskVersion && assigned === kskConsultant) ensure(role === "BOTH", "The pilot consultant must retain collection and review access.", 409);
         const key = { ...scope, userId: assigned };
         ensure(
           assigned !== c.ownerId || role !== "REMOVE",
@@ -487,10 +509,28 @@ export async function command(a: Actor, input: unknown): Promise<ActionResult> {
         break;
       case "export":
         ensure(actor.review);
+        if (c.kskVersion) {
+          const packId = await prepareKskPack(db, scope);
+          ensure(packId, "Finish review before preparing the pack.", 409);
+          return { ...result, packId };
+        }
         return { ...result, packId: await createPack(db, scope, c, userId) };
+      case "ksk-inbox-link":
+        ensure(c.kskVersion && actor.prepare);
+        return { ...result, link: await openKskInboxLink(db, scope, id.parse(data.reminderId)) };
+      case "ksk-renew-link": {
+        ensure(c.kskVersion && actor.prepare);
+        const { link } = await issue(db, c, userId, undefined, false, new Date(Date.now() + kskPeriod));
+        return { ...result, link };
+      }
+      case "ksk-sign-off":
+        ensure(c.kskVersion && actor.review);
+        await approveKskPack(db, scope, c, userId, id.parse(data.packId));
+        break;
       default:
         ensure(false, "Unsupported case action.", 400);
     }
+    if (c.kskVersion && (action === "verify" || action === "resolve" || action === "assign")) await prepareKskPack(db, scope);
     return result;
   });
 }

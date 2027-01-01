@@ -70,6 +70,9 @@ export function syntheticFixtures(): Record<string, Buffer> {
     ]),
     "payslip.pdf": payslip("6,000.00"),
     "corrected-payslip.pdf": payslip("6,500.00"),
+    "conflicting-employer-payslip.pdf": samplePdf([[
+      label, "Payslip", `Employee name: ${name}`, "Employer: Other Example Studio", ...salary("6,500.00"),
+    ]]),
     "unreadable.pdf": samplePdf([[label, "Incomplete scan", `Name: ${name}`], []]),
     "different-name.pdf": samplePdf([[label, "Passport details (illustrative)", "Name: Sam Lee"]]),
     "different-month.pdf": payslip("6,000.00", "2026-03"),

@@ -17,6 +17,7 @@ import {
 } from "./policy";
 import { loadCase, outstanding, type RecordData } from "./rules";
 import { issue } from "./intake";
+import { followUpKsk } from "./ksk-workflow";
 
 const slot = "{{upload_link}}";
 const sender = () => process.env.NEXUS_CASE_DELIVERY || "inbox";
@@ -513,7 +514,8 @@ async function prepareScheduled(now: Date) {
         const record = await db.immigrationCase.findUniqueOrThrow({
           where: { id: row.id }, include: loadCase,
         });
-        await draft(db, scope, record, actor);
+        if (record.kskVersion) await followUpKsk(db, record, now);
+        else await draft(db, scope, record, actor);
       } catch (error) {
         if (!(error instanceof CaseError)) throw error;
         await recordEvent(db, scope, "system", "Skipped scheduled draft. Check access, outstanding items and existing reminders.");

@@ -1,6 +1,7 @@
 import { localAIEnabled } from "./assistant-model";
 import { setTimeout as delay } from "node:timers/promises";
 import { randomBytes } from "node:crypto";
+import { Prisma } from "@prisma/client";
 import { prisma } from "../../prisma";
 import {
   CaseError,
@@ -27,6 +28,7 @@ import {
 } from "./evidence";
 import { documentLabel, extractFacts } from "./evidence/rules";
 import { original } from "./pack";
+import { kskDeclaration, kskDemoAvailable, kskFields, kskResponseFor } from "./ksk";
 import type { Intake } from "./types";
 
 const secret = () => randomBytes(32).toString("base64url");
@@ -42,6 +44,7 @@ export async function issue(
   userId: string,
   ids?: string[],
   questionnaire = false,
+  expiresAt = new Date(Date.now() + 3600000),
 ) {
   if (questionnaire) {
     ensure(!c.confirmedAt && c.checklistVersion === 1 && !c.intakeProfile,
@@ -66,14 +69,16 @@ export async function issue(
       issuedBy: userId,
       checklistVersion: c.checklistVersion,
       itemIds,
-      expiresAt: new Date(Date.now() + 3600000),
+      expiresAt,
     },
   });
   await recordEvent(
     db,
     scope,
     userId,
-    questionnaire ? "Issued a one-hour questionnaire link." : "Issued a one-hour upload link for " + itemIds.length + " item(s).",
+    questionnaire ? "Issued a one-hour questionnaire link." : c.kskVersion
+      ? `Issued a private KSK intake link for ${itemIds.length} item(s), valid until ${expiresAt.toISOString()}.`
+      : "Issued a one-hour upload link for " + itemIds.length + " item(s).",
   );
   return { grant, link: caseOrigin() + "/intake#" + token };
 }
@@ -88,6 +93,7 @@ export async function checkSession(db: Tx, key: string, byToken = false) {
           checklistVersion: true,
           confirmedAt: true,
           revision: true,
+          kskVersion: true,
           items: {
             select: {
               id: true,
@@ -106,6 +112,7 @@ export async function checkSession(db: Tx, key: string, byToken = false) {
     g &&
       !g.revokedAt &&
       g.expiresAt > new Date() &&
+      (!g.record.kskVersion || kskDemoAvailable(g.workspaceId)) &&
       (Array.isArray(g.itemIds) && (g.itemIds.length ? !!g.record.confirmedAt : !g.record.confirmedAt && g.checklistVersion === 1)) &&
       g.record.checklistVersion === g.checklistVersion,
     invalid,
@@ -120,11 +127,11 @@ export async function checkSession(db: Tx, key: string, byToken = false) {
       i.checklistVersion === g.checklistVersion &&
       (g.itemIds as string[]).includes(i.id),
   );
-  return { g, scope, items, questionnaire: (g.itemIds as string[]).length === 0 };
+  return { g, scope, items, ksk: !!g.record.kskVersion, questionnaire: (g.itemIds as string[]).length === 0 };
 }
 export async function session(token: string | undefined, cookie: string) {
   return prisma.$transaction(async (db) => {
-    const { g, scope, items, questionnaire } = await checkSession(
+    const { g, scope, items, questionnaire, ksk } = await checkSession(
       db,
       token ?? cookie,
       token !== undefined,
@@ -144,6 +151,18 @@ export async function session(token: string | undefined, cookie: string) {
       fixtures: !questionnaire && fixtureMode() ? Object.keys(syntheticFixtures()) : [],
       local: process.env.NEXUS_CASE_REMOTE !== "on",
     };
+    if (ksk) {
+      const c = await db.immigrationCase.findUniqueOrThrow({ where: { id: scope.caseId }, include: loadCase });
+      const all = currentItems(c);
+      data.ksk = {
+        revision: c.revision, version: c.kskVersion!, declaration: kskDeclaration,
+        fields: kskFields(all, c.applicant).map(field => ({
+          ...field, sources: field.sources.map(({ label, page, version, value }) => ({ label, page, version, value })),
+        })),
+        canConfirm: !all.some(item => item.applicable && item.required && (!item.currentId || item.uploads.length)),
+        confirmed: !!kskResponseFor(c.kskResponse, all),
+      };
+    }
     return { sessionId, data };
   });
 }
@@ -168,6 +187,30 @@ export async function flagIssues(
     docs.map((d) => ({ id: d.id, facts: d.facts as EvidenceFact[] })),
     c.applicant,
   );
+  if (c.kskVersion) {
+    const items = currentItems(c);
+    const fields = kskFields(items, c.applicant);
+    const changes: Prisma.ImmigrationCaseUpdateInput = {};
+    for (const field of fields.filter(value => value.status === "conflict" && value.sources.some(source => source.documentId === docId))) {
+      flags.push({ kind: "KSK_FIELD_CONFLICT", message: `${field.label} has conflicting evidence. Review the cited pages.`,
+        sources: field.sources.map(({ documentId, page }) => ({ documentId, page })) });
+    }
+    const extracted = fields.filter(value => value.status === "evidence" && value.sources.some(source => source.documentId === docId));
+    if (extracted.length) await recordEvent(db, scope, "system", `Prefilled ${extracted.map(field => field.label).join(", ")} from current document evidence.`);
+    if (c.kskResponse) {
+      changes.kskResponse = Prisma.DbNull;
+      await recordEvent(db, scope, "system", "Requested fresh client confirmation after the evidence changed.");
+    }
+    if (items.every(item => !item.applicable || !item.required || item.currentId)) {
+      if (c.followUpAt) {
+        changes.followUpAt = null;
+        changes.followUpBy = null;
+      }
+      const message = "Stopped KSK reminders because all required documents were received.";
+      if (!await db.caseEvent.findFirst({ where: { ...scope, message } })) await recordEvent(db, scope, "system", message);
+    }
+    if (Object.keys(changes).length) await db.immigrationCase.update({ where: { id: c.id }, data: changes });
+  }
   for (const message of issues)
     flags.push({
       kind: "MANUAL_CHECK",
@@ -198,6 +241,7 @@ export async function flagIssues(
     // Keep past resolutions on record. A restored original needs fresh review.
     const key = previous.length ? base + ":" + c.revision : base;
     await db.caseFinding.create({ data: { ...scope, key, ...flag } });
+    if (c.kskVersion) await recordEvent(db, scope, "system", `Raised document finding: ${flag.message}`);
     await db.caseDocument.updateMany({
       where: { ...scope, id: { in: flag.sources.map((s) => s.documentId) } },
       data: { verifiedAt: null, verifiedBy: null },

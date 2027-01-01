@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, FileUp, LockKeyhole, Paperclip, Upload } from "lucide-react";
 import type { Intake } from "@/lib/nexus/immigration/types";
 import Questionnaire from "./Questionnaire";
+import KskConfirmation from "./KskConfirmation";
 import { Alert, Brand, dateTime, json, Loading, message, request } from "./ui";
 import s from "./workspace.module.css";
 
@@ -19,8 +20,10 @@ async function exchange(previous?: Promise<Intake>) {
 export default function ApplicantPortal() {
   // Reuse the initial exchange across StrictMode effect replays.
   const pending = useRef<Promise<Intake> | null>(null);
+  const refreshSequence = useRef(0);
   const [grant, setGrant] = useState<Intake>();
   const [error, setError] = useState("");
+  const [refreshError, setRefreshError] = useState("");
   useEffect(() => {
     let active = true;
     pending.current ??= exchange();
@@ -37,6 +40,7 @@ export default function ApplicantPortal() {
       if (!location.hash.slice(1)) return;
       setGrant(undefined);
       setError("");
+      setRefreshError("");
       pending.current = exchange(pending.current ?? undefined);
       display(pending.current);
     }
@@ -46,6 +50,20 @@ export default function ApplicantPortal() {
       window.removeEventListener("hashchange", changeInvitation);
     };
   }, []);
+
+  async function refreshKsk() {
+    const invitation = pending.current;
+    const sequence = ++refreshSequence.current;
+    try {
+      const updated = await json<Intake>("/api/intake", {});
+      if (sequence === refreshSequence.current && invitation === pending.current) {
+        setGrant(updated);
+        setRefreshError("");
+      }
+    } catch (err) {
+      if (sequence === refreshSequence.current && invitation === pending.current) setRefreshError(message(err));
+    }
+  }
 
   return <main className={s.shell}>
     <div className={s.portal}>
@@ -69,15 +87,18 @@ export default function ApplicantPortal() {
             {grant.local && grant.fixtures.length === 0 && <p className={s.note}>Local demo · Use synthetic documents only.</p>}
           </> : <Loading>Checking your link…</Loading>}
         </div>
-        {grant && grant.items.length > 1 && <UploadRow id="auto" label="Automatic matching" fixtures={grant.fixtures}/>}
-        {grant?.items.map(item => <UploadRow key={item.id} {...item} fixtures={grant.fixtures}/>)}
+        {grant && grant.items.length > 1 && <UploadRow id="auto" label="Automatic matching" fixtures={grant.fixtures} onReceipt={grant.ksk ? refreshKsk : undefined}/>}
+        {grant?.items.map(item => <UploadRow key={item.id} {...item} fixtures={grant.fixtures} onReceipt={grant.ksk ? refreshKsk : undefined}/>)}
+        {refreshError && <div className={s.pad}><Alert>{refreshError}</Alert>
+          <button className={s.secondary} onClick={() => void refreshKsk()}>Refresh questionnaire</button></div>}
+        {grant?.ksk && <KskConfirmation key={grant.ksk.revision} questionnaire={grant.ksk} refresh={refreshKsk}/>}
       </div>
-      <p className={s.hint}>{!grant?.questionnaire && "This page only accepts files. "}Your case, earlier files and consultant notes stay private.</p>
+      <p className={s.hint}>{!grant?.questionnaire && !grant?.ksk && "This page only accepts files. "}Your case, earlier files and consultant notes stay private.</p>
     </div>
   </main>;
 }
 
-function UploadRow({id, label, fixtures}: {id: string; label: string; fixtures: string[]}) {
+function UploadRow({id, label, fixtures, onReceipt}: {id: string; label: string; fixtures: string[]; onReceipt?: () => Promise<void>}) {
   const [fixture, setFixture] = useState("");
   const [file, setFile] = useState<File>();
   const [busy, setBusy] = useState(false);
@@ -127,6 +148,7 @@ function UploadRow({id, label, fixtures}: {id: string; label: string; fixtures: 
       setFile(undefined);
       if (picker.current) picker.current.value = "";
       operation.current = "";
+      await onReceipt?.();
     } catch (err) {
       setError(message(err));
     } finally {

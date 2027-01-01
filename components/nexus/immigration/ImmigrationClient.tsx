@@ -12,7 +12,8 @@ import s from "./workspace.module.css";
 
 type Props = {workspaceId: string; initialCaseId?: string};
 type Action = "questionnaire" | "schedule" | "create" | "checklist" | "confirm" | "link" | "revoke" | "verify" | "resolve" |
-  "transcribe" | "assign" | "draft" | "edit" | "approve" | "reject" | "cancel" | "retry" | "reconcile" | "export" | "settings";
+  "transcribe" | "assign" | "draft" | "edit" | "approve" | "reject" | "cancel" | "retry" | "reconcile" | "export" | "settings" |
+  "ksk-inbox-link" | "ksk-renew-link" | "ksk-sign-off";
 
 export type Controls = {
   url: string;

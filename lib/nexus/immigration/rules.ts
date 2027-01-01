@@ -13,6 +13,7 @@ import type {
 } from "./types";
 import type { Actor } from "./policy";
 import { canPrepare, canReview, caseOrigin } from "./policy";
+import { kskConsultant, kskDeclaration, kskDemoAvailable, kskFields, kskResponseFor } from "./ksk";
 
 export function packMatchesOrigin(snapshot: Prisma.JsonValue): boolean {
   if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) return false;
@@ -139,6 +140,7 @@ export function summary(c: SummaryData): CaseSummary {
   const missing = missingItems.length;
   const expiredItems = items.filter(i => expired(i.documents.find(d => d.id === i.currentId)?.expiresOn)).map(i => i.label);
   const confirmed = !!c.confirmedAt;
+  const kskConfirmed = !!c.kskVersion && !!kskResponseFor(c.kskResponse, items);
   const blocked =
     c.findings.some((f) => !f.resolvedAt) ||
     expiredItems.length > 0 || items.some((i) => i.uploads.length);
@@ -146,7 +148,7 @@ export function summary(c: SummaryData): CaseSummary {
     confirmed &&
     required.length > 0 &&
     verified === required.length &&
-    !blocked;
+    !blocked && (!c.kskVersion || kskConfirmed);
   const needsReview =
     !ready &&
     (!confirmed || blocked || required.some((i) => state(c, i) === "Received"));
@@ -157,8 +159,10 @@ export function summary(c: SummaryData): CaseSummary {
       ? "Review flagged documents"
       : missing
         ? "Collect outstanding files"
+        : c.kskVersion && !kskConfirmed && items.every(item => !item.required || item.currentId)
+          ? "Await client confirmation"
         : ready
-          ? "Export review pack"
+          ? c.kskVersion ? c.kskApprovedRevision === c.revision ? "Consultant approved" : "Consultant approval" : "Export review pack"
           : "Verify received documents";
   return {
     id: c.id,
@@ -173,7 +177,7 @@ export function summary(c: SummaryData): CaseSummary {
     missing,
     missingItems,
     expiredItems,
-    profileReceived: !!c.intakeProfile,
+    profileReceived: c.kskVersion ? kskConfirmed : !!c.intakeProfile,
     followUpAt: c.followUpAt?.toISOString() ?? null,
     followUp: confirmed && missing ? followUp(c) : null,
     needsReview,
@@ -185,6 +189,10 @@ export function summary(c: SummaryData): CaseSummary {
 export function detail(c: Full, a: Actor): CaseDetail {
   const role = c.assignments.find((x) => x.userId === a.userId)!.role;
   const base = summary(c);
+  const items = currentItems(c);
+  const pack = c.exports[0];
+  const packId = canReview(role) && base.ready && pack?.revision === c.revision && packMatchesOrigin(pack.manifest) ? pack.id : null;
+  const response = c.kskVersion ? kskResponseFor(c.kskResponse, items) : null;
   return {
     ...base,
     profile: c.intakeProfile ? profileSchema.parse(c.intakeProfile) : null,
@@ -194,7 +202,7 @@ export function detail(c: Full, a: Actor): CaseDetail {
     canPrepare: canPrepare(role),
     canReview: canReview(role),
     canApprove: a.admin,
-    items: currentItems(c).map((i) => ({
+    items: items.map((i) => ({
       id: i.id,
       label: i.label,
       required: i.required,
@@ -255,10 +263,13 @@ export function detail(c: Full, a: Actor): CaseDetail {
       actor: actorName(c, e.actorId),
       message: e.message,
     })),
-    packId:
-      canReview(role) && base.ready && c.exports[0]?.revision === c.revision &&
-      packMatchesOrigin(c.exports[0].manifest)
-        ? c.exports[0].id
-        : null,
+    packId,
+    ksk: c.kskVersion ? {
+      version: c.kskVersion, deadline: c.kskDeadline?.toISOString() ?? null,
+      declaration: kskDeclaration, fields: kskFields(items, c.applicant),
+      answers: response?.answers ?? {}, declaredAt: response?.declaredAt ?? null,
+      canSignOff: !!packId && a.userId === kskConsultant && kskDemoAvailable(c.workspaceId),
+      signedOffAt: packId && c.kskApprovedPackId === packId && c.kskApprovedRevision === c.revision ? c.kskApprovedAt?.toISOString() ?? null : null,
+    } : null,
   };
 }

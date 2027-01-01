@@ -101,6 +101,16 @@ export type CaseDetail = CaseSummary & {
   }[];
   assignments: { userId: string; role: Assignment; name: string }[];
   packId: string | null;
+  ksk: {
+    version: string;
+    deadline: string | null;
+    declaration: string;
+    fields: import("./ksk").KskField[];
+    answers: Record<string, string>;
+    declaredAt: string | null;
+    canSignOff: boolean;
+    signedOffAt: string | null;
+  } | null;
 };
 export type Dashboard = {
   localAI: boolean;
@@ -110,6 +120,7 @@ export type Dashboard = {
   admin: boolean;
   enabled: boolean;
   local: boolean;
+  kskDemo?: boolean;
   storage: string;
   scanner: string;
   delivery: string;
@@ -130,4 +141,14 @@ export type Intake = {
   expiresAt: string;
   fixtures: string[];
   local: boolean;
+  ksk?: {
+    revision: number;
+    version: string;
+    declaration: string;
+    fields: (Omit<import("./ksk").KskField, "sources"> & {
+      sources: Pick<import("./ksk").KskSource, "label" | "version" | "page" | "value">[];
+    })[];
+    canConfirm: boolean;
+    confirmed: boolean;
+  };
 };

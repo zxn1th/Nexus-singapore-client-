@@ -1,6 +1,6 @@
 export type EvidencePage = { page: number; text: string };
 export type EvidenceFact = {
-  field: "name" | "amountCents" | "currency" | "period" | "basis" | "expiry";
+  field: "name" | "employer" | "occupation" | "amountCents" | "currency" | "period" | "basis" | "expiry";
   value: string;
   page: number;
   excerpt: string;
@@ -39,6 +39,10 @@ export function extractFacts(pages: EvidencePage[], itemLabel = "") {
       const name = /^(?:(?:employee|applicant|full) )?name\s*:\s*(.{1,120})$/i.exec(excerpt);
       if (name && /^[\p{L}\p{M} .'’\-]+$/u.test(name[1]) && /\p{L}/u.test(name[1])) {
         add("name", name[1].trim().replace(/\s+/g, " "));
+      }
+      const work = /^(employer|job title)\s*:\s*([^\p{Cc}\p{Cf}<>]{2,120})$/iu.exec(excerpt);
+      if (work && /\p{L}/u.test(work[2])) {
+        add(work[1].toLowerCase() === "employer" ? "employer" : "occupation", work[2].trim().replace(/\s+/g, " "));
       }
       const expiry = /^(?:date of expiry|expir(?:y|ation)(?: date)?|expires(?: on)?|valid until)\s*:\s*(.*)$/.exec(line);
       if (expiry) {

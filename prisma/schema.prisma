@@ -1865,6 +1865,13 @@ model ImmigrationSettingsEvent {
 }
 model ImmigrationCase {
   intakeProfile Json?
+  kskVersion String?
+  kskDeadline DateTime?
+  kskResponse Json?
+  kskApprovedPackId String?
+  kskApprovedRevision Int?
+  kskApprovedBy String?
+  kskApprovedAt DateTime?
   followUpAt DateTime?
   followUpBy String?
   @@index([followUpAt])

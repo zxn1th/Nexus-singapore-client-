@@ -39,10 +39,17 @@ async function session(browser, origin, width) {
   });
   // The first development request compiles signed-in routes on demand.
   ctx.setDefaultTimeout(process.env.NEXUS_DEMO_STANDALONE === "1" ? 90000 : 180000);
-  // A dev-server reload during a file upload discards the in-flight browser request.
-  // Keep the same page lifecycle as the packaged app while Next compiles routes.
-  if (process.env.NEXUS_DEMO_STANDALONE !== "1")
-    await ctx.routeWebSocket(/\/_next\/webpack-hmr/, () => {});
+  // Next's development socket carries both binary React data used by hydration
+  // and text messages that can reload the portal during an upload.
+  const devSocketOrigin = origin.replace(/^http/, "ws");
+  await ctx.routeWebSocket(() => true, socket => {
+    const url = new URL(socket.url());
+    if (process.env.NEXUS_DEMO_STANDALONE === "1" ||
+        url.origin !== devSocketOrigin || url.pathname !== "/_next/hmr") return;
+    socket.connectToServer().onMessage(message => {
+      if (typeof message !== "string") socket.send(message);
+    });
+  });
   // No real provider, font or analytics requests from the demo browser.
   await ctx.route("**/*", route =>
     new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
@@ -257,6 +264,11 @@ async function journey(browser, env) {
   await staff.getByRole("link", exact("Download review pack")).waitFor();
   assert.ok((await staff.request.get(packPath)).ok());
   assert.ok((await staff.request.get(letter.original)).ok());
+  await click(staff, "History");
+  await text(staff, "Received Payslip v2 for review.");
+  await text(staff, "Resolved a finding with a recorded decision.");
+  await staff.getByText(/^Exported review pack for revision \d+\.$/).waitFor();
+  await click(staff, "Documents");
   await portal.goto("/intake");
   await upload(portal,"Passport","different-name.pdf");
   check("replacement invalidates verification, queue and pack");
@@ -313,6 +325,10 @@ async function journey(browser, env) {
   assert.equal(inbox.length,1);
   assert.equal(inbox[0].status,"DELIVERED");
   assert.ok(inbox[0].text.startsWith("Thank you.") && !inbox[0].text.includes("/intake#"));
+  await click(staff, "History");
+  const delivery = "Delivered once to local test inbox. No external message sent.";
+  await text(staff, delivery);
+  assert.equal(await staff.getByText(delivery, {exact:true}).count(), 1);
   check("guided intake, personalized checklist and assigned-case assistant");
   await staff.getByRole("link", exact("Home")).click();
   await click(staff, "New case");
@@ -354,6 +370,58 @@ async function journey(browser, env) {
   await staff.setViewportSize({width:375, height:800});
   await noOverflow(staff);
   await snapshot(staff, "assistant-mobile");
+
+  check("create an automated KSK case and open its initial test inbox message");
+  await click(staff, "New case");
+  await dialog.getByLabel("Applicant name").fill("Sam Tan");
+  await dialog.getByLabel("Case reference").fill("KSK-BROWSER");
+  await dialog.getByLabel("Email address").fill("sam@example.test");
+  await dialog.getByLabel("Case owner").selectOption("demo-member");
+  await dialog.getByLabel("Use automated KSK demo workflow").check();
+  await click(dialog, "Create case");
+  await staff.waitForURL(url => url.pathname.startsWith(home + "/"));
+  await click(staff, "Open test inbox");
+  await text(staff, "Delivered to test inbox");
+  await click(staff, "View test inbox upload link");
+  const kskLink = await dialog.getByLabel("Upload link").inputValue();
+  await click(dialog, "Done");
+  await portal.goto(kskLink);
+  await upload(portal, "Passport", "passport.pdf");
+  await upload(portal, "Employment letter", "profile-letter.pdf");
+  await text(portal, "Example Studio");
+  await text(portal, "Designer");
+
+  check("send one due KSK follow-up for the remaining payslip");
+  const kskCaseId = new URL(staff.url()).pathname.split("/").at(-1);
+  await env.withDisposableDb(db => db.immigrationCase.update({ where: { id: kskCaseId }, data: { followUpAt: new Date(0) } }));
+  const followUp = staff.getByText(/^Following up on Payslip\./);
+  await followUp.waitFor();
+  assert.equal(await staff.getByText("Delivered to test inbox", {exact:true}).count(), 2);
+
+  check("confirm only missing KSK answers and review the automatically prepared pack");
+  await upload(portal, "Payslip", "corrected-payslip.pdf");
+  await portal.getByLabel(/Previous name, if any/).fill("None");
+  await portal.getByLabel(/^I confirm that I reviewed/).check();
+  await click(portal, "Confirm questionnaire and declaration");
+  await text(portal, "Answers and declaration received for consultant review.");
+  await click(staff, "Refresh workspace");
+  await click(staff, "Documents");
+  let kskVerified = 0;
+  for (const label of ["Passport", "Employment letter", "Payslip"]) {
+    await click(staff, "Verify " + label);
+    await text(staff, ++kskVerified + "/3");
+  }
+  const kskPack = unpack(await downloadBytes(staff, "Download review pack"));
+  assert.match(kskPack.get("INDEX.txt"), /SYNTHETIC KSK DEMO/);
+  const kskEvidence = JSON.parse(kskPack.get("evidence.json")).ksk;
+  assert.equal(kskEvidence.client.answers.previousName, "None");
+  assert.match(kskEvidence.fields.find(field => field.key === "employer").sources[0].citation, /\?page=1$/);
+  await click(staff, "Approve review pack as Priya");
+  await staff.getByText(/^Priya approved revision /).waitFor();
+  await click(staff, "History");
+  await staff.getByText(/^Recorded final consultant approval for KSK case revision /).waitFor();
+  await text(staff, "Stopped KSK reminders because all required documents were received.");
+
   check("sign out");
   await click(staff,"Sign out");
   await staff.waitForURL(url => url.pathname === "/login");

@@ -111,20 +111,26 @@ function NewCase({data, ops, close}: Props & {close: () => void}) {
   const [family, setFamily] = useState(false);
   const [route, setRoute] = useState("EP");
   const [channel, setChannel] = useState("EMAIL");
+  const [ksk, setKsk] = useState(false);
   const demo = data.local && data.cases.length === 0;
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
     await ops.run("create", {reference: form.get("reference"), applicant: form.get("applicant"),
-      contact: form.get("contact"), ownerId: form.get("ownerId"), route, channel, family});
+      contact: form.get("contact"), ownerId: form.get("ownerId"), route, channel, family,
+      ...(ksk && {workflow: "ksk-demo"})});
   }
   return <Dialog title="New case" close={close} busy={ops.busy} error={ops.error}>
     <form className={s.stack} onSubmit={submit} autoComplete="off">
       {data.local && <p className={s.note}>Use fictional details only. Reminders go to the local test inbox.</p>}
+      {data.kskDemo && <label className={s.check}><input type="checkbox" checked={ksk} onChange={e => {
+        setKsk(e.target.checked);
+        if (e.target.checked) setChannel("EMAIL");
+      }}/>Use automated KSK demo workflow</label>}
       <div className={s.fields}>
         <label>Applicant name<input required name="applicant" defaultValue={demo ? "Sam Tan" : ""} maxLength={100}/></label>
         <label>Case reference<input required name="reference" defaultValue={demo ? "DEMO-001" : ""} placeholder="DEMO-001" maxLength={40}/></label>
-        <label>Preferred contact<select value={channel} onChange={e => setChannel(e.target.value)}>
+        <label>Preferred contact<select value={channel} disabled={ksk} onChange={e => setChannel(e.target.value)}>
           <option value="EMAIL">Email</option><option value="WHATSAPP">WhatsApp</option>
         </select></label>
         <label>{channel === "EMAIL" ? "Email address" : "WhatsApp number"}

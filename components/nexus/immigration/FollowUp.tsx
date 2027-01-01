@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Inbox, MailCheck, Send } from "lucide-react";
 import type { Assignment, CaseDetail, Dashboard, Reminder } from "@/lib/nexus/immigration/types";
 import type { Controls } from "./ImmigrationClient";
-import { Alert, dateTime, Dialog } from "./ui";
+import { Alert, CopyLink, dateTime, Dialog } from "./ui";
 import s from "./workspace.module.css";
 
 type Props = {detail: CaseDetail; ops: Controls};
@@ -47,11 +47,13 @@ export function AssignmentEditor({detail, ops, data, close}: Props & {data: Dash
 export function Reminders({detail, ops, local}: Props & {local: boolean}) {
   const [edit, setEdit] = useState<{reminder: Reminder; revision: number}>();
   const [review, setReview] = useState<{reminderId: string; revision: number}>();
-  function close() { ops.clear(); setEdit(undefined); setReview(undefined); }
+  const [link, setLink] = useState<string>();
+  function close() { ops.clear(); setEdit(undefined); setReview(undefined); setLink(undefined); }
   return <>
     <div className={s.pad}>
       <h2>Reminders</h2>
-      <p>{local ? "Preview only until approved. Delivery goes to the local test inbox." : "Check the requested items and link before approval."}</p>
+      <p>{detail.ksk ? "Nexus sends the initial request and any eligible follow-up to this local test inbox." :
+        local ? "Preview only until approved. Delivery goes to the local test inbox." : "Check the requested items and link before approval."}</p>
       {detail.reminders.length === 0 && <p>No reminders yet. Draft one when a required document is missing.</p>}
     </div>
     {detail.reminders.map(reminder => {
@@ -71,6 +73,8 @@ export function Reminders({detail, ops, local}: Props & {local: boolean}) {
         {reminder.error && <Alert>{reminder.error}</Alert>}
         {reminder.status === "UNKNOWN" && <p>An assigned administrator must check the {local ? "test inbox" : "provider history"} before another reminder can be drafted.</p>}
         <div className={s.inline}>
+          {detail.ksk && reminder.testInbox && detail.canPrepare && <button className={s.secondary} disabled={ops.busy}
+            onClick={async () => setLink((await ops.run("ksk-inbox-link", payload))?.link)}>View test inbox upload link</button>}
           {draft && detail.canPrepare && <button className={s.secondary} disabled={ops.busy}
             onClick={() => { ops.clear(); setEdit({reminder, revision: detail.revision}); }}>Edit draft</button>}
           {cancellable && (detail.canPrepare || detail.canApprove) && <button className={s.secondary} disabled={ops.busy}
@@ -87,6 +91,13 @@ export function Reminders({detail, ops, local}: Props & {local: boolean}) {
         </div>
       </article>;
     })}
+    {link && <Dialog title="Test inbox upload link" close={close}>
+      <div className={s.stack}>
+        <p>Copy this link into a separate signed-out browser on this device.</p>
+        <CopyLink link={link}/>
+        <button className={s.secondary} onClick={close}>Done</button>
+      </div>
+    </Dialog>}
     {review && <Dialog title="Review delivery" close={close} error={ops.error} busy={ops.busy}>
       <form className={s.stack} onSubmit={async e => {
         e.preventDefault();
